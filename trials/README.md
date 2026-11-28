@@ -5,6 +5,7 @@ The texts of this library are read by an assistant that acts on them: the guides
 ```
 uv run python trials/guide/kit.py --models haiku sonnet --scenarios stock bookings --runs 3
 uv run python trials/guide/kit.py --arms <ref> <ref> --models haiku sonnet --runs 6
+uv run python trials/guide/kit.py --table <batch>        # a batch by arm and model
 ```
 
 A batch costs money on the account `claude` is signed in to. The sums below say how much.
@@ -43,3 +44,31 @@ Four runs on the working tree before anything was committed, one per model and s
 - All four finished, read the guide before they wrote code, and never opened the library's files. No docstring was refused in any run.
 - Both Haiku runs wrote a blank for a number in a skill's example call, `"count": <how many>`, which is not JSON. The update refused to write the index and named the file; both corrected it. The guide said only that "a string value may be a blank in angle brackets", and the message showed the first 80 characters of the call, which ended before the blank.
 - The rows of the pilot count the line "nothing was written:" as a problem of its own; the kit has since been changed to count the lines under it.
+
+### Round one, 28 Nov 2026 (batch `20261128T223122`): how a blank is written, and a guide whose example passes
+
+Two arms, interleaved, 12 runs per arm and model (6 per scenario), Claude Code 2.1.326.
+
+- **Control, `3a455e9`:** the guide as the pilot had it. It said "a string value may be a blank in angle brackets"; its example skill began with a comment line and named actions the guide never defined; the check showed the first 80 characters of an example that is not JSON.
+- **Candidate, `6e691dd`:** the guide says a blank is a string, quotes included, and that a number has none (`"count": 5`, never `"count": <how many>`); its code blocks make one plugin that passes the check with its skill; the check shows the whole example, where reading stopped and, at a blank, what to write. The commit also holds a few fixes that no run of this trial reaches (a default of inf, a method that yields).
+
+| Arm | Model | Runs | Done | Clean | Guide first | header | no plugin | not JSON | Checks | Turns | Cost | Time |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| control | Haiku 5.5 | 12 | 12 | 5 | 12 | 1 | 0 | 7 | 2.3 | 16.7 | $0.013 | 58 s |
+| control | Sonnet 5.5 | 12 | 12 | 11 | 12 | 0 | 1 | 0 | 1.3 | 10.3 | $0.112 | 38 s |
+| candidate | Haiku 5.5 | 12 | 12 | 12 | 12 | 0 | 0 | 0 | 2.3 | 14.2 | $0.012 | 56 s |
+| candidate | Sonnet 5.5 | 12 | 12 | 12 | 12 | 0 | 0 | 0 | 1.2 | 10.6 | $0.124 | 41 s |
+
+The columns `header`, `no plugin` and `not JSON` count the runs in which a check named a problem of that kind. Checks, turns, cost and time are means per run. The batch cost $3.13 and took ten minutes, four runs at a time.
+
+- **Every run finished, in both arms:** 48 of 48 left a plugin with an action and a skill that passes the check and whose example calls run, and all 48 read the guide before they wrote code.
+- **Clean runs: 16 of 24 on the control, 24 of 24 on the candidate** (Fisher's exact test, two-sided, p = 0.004). On Haiku 5 of 12 against 12 of 12 (p = 0.005).
+- **The blank for a number is gone.** On the control, 7 of 12 Haiku runs wrote `"count": <the number>` or the like in a skill, were told it is not JSON and corrected it. On the candidate, none of 24 runs did. So the sentence in the guide did it: no candidate run ever saw the new message of the check, which is therefore still untried.
+- **The comment line was copied once.** One control run began its skill file with the `<!-- ... -->` line of the guide's example and was told the file does not start with a header.
+- **One Sonnet run on the control ran the check before it had listed the entry point** and was told that no plugin was found. That message is the same in both arms.
+- **The first check after code was written passed in 17 of 24 control runs and in 24 of 24 candidate runs.** Runs that opened the library's own files: 6 on the control, 2 on the candidate, all Haiku.
+- **Cost and time did not differ** between the arms: a Haiku run costs about a cent and takes a minute, a Sonnet run 12 cents and 40 seconds.
+
+What this does not show: both scenarios ask for a skill with a count or an hour in it, which is where a blank for a number comes up; a no-failure count of 24 still allows a failure rate of about one in eight; the host guide was read in 19 runs and is judged by nothing here; models other than these two were not tried.
+
+The rows of this batch were read again from their transcripts (`kit.py --reread`) after the counting of an update that wrote nothing was corrected: it had taken the output of the commands that followed in the same call for problems. Which runs are clean did not change.

@@ -27,7 +27,8 @@ src/mcp_dispatch/
   dispatch.py    Dispatch: a host in a few lines (tools, plugins, the initial message, the server)
   mcp_tools.py   the tools as an MCP server shows them (`register` and the annotations need the extra `mcp`; the schemas do not)
   check.py       problems(dispatch), update(dispatch): what `mcp-dispatch check` and `update` do
-  cli.py         the command line
+  command.py     a call made without a client: the words of a command line as arguments, `answer(registry, tool, arguments, run)`
+  cli.py         the command line: guide, check, update, help, call
   agent_instructions/   plugin.md, host.md: the guides, shipped in the wheel and printed by `mcp-dispatch guide`
 tests/
 trials/          trials of the texts with assistants that have never seen the library (trials/README.md)
@@ -46,7 +47,7 @@ trials/          trials of the texts with assistants that have never seen the li
 
 ## Not built
 
-A result object (text, tables, hints, what to store); storing what an action returns; one ranked list across packages in a search without `t` (packages answer one after the other); skill search by meaning (a host's embedder); a command line that calls actions; plugin tables and migrations; a contract version a plugin states.
+A result object (text, tables, hints, what to store); storing what an action returns; one ranked list across packages in a search without `t` (packages answer one after the other); skill search by meaning (a host's embedder); plugin tables and migrations; a contract version a plugin states.
 
 ## Known and open
 
@@ -59,4 +60,5 @@ Found by the passes that wrote the tests (28 Nov 2026) and left as they are; non
 - The skill search with `limit` 0 or below returns one guide; `best_skills(limit=0)` returns none.
 - `Dispatch.first_read` sizes each schema without the example path a host may give `server`, so it is a few characters low.
 - The guide says an action's arguments are keyword-only; `def go(self, call, thing: str)` registers all the same.
-- The test the plugin guide suggests passes where no plugin is found (`problems()` is then empty); only the command line refuses to say `ok`.
+- A `Note:` alone on its line above `Args:` takes the paragraphs after it out of help, up to the next section. The check names the section, so the author is told.
+- Not tried with assistants (`trials/README.md`): the host guide; the check's message for an example that is not JSON, which no run of round one came to see; every message added on 28 Nov 2026 by the two test passes; `mcp-dispatch call`.

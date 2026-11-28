@@ -232,8 +232,10 @@ _ALONE = (
     "the host ",
     "no plugin was found",
 )
-#: an update that wrote nothing: the lines after this one each name a thing
+#: an update that wrote nothing: the lines after this one that name a skill
+#: file each name a thing to fix. What follows them is another command's.
 _NOT_WRITTEN = "nothing was written"
+_OF_A_SKILL = re.compile(r"^[a-z][a-z0-9_-]*: skills/")
 #: what the output of a command holds when a check ran in it
 _RAN = ("ok: ", " to fix; ", _NOT_WRITTEN, *_ALONE)
 
@@ -251,8 +253,10 @@ def _problems(output: str) -> list[str]:
         elif line.startswith(_ALONE):
             found.append(line)
         elif line.startswith(_NOT_WRITTEN):
-            found += lines[n + 1 :]
-            break
+            for said in lines[n + 1 :]:
+                if not _OF_A_SKILL.match(said):
+                    break
+                found.append(said)
     return found
 
 
@@ -387,6 +391,70 @@ def one(
     return row
 
 
+def reread(batch: str) -> int:
+    """Read the transcripts of a batch again and put what they show into its
+    rows: for a batch that was counted before the counting was corrected.
+    What the judge found, and what the session cost, stay as they were."""
+    file = harness.RESULTS / f"{NAME}.jsonl"
+    rows = [json.loads(text) for text in file.read_text("utf-8").splitlines()]
+    changed = 0
+    for row in rows:
+        if row["batch"] != batch:
+            continue
+        arm = f"-{row['arm']}" if row.get("arm") else ""
+        name = f"{row['scenario']}-{row['asked']}{arm}-{row['run']}".replace("/", "_")
+        transcript = harness.RUNS / batch / f"{name}.jsonl"
+        session = harness.read_transcript(transcript.read_text("utf-8").splitlines())
+        row.update(read(session))
+        row["clean"] = bool(row["done"] and not row["problems_seen"])
+        changed += 1
+    file.write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), "utf-8"
+    )
+    return changed
+
+
+def table(batch: str) -> str:
+    """A batch by arm and model, as a markdown table: how many runs were done
+    and clean, and in how many a check named a problem of each kind."""
+    file = harness.RESULTS / f"{NAME}.jsonl"
+    rows = [json.loads(text) for text in file.read_text("utf-8").splitlines()]
+    rows = [row for row in rows if row["batch"] == batch]
+    kinds = sorted({k for row in rows for k in row.get("problem_kinds", [])})
+    head = ["Arm", "Model", "Runs", "Done", "Clean", "Guide first", *kinds]
+    head += ["Checks", "Turns", "Cost", "Time"]
+    out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    groups = sorted({(row.get("arm") or "tree", row["asked"]) for row in rows})
+    for arm, model in groups:
+        own = [
+            row
+            for row in rows
+            if (row.get("arm") or "tree", row["asked"]) == (arm, model)
+        ]
+        n = len(own)
+
+        def count(key: str, own: list[dict[str, Any]] = own) -> str:
+            return str(len([row for row in own if row.get(key)]))
+
+        def mean(key: str, own: list[dict[str, Any]] = own, n: int = n) -> float:
+            return sum(row[key] for row in own) / n
+
+        cells = [arm, model, str(n), count("done"), count("clean")]
+        cells.append(count("guide_before_code"))
+        cells += [
+            str(len([row for row in own if k in row.get("problem_kinds", [])]))
+            for k in kinds
+        ]
+        cells += [
+            f"{mean('check_runs'):.1f}",
+            f"{mean('turns'):.1f}",
+            f"${mean('cost_usd'):.3f}",
+            f"{mean('seconds'):.0f} s",
+        ]
+        out.append("| " + " | ".join(cells) + " |")
+    return "\n".join(out)
+
+
 def line(row: dict[str, Any]) -> str:
     yes = lambda key: "yes" if row.get(key) else "no "  # noqa: E731
     return (
@@ -407,9 +475,19 @@ def main() -> None:
     parser.add_argument("--parallel", type=int, default=3)
     parser.add_argument("--max-usd", type=float, default=2.0, help="per run")
     parser.add_argument("--judge", help="judge a directory a run left and stop")
+    parser.add_argument("--table", help="print a batch by arm and model and stop")
+    parser.add_argument(
+        "--reread", help="read a batch's transcripts again into its rows and stop"
+    )
     args = parser.parse_args()
     if args.judge:
         print(json.dumps(judge(Path(args.judge), args.scenarios[0]), indent=1))
+        return
+    if args.reread:
+        print(f"{reread(args.reread)} rows of {args.reread} read again")
+        return
+    if args.table:
+        print(table(args.table))
         return
     batch = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     arms = {
@@ -429,6 +507,7 @@ def main() -> None:
         rows = list(pool.map(lambda job: one(*job), jobs))
     for row in rows:
         print(line(row))
+    print(table(batch))
     cost = sum(row["cost_usd"] for row in rows)
     print(
         f"batch {batch}: {len(rows)} runs, ${cost:.2f},"
