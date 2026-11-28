@@ -6,15 +6,22 @@ assistant would read.
     mcp-dispatch check            is everything an assistant will read in order?
     mcp-dispatch update           write the generated files (skills/index.json)
     mcp-dispatch help notes/add   what "notes/add?" answers
+    mcp-dispatch call create notes/add text="buy milk"     make the call
 
-``check``, ``update`` and ``help`` look at the plugins installed under the
-entry point group, with the standard tools. A project that is a host of its
-own says where its ``Dispatch`` is, in ``pyproject.toml``::
+``check``, ``update``, ``help`` and ``call`` look at the plugins installed
+under the entry point group, with the standard tools. A project that is a
+host of its own says where its ``Dispatch`` is, in ``pyproject.toml``::
 
     [tool.mcp-dispatch]
     host = "my_package.host:dispatch"     # a Dispatch, or a function returning one
     contract = "tests/contract.json"      # optional: the pinned paths and arguments
     group = "my_host.plugins"             # without a host: another entry point group
+    call = "my_package.host:store"        # optional: what an action gets as `call`
+
+``call`` names a function without arguments. What it returns is handed to
+every action of a ``mcp-dispatch call``; if it is a context manager, it is
+entered for the command and left after it, so that a host can open and
+commit its transaction there. Left out, actions get ``None``.
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp_dispatch import check as checks
+from mcp_dispatch import command
 from mcp_dispatch import registry as registry_module
 from mcp_dispatch.dispatch import Dispatch
 from mcp_dispatch.errors import DispatchError, PluginError
@@ -109,6 +117,69 @@ def load(host: str | None, group: str) -> Dispatch:
         return found
 
 
+def _named(spec: str, what: str) -> Any:
+    """The object ``<module>:<name>`` names; ``HostError`` when there is none."""
+    module, _, name = spec.partition(":")
+    if not module or not name:
+        raise HostError(f'{what} is "<module>:<name>"; got {spec!r}')
+    try:
+        return getattr(importlib.import_module(module), name)
+    except Exception as exc:
+        raise HostError(
+            f"{what} {spec} cannot be loaded: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def call(dispatch: Dispatch, tool: str, words: Sequence[str], made: str | None) -> int:
+    """Make one call from the words of a command line and print its answer.
+    Returns 0 when it went well, 1 when it was refused, 2 when the words
+    are no call."""
+    try:
+        arguments = command.arguments(words)
+    except DispatchError as exc:
+        print(exc.render(), file=sys.stderr)
+        return 2
+    if tool not in dispatch.registry.tools:
+        print(
+            f"this host has no tool {tool!r}; its tools are "
+            + ", ".join(dispatch.registry.tools),
+            file=sys.stderr,
+        )
+        return 2
+    handed: Any = None
+    if made:
+        make = _named(made, "call")
+        try:
+            handed = make()
+        except Exception as exc:
+            raise HostError(
+                f"call {made} cannot be made: {type(exc).__name__}: {exc}"
+            ) from exc
+    try:
+        if hasattr(handed, "__enter__") and hasattr(handed, "__exit__"):
+            with handed as inside:
+                said, well = command.outcome(
+                    dispatch.registry, tool, arguments, lambda bound: bound.run(inside)
+                )
+        else:
+            said, well = command.outcome(
+                dispatch.registry, tool, arguments, lambda bound: bound.run(handed)
+            )
+    except Exception as exc:
+        # what an action raised that is no refusal of its own
+        print(f"the call failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        if not made:
+            print(
+                "hint: the action got `None` as `call`. A host says what its"
+                ' actions get: call = "<module>:<name>" under [tool.mcp-dispatch]'
+                " in pyproject.toml, or --call",
+                file=sys.stderr,
+            )
+        return 1
+    print(said)
+    return 0 if well else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="mcp-dispatch",
@@ -131,6 +202,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             one.add_argument("path", nargs="?", default="")
         else:
             one.add_argument("--contract", help="the file that pins the contract")
+    one = sub.add_parser(
+        "call",
+        help="make a call as an assistant would: <tool> [<path>] [<key>=<value> ...]",
+    )
+    one.add_argument("--host", help='"<module>:<name>" of a Dispatch')
+    one.add_argument("--group", help=f"the entry point group (default {GROUP})")
+    one.add_argument(
+        "--call", help='"<module>:<name>" of a function: what actions get as `call`'
+    )
+    one.add_argument("tool", help="the tool the call goes through, e.g. get")
+    one.add_argument(
+        "words",
+        nargs="*",
+        help="the path and key=value arguments, or the call's JSON object",
+    )
     args = parser.parse_args(argv)
     if args.command == "guide":
         print(guide(args.which))
@@ -152,6 +238,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(exc.render(), file=sys.stderr)
             return 1
         return 0
+    if args.command == "call":
+        try:
+            return call(dispatch, args.tool, args.words, args.call or found.get("call"))
+        except HostError as exc:
+            print(exc, file=sys.stderr)
+            return 1
     pinned = args.contract or found.get("contract")
     contract = Path(pinned) if pinned else None
     if not checks.plugins(dispatch.registry):

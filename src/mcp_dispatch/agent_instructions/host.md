@@ -80,6 +80,18 @@ d.mount(mcp, run)
 
 `bound.action.path` names the call for a log; `bound.params` are its checked arguments. Let an action's `DispatchError` pass through `run`, so that your transaction rolls back: it reaches the assistant as `[error:Code] message` all the same. Any other exception is yours to log and to answer.
 
+## From a command line
+
+Every action can be called without a client, with the same tool, path and arguments:
+
+```
+uv run mcp-dispatch call create shelf/add title=Dune author="Frank Herbert"
+uv run mcp-dispatch call search q=herbert t=book
+uv run mcp-dispatch call create '{"path": "shelf/add", "title": "Dune"}'
+```
+
+A value is passed as its text and read by the action's type hints. What the actions get as `call` there is what a function of yours returns, named in the same table: `call = "my_package.host:store"`. If it returns a context manager, it is entered for the command and left after it: open and commit a transaction there. The command returns 0 when the call went well and 1 when it was refused.
+
 ## Check
 
 ```

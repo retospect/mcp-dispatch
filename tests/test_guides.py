@@ -29,6 +29,7 @@ from mcp_dispatch import (
     Registry,
     cli,
 )
+from mcp_dispatch import command as commands
 from mcp_dispatch import registry as registry_module
 from mcp_dispatch.check import MAX_DOC, MAX_SUMMARY, problems, summary, update
 from mcp_dispatch.skills import STANDARD_NAMES, example_calls, split
@@ -102,7 +103,7 @@ def test_every_command_a_guide_names_is_a_command(name):
         if command == "guide":
             assert cli.guide(which or "plugin").startswith("# ")
         else:
-            assert command in ("check", "update", "help")
+            assert command in ("check", "update", "help", "call")
 
 
 def test_the_limits_and_the_names_the_guides_give_are_the_librarys():
@@ -429,3 +430,23 @@ def test_the_group_the_host_guide_names_is_a_setting_the_command_line_reads(
     assert f'[project.entry-points."{group}"]' in capsys.readouterr().out
     # it is the group the guide gives a host of its own
     assert f'Dispatch(group="{group}")' in TEXTS["host"]
+
+
+def test_the_calls_the_host_guide_types_are_calls_the_guides_plugin_answers(built):
+    typed = [
+        shlex.split(line)[4:]
+        for line in TEXTS["host"].splitlines()
+        if line.startswith("uv run mcp-dispatch call ")
+    ]
+    assert len(typed) == 3
+    registry, books = built.checked().registry, Books()
+    for tool, *words in typed:
+        said, well = commands.outcome(
+            registry, tool, commands.arguments(words), lambda bound: bound.run(books)
+        )
+        assert well, said
+    # the two that add a book did, the one with its author as it was quoted
+    assert list(books.shelf.values()) == [
+        "Dune, Frank Herbert (used)",
+        "Dune, unknown (used)",
+    ]

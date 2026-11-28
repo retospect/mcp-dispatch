@@ -222,9 +222,14 @@ def test_the_settings_are_the_table_of_the_pyproject_in_the_directory(directory)
 
 
 def test_the_table_the_command_line_shows_is_the_settings_it_reads(directory):
-    shown = cli.__doc__.partition("[tool.mcp-dispatch]\n")[2]
+    shown = cli.__doc__.partition("[tool.mcp-dispatch]\n")[2].partition("\n\n")[0]
     lines = [line.strip() for line in shown.splitlines() if line.strip()]
-    assert [line.partition(" = ")[0] for line in lines] == ["host", "contract", "group"]
+    assert [line.partition(" = ")[0] for line in lines] == [
+        "host",
+        "contract",
+        "group",
+        "call",
+    ]
     (directory / "pyproject.toml").write_text(
         "[tool.mcp-dispatch]\n" + "\n".join(lines) + "\n", encoding="utf-8"
     )
@@ -232,6 +237,7 @@ def test_the_table_the_command_line_shows_is_the_settings_it_reads(directory):
         "host": "my_package.host:dispatch",
         "contract": "tests/contract.json",
         "group": "my_host.plugins",
+        "call": "my_package.host:store",
     }
 
 

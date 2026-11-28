@@ -854,11 +854,11 @@ def _does(tool: Tool) -> str:
 
 def report(answers: list[tuple[str, str]]) -> str:
     """The answers of a batch as one text: (label, answer) in the order sent."""
-    failed = [n for n, (_, text) in enumerate(answers, 1) if _failed(text)]
+    lost = [n for n, (_, text) in enumerate(answers, 1) if failed(text)]
     many = "1 call" if len(answers) == 1 else f"{len(answers)} calls, each on its own"
-    head = f"{many}: {len(answers) - len(failed)} ok"
-    if failed:
-        head += f", {len(failed)} failed ({', '.join(map(str, failed))})."
+    head = f"{many}: {len(answers) - len(lost)} ok"
+    if lost:
+        head += f", {len(lost)} failed ({', '.join(map(str, lost))})."
         if len(answers) > 1:
             head += " A failed call did not stop or undo the others."
     else:
@@ -868,7 +868,7 @@ def report(answers: list[tuple[str, str]]) -> str:
     return "\n\n".join(parts)
 
 
-def _failed(answer: str) -> bool:
+def failed(answer: str) -> bool:
     """Whether an answer is a refusal; what was repaired may stand before it."""
     if answer.startswith(_REPAIRED):
         answer = answer.partition("\n")[2]

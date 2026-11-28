@@ -21,6 +21,7 @@ What you get:
 - **A small first read.** Five tool descriptions and a short first message, however many actions are installed.
 - **One switch per risk.** A client that lets an assistant read without asking, and asks before it deletes or shares, needs four settings.
 - **Plugins.** A package adds its actions by listing one class under an entry point. The host finds it when it starts.
+- **A command line that falls out of it.** `mcp-dispatch call create shelf/add title=Dune` makes the same call without a client, and `mcp-dispatch help shelf/add` prints what an assistant would read about it.
 - **Interface text that is checked.** `mcp-dispatch check` fails when an action is not documented in full, when an example call is not one the action accepts, or when a how-to guide names a call that no longer exists.
 
 ## Who writes against it
