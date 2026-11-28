@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import re
 import typing
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -204,12 +205,25 @@ def _type_text(schema: Mapping[str, Any]) -> str:
     return f"{kind}, {', '.join(bounds)}" if bounds else str(kind)
 
 
+def _not_finite(value: Any) -> bool:
+    """Whether a default holds inf or nan, which JSON cannot say."""
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, Mapping):
+        return any(map(_not_finite, value.values()))
+    return isinstance(value, (list, tuple, set, frozenset)) and any(
+        map(_not_finite, value)
+    )
+
+
 def _json_default(where: str, p: inspect.Parameter, adapter: TypeAdapter[Any]) -> Any:
     """A parameter's default as it is written in JSON: an enum's value, a
     date's text. One that has no such form stops the start."""
     if p.default is _REQUIRED:
         return _REQUIRED
     try:
+        if _not_finite(p.default):
+            raise ValueError("inf and nan are not JSON")
         shown = adapter.dump_python(p.default, mode="json", warnings=False)
         json.dumps(shown, allow_nan=False)
     except Exception as exc:
@@ -226,6 +240,10 @@ def _reflect(package: str, name: str, fn: Callable[..., Any], tag: Tag) -> Actio
     if inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn):
         raise TypeError(
             f"{where} is `async def`; an action is a plain `def` that returns text"
+        )
+    if inspect.isgeneratorfunction(fn):
+        raise TypeError(
+            f"{where} has a `yield`; an action is a plain `def` that returns text"
         )
     declared = list(inspect.signature(fn).parameters.values())
     if not declared:

@@ -184,6 +184,12 @@ def _caller(
             return exc.render()
         if isinstance(found, Help):
             return found.text
-        return repaired(found.repairs, await run(ctx, found))
+        try:
+            answer = await run(ctx, found)
+        except DispatchError as exc:
+            # a refusal the host's `run` let through, e.g. so that its
+            # transaction rolls back: it reads like every other
+            answer = exc.render()
+        return repaired(found.repairs, answer)
 
     return call

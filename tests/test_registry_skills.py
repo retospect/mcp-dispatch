@@ -96,6 +96,19 @@ class Attic(Plugin):
         return f"{t or 'things'} for {q}"
 
 
+class Guides(Plugin):
+    """Guides that are kept elsewhere."""
+
+    @searches(kinds=["skill"])
+    def find(self, call: Any, *, q: str) -> str:
+        """Find guides.
+
+        Args:
+            q: Words, e.g. "dune".
+        """
+        return f"guides for {q}"
+
+
 def write_index(directory: Path, tools: tuple[str, ...] | None = None) -> Path:
     found, problems = scan("any", directory, tools or tuple(Registry().tools))
     assert problems == []
@@ -243,6 +256,41 @@ def test_an_index_that_does_not_list_the_files_stops_the_registration(skills_dir
     assert "shelf" not in registry.packages and registry.skills == {}
 
 
+def test_an_index_that_lists_a_name_that_is_no_skills_name_stops_the_registration(
+    skills_dir, monkeypatch
+):
+    # written by hand: the updater writes no such name
+    index = write_index(skills_dir)
+    index.write_text(
+        index.read_text(encoding="utf-8").replace("lend-a-book", "Lend-A-Book"),
+        encoding="utf-8",
+    )
+    (skills_dir / "lend-a-book.md").rename(skills_dir / "Lend-A-Book.md")
+    said = (
+        f"package 'shelf': {index} lists Lend-A-Book: a skill's name is its file's"
+        " name: lower case words with hyphens (a-z, 0-9, - and _), e.g."
+        " lend-a-book.md; rename the file and run `mcp-dispatch update`"
+    )
+    registry = Registry()
+    with pytest.raises(ValueError) as caught:
+        registry.register("shelf", shipping(Shelf, skills_dir))
+    assert str(caught.value) == said
+    assert "shelf" not in registry.packages and registry.skills == {}
+    # found as a plugin, it stops the start
+    points = [Point("shelf", shipping(Shelf, skills_dir))]
+    monkeypatch.setattr(registry_module, "entry_points", lambda group: points)
+    with pytest.raises(PluginError) as stopped:
+        Registry().load_entry_points()
+    assert str(stopped.value) == (
+        f"the plugin 'shelf' (shelf:Plugin) cannot be loaded: {said}"
+    )
+    # read from the files, the file is the problem and the others are skills
+    registry = Registry(skills_from="files")
+    registry.register("shelf", shipping(Shelf, skills_dir))
+    assert sorted(registry.skills) == ["count-the-shelf", "find-a-book"]
+    assert registry.skill_problems == [f"shelf: skills/Lend-A-Book.md: {NAME}"]
+
+
 def test_a_stale_index_stops_the_start_and_names_the_plugin(skills_dir, monkeypatch):
     points = [Point("shelf", shipping(Shelf, skills_dir))]
     monkeypatch.setattr(registry_module, "entry_points", lambda group: points)
@@ -298,8 +346,8 @@ def test_read_from_the_files_a_broken_skill_is_left_out_and_what_is_wrong_is_kep
     assert sorted(registry.skills) == ["count-the-shelf", "find-a-book", "lend-a-book"]
     assert registry.skill_problems == [
         "shelf: skills/broken.md: the file does not start with a header (a line `---`)",
-        "shelf: skills/half.md: the example after 'get' is not JSON:"
-        " 'get {\"path\": }'",
+        'shelf: skills/half.md: the example `get {"path": }` is not JSON:'
+        " Expecting value at `}`",
     ]
     # each plugin's are added
     other = skills_dir.parent / "other"
@@ -581,6 +629,43 @@ def test_without_a_skill_the_skill_package_is_not_shown_and_not_searched():
     assert err.render() == (
         "[error:NotFound] nothing installed here finds the kind 'film'\n"
         "hint: kinds: book"
+    )
+
+
+def test_a_plugin_that_finds_the_kind_skill_answers_alone_where_no_skill_is_installed():
+    registry = Registry()
+    registry.register("guides", Guides)
+    found = registry.resolve("search", {"q": "lend a book", "t": "skill"})
+    assert isinstance(found, Bound) and found.others == ()
+    assert found.action.package == "guides"
+    # no part `[skill]` that says there are none
+    assert run(found) == "guides for lend a book"
+    assert run(registry.resolve("search", {"q": "lend a book"})) == (
+        "guides for lend a book"
+    )
+    assert registry.help("search").splitlines()[1] == "Kinds: skill (guides)"
+    # the built-in package's `limit` is no argument here
+    err = refused(registry, "search", {"q": "lend", "t": "skill", "limit": 2})
+    assert err.render() == (
+        "[error:BadInput] search: unknown argument `limit`\n"
+        'hint: search(q); the path "search?" explains them'
+    )
+    # two plugins that find the kind answer, each under its name
+    registry.register("manuals", Guides)
+    assert run(registry.resolve("search", {"q": "lend", "t": "skill"})) == (
+        "[guides]\nguides for lend\n\n[manuals]\nguides for lend"
+    )
+
+
+def test_a_plugin_that_finds_the_kind_skill_answers_with_the_skills_that_are_installed(
+    registry,
+):
+    registry.register("guides", Guides)
+    assert run(registry.resolve("search", {"q": "count the shelf", "t": "skill"})) == (
+        f"[guides]\nguides for count the shelf\n\n[skill]\n{COUNT_LINE}\n{READ_ONE}"
+    )
+    assert registry.help("search").splitlines()[1] == (
+        "Kinds: skill (guides); skill (skill)"
     )
 
 

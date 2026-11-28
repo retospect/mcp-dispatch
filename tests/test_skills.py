@@ -278,8 +278,8 @@ def test_a_broken_example_call_in_the_body_is_a_problem(tmp_path):
     assert read("shelf", file, STANDARD_NAMES) == (
         None,
         [
-            "shelf: skills/lend-a-book.md: the example after 'create' is not JSON:"
-            f" {call!r}"
+            f"shelf: skills/lend-a-book.md: the example `{call}` is not JSON:"
+            " Expecting value at `}`"
         ],
     )
     file = write_skill(tmp_path, "lend-a-book", body='Lend it: create {"book": "b1"}')
@@ -292,8 +292,188 @@ def test_a_broken_example_call_in_the_body_is_a_problem(tmp_path):
         '---\ntitle: t\nsummary: s\n---\nget {"path": }\n', encoding="utf-8"
     )
     _, problems = read("shelf", file, STANDARD_NAMES)
-    assert len(problems) == 2
-    assert problems[0].endswith(ANSWERS) and "is not JSON" in problems[1]
+    assert problems == [
+        f"shelf: skills/lend-a-book.md: {ANSWERS}",
+        'shelf: skills/lend-a-book.md: the example `get {"path": }` is not JSON:'
+        " Expecting value at `}`",
+    ]
+
+
+# --- an example that is not JSON ------------------------------------------------
+
+#: what is added where the decoder stopped at a blank that is no string
+BLANK = (
+    ". An example is the call as it is sent. A blank to fill is a string, quotes"
+    ' included: "<the id>". A number or true/false has no blank: write a real'
+    " value, e.g. 5"
+)
+#: said in the library's words, since the decoder's differ between Pythons
+COMMA_IN_AN_OBJECT = COMMA_IN_A_LIST = (
+    "a comma stands before a closing bracket; take it out"
+)
+NUMBER = (
+    'create {"path": "stock/set", "name": "<the item\'s name>", "count": <how many>}'
+)
+
+
+def not_json(text: str) -> str:
+    """What is said of the one example in a text, which is not JSON."""
+    with pytest.raises(ValueError) as caught:
+        list(example_calls(text))
+    return str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("example", "reason"),
+    [
+        # a blank for a number, for a yes or no, for a key
+        (NUMBER, f"Expecting value at `<how many>}}`{BLANK}"),
+        (
+            'create {"path": "shelf/add", "title": "Dune", "used": <true or false>}',
+            f"Expecting value at `<true or false>}}`{BLANK}",
+        ),
+        (
+            'get {<the key>: "b1"}',
+            "Expecting property name enclosed in double quotes at"
+            f' `<the key>: "b1"}}`{BLANK}',
+        ),
+        # what Python writes and JSON does not
+        (
+            "get {'path': 'shelf/show'}",
+            "Expecting property name enclosed in double quotes at"
+            " `'path': 'shelf/show'}`",
+        ),
+        (
+            'get {"path": "shelf/show", "book": b1}',
+            "Expecting value at `b1}`",
+        ),
+        (
+            'get {"path": "shelf/show", "lent": True}',
+            "Expecting value at `True}`",
+        ),
+        ('get {"path": "shelf/show",}', COMMA_IN_AN_OBJECT),
+        ('create {"path": "shelf/add", "tags": ["sf",]}', COMMA_IN_A_LIST),
+        # a sign that is missing
+        (
+            'get {"path": "shelf/show" "book": "b1"}',
+            'Expecting \',\' delimiter at `"book": "b1"}`',
+        ),
+        (
+            'get {"path": "shelf/show", "book": }',
+            "Expecting value at `}`",
+        ),
+    ],
+)
+def test_an_example_that_is_not_json_is_shown_with_the_reason_and_the_place(
+    example, reason
+):
+    said = f"the example `{example}` is not JSON: {reason}"
+    assert not_json(example) == said
+    # where it stands on its line, the words before it are no part of it
+    assert not_json(f"1. Do it: {example}\n2. Look at it.\n") == said
+
+
+def test_a_string_that_is_not_closed_is_said_to_start_where_it_does():
+    example = 'get {"path": "shelf/show", "book": "b1}'
+    assert not_json(example) == (
+        f'the example `{example}` is not JSON: Unterminated string starting at `"b1}}`'
+    )
+    # where a line follows, the decoder stops at the line break
+    assert not_json(f"{example}\nThen lend it.\n") == (
+        f"the example `{example}` is not JSON: a string goes on past the end of"
+        ' its line. Close it with `"`; a line break inside a string is written \\n'
+    )
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_what_python_reads_as_a_number_and_json_does_not_is_not_json(constant):
+    example = f'create {{"path": "stock/set", "count": {constant}}}'
+    assert not_json(f"Set it: {example}\n") == (
+        f"the example `{example}` is not JSON: {constant} is not a JSON value;"
+        " write a number"
+    )
+
+
+def test_how_a_blank_is_written_is_said_only_where_the_decoder_stopped_at_one():
+    # this blank is a string, as a blank is: what is wrong comes after it
+    example = 'create {"path": "shelf/lend", "book": "<the book\'s id>", "to": mira}'
+    assert not_json(example) == (
+        f"the example `{example}` is not JSON: Expecting value at `mira}}`"
+    )
+    assert not_json(NUMBER).endswith(f"at `<how many>}}`{BLANK}")
+    # the first place the decoder stops is the one that is said
+    both = 'create {"path": "stock/set", "count": <how many>, "name": gloves}'
+    assert not_json(both) == (
+        f"the example `{both}` is not JSON: Expecting value at"
+        f' `<how many>, "name": glov`{BLANK}'
+    )
+
+
+def test_an_example_is_shown_from_the_tools_name_to_the_end_of_its_line():
+    text = 'First get {"path": "shelf/show", "book": b1} and then lend it.\nMore.'
+    assert not_json(text) == (
+        'the example `get {"path": "shelf/show", "book": b1} and then lend it.` is'
+        " not JSON: Expecting value at `b1} and then lend it.`"
+    )
+    # one that goes over several lines by its first line, whichever line is wrong
+    text = (
+        'Set it: create {"path": "stock/set",\n'
+        '    "name": "nitrile gloves M",\n'
+        '    "count": <how many>,\n'
+        '    "unit": "boxes"}\n'
+        "Then look at it.\n"
+    )
+    assert not_json(text) == (
+        'the example `create {"path": "stock/set",` is not JSON: Expecting value at'
+        f" `<how many>,`{BLANK}"
+    )
+
+
+def test_an_example_of_more_than_200_characters_is_cut():
+    def example(title: str) -> str:
+        return f'create {{"path": "shelf/add", "title": "{title}", "pages": many}}'
+
+    room = 200 - len(example(""))
+    whole = example("x" * room)
+    assert len(whole) == 200
+    assert not_json(whole) == (
+        f"the example `{whole}` is not JSON: Expecting value at `many}}`"
+    )
+    longer = example("x" * (room + 1))
+    assert not_json(longer) == (
+        f"the example `{longer[:200]}...` is not JSON: Expecting value at `many}}`"
+    )
+    assert longer[:200].endswith('"pages": many') and len(longer) == 201
+
+
+def test_the_place_is_at_most_24_characters_and_ends_with_its_line():
+    assert not_json(
+        'get {"path": "shelf/show", "book": the id of the book that is lent}'
+    ) == (
+        'the example `get {"path": "shelf/show", "book": the id of the book that is'
+        " lent}` is not JSON: Expecting value at `the id of the book that`"
+    )
+    assert not_json('get {"path": "shelf/show", "book": b1\n}') == (
+        'the example `get {"path": "shelf/show", "book": b1` is not JSON: Expecting'
+        " value at `b1`"
+    )
+
+
+def test_an_example_that_is_not_closed_is_said_to_stop_where_the_text_ends():
+    for text in ('get {"path": "shelf/show"', 'Look: get {"path": "shelf/show"  \n\n'):
+        assert not_json(text) == (
+            'the example `get {"path": "shelf/show"` is not JSON: Expecting \',\''
+            " delimiter where the text ends"
+        )
+    assert not_json("get {") == (
+        "the example `get {` is not JSON: Expecting property name enclosed in"
+        " double quotes where the text ends"
+    )
+    # where the text goes on, the place is where the decoder stopped in it
+    assert not_json('Look: get {"path": "shelf/show"\nThen lend it.\n') == (
+        'the example `get {"path": "shelf/show"` is not JSON: Expecting \',\''
+        " delimiter at `Then lend it.`"
+    )
 
 
 @pytest.mark.parametrize(
@@ -326,6 +506,44 @@ def test_calls_in_an_example_that_are_no_list_of_calls_are_a_problem(
     )
 
 
+@pytest.mark.parametrize(
+    ("call", "shown"),
+    [
+        (
+            'get {"path": "shelf/show", "calls": [{"path": "shelf/show", "book": "b1"}]}',
+            "{'path': 'shelf/show', 'calls': [{'path': 'shelf/show', 'book': 'b1'}]}",
+        ),
+        (
+            'get {"calls": [{"path": "shelf/show"}], "book": "b1"}',
+            "{'calls': [{'path': 'shelf/show'}], 'book': 'b1'}",
+        ),
+        (
+            'search {"q": "dune", "calls": [{"q": "emma"}]}',
+            "{'q': 'dune', 'calls': [{'q': 'emma'}]}",
+        ),
+        # whatever `calls` holds: that it does not stand alone is said first
+        (
+            'create {"calls": [], "path": "shelf/lend"}',
+            "{'calls': [], 'path': 'shelf/lend'}",
+        ),
+    ],
+)
+def test_calls_in_an_example_stand_alone(tmp_path, call, shown):
+    # the dispatcher refuses such a call whole: its inner calls are not run
+    said = (
+        '"calls" stands alone in an example, each call inside it with its own'
+        f" arguments: {shown}"
+    )
+    with pytest.raises(ValueError) as caught:
+        list(example_calls(call))
+    assert str(caught.value) == said
+    file = write_skill(tmp_path, "lend-a-book", body=f"Lend it: {call}")
+    assert read("shelf", file, STANDARD_NAMES) == (
+        None,
+        [f"shelf: skills/lend-a-book.md: {said}"],
+    )
+
+
 @pytest.mark.parametrize("name", ["Keep-Stock", "Keep", "KEEP-STOCK", "keepStock"])
 def test_a_file_whose_name_is_not_in_lower_case_is_a_problem(tmp_path, name):
     file = write_skill(tmp_path, name)
@@ -342,6 +560,35 @@ def test_a_file_whose_name_is_not_in_lower_case_is_a_problem(tmp_path, name):
     assert read("shelf", file, STANDARD_NAMES)[1] == [
         f"shelf: skills/{name}.md: {one}" for one in (NAME, SUMMARY, ANSWERS)
     ]
+
+
+@pytest.mark.parametrize(
+    ("text", "header"),
+    [
+        (
+            "---\ntitle: Keep the stock\n",
+            "the header is not closed (a second line `---`)",
+        ),
+        ("# Keep the stock\n", "the file does not start with a header (a line `---`)"),
+        (
+            "---\ntitle: Keep the stock\njust some words\n---\n",
+            "line 3 of the header is not understood: 'just some words'",
+        ),
+    ],
+)
+def test_a_badly_named_file_whose_header_cannot_be_split_has_both_problems(
+    tmp_path, text, header
+):
+    file = tmp_path / "Keep-Stock.md"
+    file.write_text(text, encoding="utf-8")
+    # the name first: both are said in one round
+    assert read("shelf", file, STANDARD_NAMES) == (
+        None,
+        [
+            f"shelf: skills/Keep-Stock.md: {NAME}",
+            f"shelf: skills/Keep-Stock.md: {header}",
+        ],
+    )
 
 
 @pytest.mark.parametrize("name", ["keep stock", "keep.stock", "-keep", "_keep", "kéep"])
@@ -540,6 +787,45 @@ def test_an_index_that_lists_other_files_than_there_are_is_refused(tmp_path):
     assert [skill.title for skill in load_index("shelf", tmp_path)] == [
         "Lend a book",
         "Return a book",
+    ]
+
+
+def test_an_index_that_lists_a_name_that_is_no_skills_name_is_refused(tmp_path):
+    entry = {"title": "t", "summary": "s", "answers": ["how?"], "uses": []}
+    index = tmp_path / "index.json"
+    rule = (
+        "a skill's name is its file's name: lower case words with hyphens (a-z, 0-9,"
+        " - and _), e.g. lend-a-book.md; rename the file and run `mcp-dispatch"
+        " update`"
+    )
+
+    def refusal(*names: str) -> str:
+        entries = dict.fromkeys(names, entry)
+        index.write_text(json.dumps({"skills": entries}), encoding="utf-8")
+        with pytest.raises(ValueError) as caught:
+            load_index("shelf", tmp_path)
+        return str(caught.value)
+
+    # an index written by hand, or by a version that took any name: `skill/get`
+    # asks for a name in lower case and would never find this one
+    write_skill(tmp_path, "Keep-Stock")
+    write_skill(tmp_path, "lend-a-book")
+    assert refusal("Keep-Stock", "lend-a-book") == (
+        f"package 'shelf': {index} lists Keep-Stock: {rule}"
+    )
+    # every such name, as the index lists them; whether its file is there or not
+    assert refusal("lend a book", "lend-a-book", "Keep-Stock", "_keep") == (
+        f"package 'shelf': {index} lists lend a book, Keep-Stock, _keep: {rule}"
+    )
+    # with the file renamed and the index written again it is taken
+    (tmp_path / "Keep-Stock.md").unlink()
+    write_skill(tmp_path, "keep-stock")
+    found, problems = scan("shelf", tmp_path, STANDARD_NAMES)
+    assert problems == []
+    index.write_text(index_text(found), encoding="utf-8")
+    assert [skill.name for skill in load_index("shelf", tmp_path)] == [
+        "keep-stock",
+        "lend-a-book",
     ]
 
 

@@ -373,8 +373,13 @@ def test_a_path_on_the_search_tool_is_refused_unless_it_asks_for_help(dispatch):
 
 
 def test_help_for_everything_says_so_where_no_package_is_installed():
-    told = call(Dispatch().server("bare"), "get", path="?")
+    server = Dispatch().server("bare")
+    told = call(server, "get", path="?")
     assert told.splitlines()[:2] == ["No package is installed here.", ""]
+    # and a package that is not there is refused without a hint that names none
+    assert call(server, "get", path="shelf/show", book="b1") == (
+        "[error:NotFound] no package 'shelf' is installed here"
+    )
 
 
 def test_a_path_that_ends_in_a_question_mark_is_answered_with_help_on_any_tool(
@@ -661,18 +666,15 @@ def test_a_call_sent_as_text_that_is_repaired_and_then_refused_counts_as_failed(
         "create",
         calls=["{path: 'shelf/add', title: Dune, colour: red}"],
     )
-    note, head, *rest = answer.split("\n", 2)
-    assert note == (
+    # one call that failed: there are no others it could have stopped
+    assert answer == (
         "note: JSON sent as text was repaired: call 1 (unquoted key `path`, single"
         " quotes, unquoted key `title`, unquoted text `Dune`, unquoted key `colour`,"
-        " unquoted text `red`). Check that the call below did what you meant."
-    )
-    # reported: a list of one call that failed is told of "the others"
-    assert head.startswith("1 call: 0 ok, 1 failed (1).")
-    assert rest == [
-        "\n[1] shelf/add\n[error:BadInput] shelf/add: unknown argument `colour`\n"
+        " unquoted text `red`). Check that the call below did what you meant.\n"
+        "1 call: 0 ok, 1 failed (1).\n\n"
+        "[1] shelf/add\n[error:BadInput] shelf/add: unknown argument `colour`\n"
         'hint: shelf/add(title, tags=null); the path "shelf/add?" explains them'
-    ]
+    )
     assert CALLS == []
 
 
@@ -718,6 +720,11 @@ def test_an_argument_that_is_repaired_for_a_call_its_action_refuses_counts_as_fa
         f"[1] lists/add\n{refusal}\n\n"
         f"[2] lists/add\n{note.format(id='b2')}a list of 2\n\n"
         "[3] lists/add\na list of 1"
+    )
+    # sent as the one call of a list, it is one failed call
+    assert (
+        call(server, "create", calls=[{"path": "lists/add", "books": "['b1', b99]"}])
+        == f"1 call: 0 ok, 1 failed (1).\n\n[1] lists/add\n{refusal}"
     )
 
 
@@ -988,3 +995,38 @@ def test_a_mounted_host_answers_its_actions_errors_as_it_sees_fit(dispatch):
     # what the host's `run` does not catch is the server's to report
     (result,) = results(server, ("get", {"path": "shelf/show", "book": "b13"}))
     assert result.isError and "the shelf fell over" in result.content[0].text
+
+
+def test_a_refusal_that_a_mounted_hosts_run_lets_through_reads_like_every_other(
+    dispatch,
+):
+    rolled_back: list[str] = []
+
+    async def run(ctx: Any, bound: Bound) -> str:
+        try:  # as a host does whose transaction rolls back on any exception
+            return bound.run(None)
+        except DispatchError:
+            rolled_back.append(bound.action.path)
+            raise
+
+    server = FastMCP("own")
+    dispatch.mount(server, run)
+    (result,) = results(server, ("get", {"path": "shelf/show", "book": "b99"}))
+    assert not result.isError
+    assert result.content[0].text.startswith(
+        "[error:NotFound] no book has the id 'b99'\nhint: "
+    )
+    assert rolled_back == ["shelf/show"]
+    # in a list of calls it is one that failed, and the others still run
+    said = call(
+        server,
+        "get",
+        calls=[
+            {"path": "shelf/show", "book": "b99"},
+            {"path": "shelf/show", "book": "b1"},
+        ],
+    )
+    assert said.startswith(
+        "2 calls, each on its own: 1 ok, 1 failed (1). A failed call did not stop"
+        " or undo the others.\n\n[1] shelf/show\n[error:NotFound] "
+    )

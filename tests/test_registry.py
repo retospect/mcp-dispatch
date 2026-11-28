@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import enum
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
 
 import pytest
@@ -23,6 +23,7 @@ from mcp_dispatch import (
     Registry,
     Tool,
     action,
+    build_registry,
     errors,
     lenient,
     searches,
@@ -178,6 +179,11 @@ def test_a_package_that_is_not_installed_says_so(registry):
     err = refused(registry, "get", {"path": "pcb/route"})
     assert err.code == "NotFound" and "'pcb'" in err.message
     assert err.hint == "installed: flipper"
+    # where nothing is shown there is nothing to name: no hint, not an empty one
+    for path in ("pcb/route", "pcb/?", "pcb/route?"):
+        err = refused(Registry(), "get", {"path": path})
+        assert err.hint is None
+        assert err.render() == "[error:NotFound] no package 'pcb' is installed here"
 
 
 @pytest.mark.parametrize(
@@ -331,7 +337,29 @@ def test_an_async_method_is_refused_as_an_action_and_as_a_search():
             """Find."""
             return q
 
-    for package, plugin, method in (("slow", Slow, "go"), ("sought", Sought, "find")):
+    # with `yield` it is an async generator, and an `async def` all the same
+    class Stream(Plugin):
+        """Stream."""
+
+        @action(GET)
+        async def go(self, call: Any) -> AsyncIterator[str]:
+            """Go."""
+            yield ""
+
+    class Trickle(Plugin):
+        """Trickle."""
+
+        @searches()
+        async def find(self, call: Any, *, q: str) -> AsyncIterator[str]:
+            """Find."""
+            yield q
+
+    for package, plugin, method in (
+        ("slow", Slow, "go"),
+        ("sought", Sought, "find"),
+        ("stream", Stream, "go"),
+        ("trickle", Trickle, "find"),
+    ):
         registry = Registry()
         with pytest.raises(TypeError) as caught:
             registry.register(package, plugin)
@@ -414,6 +442,65 @@ def test_a_default_that_cannot_be_written_as_json_is_refused_when_it_is_register
         f"odd/go: the default of thing, {nothing!r}, cannot be written as JSON"
     )
     assert "odd" not in registry.packages
+
+
+@pytest.mark.parametrize(
+    ("hint", "default", "shown"),
+    [
+        (float, float("inf"), "inf"),
+        (float, float("-inf"), "-inf"),
+        (float, float("nan"), "nan"),
+        (float | None, float("inf"), "inf"),
+        (list[float], [0.5, float("inf")], "[0.5, inf]"),
+        (dict[str, float], {"low": float("nan")}, "{'low': nan}"),
+        # also where the hint does not say that it is a number
+        (Any, float("inf"), "inf"),
+        (list, [float("nan")], "[nan]"),
+        (dict, {"low": (1.0, float("-inf"))}, "{'low': (1.0, -inf)}"),
+    ],
+)
+def test_a_default_that_is_no_number_of_json_is_refused_when_it_is_registered(
+    hint, default, shown
+):
+    # Python writes it as Infinity or NaN, which no JSON reader has to take
+    def go(self: Any, call: Any, *, ratio: Any = default) -> str:
+        """Go."""
+        return ""
+
+    go.__annotations__ = {"ratio": hint, "return": str}
+    registry = Registry()
+    with pytest.raises(TypeError) as caught:
+        registry.register("odd", type("Odd", (Plugin,), {"go": action(GET)(go)}))
+    assert str(caught.value) == (
+        f"odd/go: the default of ratio, {shown}, cannot be written as JSON"
+    )
+    assert "odd" not in registry.packages
+
+
+def test_a_method_that_yields_is_refused_when_it_is_registered():
+    def go(self: Any, call: Any) -> Any:
+        """Go."""
+        yield "one"
+
+    registry = Registry()
+    for tag in (action(GET), searches()):
+        with pytest.raises(TypeError) as caught:
+            registry.register("slow", type("Slow", (Plugin,), {"go": tag(go)}))
+        assert str(caught.value) == (
+            "slow/go has a `yield`; an action is a plain `def` that returns text"
+        )
+    assert "slow" not in registry.packages
+
+
+def test_a_default_of_a_number_that_json_has_is_taken():
+    def go(self: Any, call: Any, *, ratio: float = 1e308, low: float = -0.0) -> str:
+        """Go."""
+        return ""
+
+    registry = Registry()
+    registry.register("odd", type("Odd", (Plugin,), {"go": action(GET)(go)}))
+    assert registry.action("odd", "go").signature() == "odd/go(ratio=1e+308, low=-0.0)"
+    json.dumps(registry.contract(), allow_nan=False)
 
 
 def test_an_action_that_returns_no_text_fails(registry):
@@ -607,6 +694,110 @@ def test_help_does_not_print_what_stands_in_such_a_section():
     ]
 
 
+@pytest.mark.parametrize("name", UNPRINTED)
+def test_such_a_name_before_a_sentence_of_the_text_above_the_sections_is_no_section(
+    name,
+):
+    doc = parse(
+        f"""Do a thing.
+
+        {name}: it does it only once,
+        however often it is asked.
+
+        More about it.
+
+        Args:
+            first: The first, e.g. "a".
+
+        Returns:
+            Some text.
+        """
+    )
+    assert doc == Doc(
+        summary="Do a thing.",
+        body=f"{name}: it does it only once, however often it is asked.\nMore about it.",
+        args={"first": 'The first, e.g. "a".'},
+        returns="Some text.",
+    )
+    # on the first line it is what the action does
+    assert parse(f"{name}: do a thing.\n\nMore about it.") == Doc(
+        summary=f"{name}: do a thing.", body="More about it."
+    )
+
+
+@pytest.mark.parametrize("name", UNPRINTED)
+def test_such_a_name_alone_on_its_line_is_a_section_also_above_the_others(name):
+    doc = parse(
+        f"""Do a thing.
+
+        More about it.
+
+        {name}:
+            It does it only once.
+
+        Args:
+            first: The first, e.g. "a".
+        """
+    )
+    assert doc == Doc(
+        summary="Do a thing.",
+        body="More about it.",
+        args={"first": 'The first, e.g. "a".'},
+        unprinted=(name,),
+    )
+
+
+@pytest.mark.parametrize("section", ["Args", "Returns", "Example"])
+def test_such_a_name_before_a_sentence_is_a_section_once_the_sections_have_begun(
+    section,
+):
+    lines = {
+        "Args": 'Args:\n    first: The first, e.g. "a".',
+        "Returns": "Returns:\n    Some text.",
+        "Example": 'Example:\n    get {"path": "x/y"}',
+    }
+    doc = parse(f"Do a thing.\n\n{lines[section]}\n\nNote: it does it only once.\n")
+    assert doc.unprinted == ("Note",) and doc.body == ""
+    assert (doc.args, doc.returns, doc.example) == (
+        {"first": 'The first, e.g. "a".'} if section == "Args" else {},
+        "Some text." if section == "Returns" else "",
+        'get {"path": "x/y"}' if section == "Example" else "",
+    )
+    # above them the same line is text, and a later one of that name a section
+    doc = parse(
+        f"Do a thing.\n\nNote: it is slow.\n\n{lines[section]}\n\nNote: once only.\n"
+    )
+    assert doc.body == "Note: it is slow." and doc.unprinted == ("Note",)
+
+
+def test_help_prints_a_sentence_of_the_text_that_begins_with_such_a_name():
+    def go(self: Any, call: Any) -> str:
+        """Go.
+
+        Warning: it cannot be called back.
+        It is gone for good.
+
+        Note: it goes only once.
+
+        Returns:
+            Text.
+
+        Note: this is no part of what comes back.
+        """
+        return "gone"
+
+    registry = Registry()
+    registry.register("toy", type("Toy", (Plugin,), {"go": action(GET)(go)}))
+    assert registry.help("toy/go").splitlines() == [
+        "toy/go (tool: get): Go.",
+        "Warning: it cannot be called back. It is gone for good.",
+        "Note: it goes only once.",
+        "Arguments: none",
+        "Returns: Text.",
+    ]
+    assert registry.action("toy", "go").doc.unprinted == ("Note",)
+
+
 def test_example_calls_are_found_by_their_one_shape():
     text = (
         'First get {"path": "a/b", "q": "x {y}"} and then\n'
@@ -761,8 +952,25 @@ def test_a_refused_call_whose_json_was_repaired_is_counted_as_failed():
     assert report([("a/b", "It said:\n[error:Conflict] no")]).startswith(
         "1 call: 1 ok.\n\n"
     )
-    # reported: a list of one call that failed is told of "the others"
-    assert report([("a/b", failed)]).startswith("1 call: 0 ok, 1 failed (1).")
+
+
+def test_one_failed_call_is_not_told_of_the_others():
+    refusal = "[error:Conflict] it is there already\nhint: x"
+    assert report([("a/b", refusal)]) == (
+        f"1 call: 0 ok, 1 failed (1).\n\n[1] a/b\n{refusal}"
+    )
+    failed = repaired(("`tags` (single quotes)",), refusal)
+    assert report([("a/b", failed)]) == (
+        f"1 call: 0 ok, 1 failed (1).\n\n[1] a/b\n{failed}"
+    )
+    # of two, whether one fails or both
+    others = " A failed call did not stop or undo the others.\n\n"
+    assert report([("a/b", refusal), ("a/c", "fine")]).startswith(
+        f"2 calls, each on its own: 1 ok, 1 failed (1).{others}[1] a/b\n"
+    )
+    assert report([("a/b", refusal), ("a/c", failed)]).startswith(
+        f"2 calls, each on its own: 0 ok, 2 failed (1, 2).{others}[1] a/b\n"
+    )
 
 
 # --- the one search -----------------------------------------------------------
@@ -1157,6 +1365,21 @@ def test_what_a_host_cannot_list():
         Registry([Tool("Get", "x", writes=False)])
     with pytest.raises(ValueError, match="one tool that only reads"):
         Registry([Tool("write", "x")])
+
+
+@pytest.mark.parametrize("source", ["file", "Files", "skills", "", 0, False])
+def test_skills_are_read_from_the_index_or_the_files_and_nowhere_else(
+    source, monkeypatch
+):
+    monkeypatch.setattr(registry_module, "entry_points", lambda group: ())
+    for make in (Registry, build_registry):
+        with pytest.raises(ValueError) as caught:
+            make(skills_from=source)
+        assert str(caught.value) == (
+            f'skills_from is "index" or "files", not {source!r}'
+        )
+    # left out, it is what the module says
+    assert Registry(skills_from=None).skills_from == "index"
 
 
 def test_a_plugin_that_cannot_be_loaded_stops_the_start(installed):

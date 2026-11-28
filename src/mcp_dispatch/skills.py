@@ -302,6 +302,46 @@ def _call_re(tools: tuple[str, ...]) -> re.Pattern[str]:
     return re.compile(rf"\b({'|'.join(map(re.escape, tools))}) (?=\{{)")
 
 
+def _shown(text: str, start: int) -> str:
+    """An example as a message shows it: from the tool's name to the end of
+    its line."""
+    end = text.find("\n", start)
+    shown = text[start : end if end != -1 else None].strip()
+    return shown[:200] + "..." if len(shown) > 200 else shown
+
+
+def _not_json(text: str, start: int, exc: json.JSONDecodeError) -> str:
+    """What is wrong with an example that cannot be read: the example, the
+    place, and for the slips that are made most, what to write."""
+    head = f"the example `{_shown(text, start)}` is not JSON: "
+    rest = text[exc.pos : exc.pos + 24]
+    spot = rest.split("\n")[0].strip()
+    if rest[:1] in ("\n", "\r"):  # the decoder stopped at a line break in a string
+        return (
+            head + "a string goes on past the end of its line. Close it with"
+            ' `"`; a line break inside a string is written \\n'
+        )
+    before, after = text[: exc.pos].rstrip(), text[exc.pos :].lstrip()
+    if (after[:1] == "," and after[1:].lstrip()[:1] in ("}", "]")) or (
+        after[:1] in ("}", "]") and before.endswith(",")
+    ):
+        # said in the library's words: the decoder's differ between Pythons
+        return head + "a comma stands before a closing bracket; take it out"
+    place = f"at `{spot}`" if spot else "where the text ends"
+    said = f"{head}{exc.msg.removesuffix(' at')} {place}"
+    if spot.startswith("<"):
+        said += (
+            ". An example is the call as it is sent. A blank to fill is a"
+            ' string, quotes included: "<the id>". A number or true/false has'
+            " no blank: write a real value, e.g. 5"
+        )
+    return said
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not a JSON value; write a number")
+
+
 def example_calls(
     text: str, tools: Iterable[str] = STANDARD_NAMES
 ) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -312,15 +352,16 @@ def example_calls(
     of such objects, which gives one example per call. Anything else raises
     ``ValueError``, so a broken example fails the build and is not skipped.
     """
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(parse_constant=_no_constant)
     for found in _call_re(tuple(tools)).finditer(text):
         tool = found.group(1)
         try:
             value, _ = decoder.raw_decode(text, found.end())
         except json.JSONDecodeError as exc:
+            raise ValueError(_not_json(text, found.start(), exc)) from exc
+        except ValueError as exc:  # NaN, Infinity
             raise ValueError(
-                f"the example after {tool!r} is not JSON: "
-                f"{text[found.start() : found.start() + 80]!r}"
+                f"the example `{_shown(text, found.start())}` is not JSON: {exc}"
             ) from exc
         # several calls in one: each is an example of its own
         if "calls" in value and len(value) > 1:

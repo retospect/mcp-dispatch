@@ -255,6 +255,14 @@ def test_a_host_reads_its_skills_from_the_index_unless_it_is_told_the_files(tmp_
     assert problems(dispatch) == []
 
 
+@pytest.mark.parametrize("source", ["file", "Index", "skills/", ""])
+def test_a_host_reads_its_skills_from_the_index_or_the_files_and_nowhere_else(source):
+    # a slip in the word would otherwise read the index and say nothing
+    with pytest.raises(ValueError) as caught:
+        Dispatch(skills_from=source)
+    assert str(caught.value) == f'skills_from is "index" or "files", not {source!r}'
+
+
 def test_a_host_that_reads_the_skill_files_starts_with_a_stale_index(tmp_path):
     directory = tmp_path / "skills"
     write_skill(directory, "lend-a-book")

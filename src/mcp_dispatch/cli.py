@@ -14,6 +14,7 @@ own says where its ``Dispatch`` is, in ``pyproject.toml``::
     [tool.mcp-dispatch]
     host = "my_package.host:dispatch"     # a Dispatch, or a function returning one
     contract = "tests/contract.json"      # optional: the pinned paths and arguments
+    group = "my_host.plugins"             # without a host: another entry point group
 """
 
 from __future__ import annotations

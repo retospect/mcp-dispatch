@@ -28,6 +28,8 @@ dependencies = ["mcp-dispatch[mcp]"]
 host = "my_package.host:dispatch"      # so that check, update and help look at this host
 ```
 
+A project that has no host of its own and lists its plugins under another entry point group says so in the same table: `group = "my_host.plugins"`.
+
 ## The tools
 
 `Dispatch()` has the standard set, one tool per kind of change, so that a client's permission per tool is a switch per risk: `get` reads, `create` writes, `destroy` removes for good, `share` gives access. The `search` tool is always there and is not listed by the host.
@@ -66,7 +68,7 @@ The server runs each call in a worker thread. An action's `DispatchError` reache
 A host with its own sign-in, transactions or limits builds its FastMCP server itself and mounts the tools:
 
 ```python
-mcp = FastMCP("notes", instructions=d.initial_message, ...)
+mcp = FastMCP("notes", instructions=d.initial_message)  # and your own sign-in, routes, settings
 
 async def run(ctx, bound):
     # one call: open the transaction (bound.tool.writes says of which kind),
@@ -76,7 +78,7 @@ async def run(ctx, bound):
 d.mount(mcp, run)
 ```
 
-`bound.action.path` names the call for a log; `bound.params` are its checked arguments.
+`bound.action.path` names the call for a log; `bound.params` are its checked arguments. Let an action's `DispatchError` pass through `run`, so that your transaction rolls back: it reaches the assistant as `[error:Code] message` all the same. Any other exception is yours to log and to answer.
 
 ## Check
 

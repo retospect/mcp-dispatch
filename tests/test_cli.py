@@ -4,6 +4,7 @@ updater, the help an assistant would read."""
 from __future__ import annotations
 
 import importlib
+import shlex
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -67,6 +68,12 @@ def found() -> Dispatch:
 
 def bare() -> Dispatch:
     return Dispatch(group="lab.plugins")
+
+
+def typo() -> Dispatch:
+    made = Dispatch()
+    made.registr.register("stock", Stock)
+    return made
 
 
 number = 5
@@ -214,6 +221,20 @@ def test_the_settings_are_the_table_of_the_pyproject_in_the_directory(directory)
     assert cli.settings(directory / "src") == {}
 
 
+def test_the_table_the_command_line_shows_is_the_settings_it_reads(directory):
+    shown = cli.__doc__.partition("[tool.mcp-dispatch]\n")[2]
+    lines = [line.strip() for line in shown.splitlines() if line.strip()]
+    assert [line.partition(" = ")[0] for line in lines] == ["host", "contract", "group"]
+    (directory / "pyproject.toml").write_text(
+        "[tool.mcp-dispatch]\n" + "\n".join(lines) + "\n", encoding="utf-8"
+    )
+    assert cli.settings() == {
+        "host": "my_package.host:dispatch",
+        "contract": "tests/contract.json",
+        "group": "my_host.plugins",
+    }
+
+
 # --- check ----------------------------------------------------------------------
 
 
@@ -260,6 +281,85 @@ def test_check_and_update_say_that_no_plugin_was_found_and_return_1(installed, c
     # the help is there to be read all the same
     assert cli.main(["help"]) == 0
     assert lines(capsys)[0] == "No package is installed here."
+    # and names no package where there is none to name
+    assert cli.main(["help", "shelf/"]) == 1
+    assert capsys.readouterr() == (
+        "",
+        "[error:NotFound] no package 'shelf' is installed here\n",
+    )
+
+
+def test_the_group_of_a_project_is_named_in_its_pyproject(
+    stock, installed, directory, capsys
+):
+    asked = installed(stock=stock)
+    (directory / "pyproject.toml").write_text(
+        '[tool.mcp-dispatch]\ngroup = "bench.plugins"\n', encoding="utf-8"
+    )
+    assert cli.settings() == {"group": "bench.plugins"}
+    for arguments in (["check"], ["update"], ["help", "stock/"]):
+        assert cli.main(arguments) == 0
+    assert asked == ["bench.plugins"] * 3
+    capsys.readouterr()
+    # the flag goes before the settings
+    assert cli.main(["check", "--group", "lab.plugins"]) == 0
+    assert asked[3:] == ["lab.plugins"]
+    capsys.readouterr()
+    # where nothing is found, the group to list the plugin under is that one
+    installed()
+    for command in ("check", "update"):
+        assert cli.main([command]) == 1
+        assert lines(capsys) == [NOTHING.format(group="bench.plugins")]
+
+
+def test_a_host_of_the_project_goes_before_the_group_its_pyproject_names(
+    project, installed, capsys
+):
+    asked = installed(rough=Rough)
+    (project / "pyproject.toml").write_text(
+        '[tool.mcp-dispatch]\nhost = "labhost:make"\ngroup = "bench.plugins"\n',
+        encoding="utf-8",
+    )
+    # the host says which plugins it has: no group is looked in
+    assert cli.main(["check"]) == 0
+    assert lines(capsys)[0].startswith(OK)
+    assert asked == []
+
+
+def test_where_no_plugin_is_found_nothing_is_compared_and_nothing_is_written(
+    stock, installed, directory, capsys
+):
+    installed(stock=stock)
+    assert cli.main(["update", "--contract", "pinned.json"]) == 0
+    capsys.readouterr()
+    pinned = directory / "pinned.json"
+    before = pinned.read_text(encoding="utf-8")
+    assert '"stock/show"' in before
+    # the entry point is gone: the contract is not said to differ, which would
+    # hide what is wrong, and the update does not empty it
+    installed()
+    said = [NOTHING.format(group="mcp_dispatch.plugins")]
+    for command in ("check", "update"):
+        assert cli.main([command, "--contract", "pinned.json"]) == 1
+        assert lines(capsys) == said
+        assert pinned.read_text(encoding="utf-8") == before
+    # nor is a contract written that was not there, or said to be missing
+    for command in ("check", "update"):
+        assert cli.main([command, "--contract", "other.json"]) == 1
+        assert lines(capsys) == said
+    assert not (directory / "other.json").exists()
+    # the same where the project's settings name the contract
+    (directory / "pyproject.toml").write_text(
+        '[tool.mcp-dispatch]\ncontract = "pinned.json"\n', encoding="utf-8"
+    )
+    for command in ("check", "update"):
+        assert cli.main([command]) == 1
+        assert lines(capsys) == said
+        assert pinned.read_text(encoding="utf-8") == before
+    # with the plugin found again, the contract is the one that was pinned
+    installed(stock=stock)
+    assert cli.main(["check"]) == 0
+    assert lines(capsys)[0].startswith(OK)
 
 
 def test_check_reads_the_skill_files_and_finds_an_index_that_is_stale(
@@ -317,6 +417,36 @@ def test_check_compares_the_contract_it_is_given(stock, installed, directory, ca
     # the flag goes before the settings
     assert cli.main(["check", "--contract", "other.json"]) == 1
     assert "the pinned contract other.json is missing" in lines(capsys)[2]
+
+
+def test_the_command_for_a_contract_is_one_a_shell_takes(
+    stock, installed, directory, capsys
+):
+    installed(stock=stock)
+    (directory / "pyproject.toml").write_text(
+        '[tool.mcp-dispatch]\ncontract = "my tests/contract.json"\n', encoding="utf-8"
+    )
+    assert cli.main(["check"]) == 1
+    (missing, _) = lines(capsys)
+    assert missing == (
+        "the pinned contract my tests/contract.json is missing; run `mcp-dispatch"
+        " update --contract 'my tests/contract.json'`"
+    )
+    # as a shell splits it, the command is the one that writes this file
+    command = shlex.split(missing.split("`")[1])
+    assert command == ["mcp-dispatch", "update", "--contract", "my tests/contract.json"]
+    assert cli.main(command[1:]) == 0
+    assert lines(capsys)[1] == "wrote my tests/contract.json"
+    assert (directory / "my tests" / "contract.json").is_file()
+    assert cli.main(["check"]) == 0
+    capsys.readouterr()
+    installed(stock=stock, rough=Rough)
+    assert cli.main(["check"]) == 1
+    assert lines(capsys)[2] == (
+        "the paths or their arguments differ from the pinned contract my"
+        " tests/contract.json. If the change is meant, run `mcp-dispatch update"
+        " --contract 'my tests/contract.json'`; callers will have to follow it"
+    )
 
 
 def test_a_plugin_that_cannot_be_loaded_makes_every_command_return_1(installed, capsys):
@@ -592,6 +722,8 @@ HOSTS = [
     ("labhost", f"{FORM}'labhost'"),
     ("labhost.dispatch", f"{FORM}'labhost.dispatch'"),
     ("labhost:", f"{FORM}'labhost:'"),
+    (":dispatch", f"{FORM}':dispatch'"),
+    (":", f"{FORM}':'"),
     # a name that is not a Dispatch, nor returns one
     (
         "labhost:number",
@@ -623,17 +755,38 @@ HOSTS = [
         "the host labhost:nothing cannot be loaded: the module 'labhost' has no"
         " 'nothing'",
     ),
+    # a name that is there, and an attribute that is not, further in: in the
+    # host's function, in what its module imports
+    (
+        "labhost:typo",
+        "the host labhost:typo cannot be loaded: AttributeError: 'Dispatch' object"
+        " has no attribute 'registr'",
+    ),
+    (
+        "slippedhost:dispatch",
+        "the host slippedhost:dispatch cannot be loaded: AttributeError: module"
+        " 'labhost' has no attribute 'nothing'",
+    ),
 ]
+
+
+def broken(project: Path) -> None:
+    """Two more modules beside the host's: one that cannot be imported, one
+    that asks another module for a name it does not have."""
+    (project / "brokenhost.py").write_text(
+        "import nothing_of_the_kind\n", encoding="utf-8"
+    )
+    (project / "slippedhost.py").write_text(
+        "import labhost\n\ndispatch = labhost.nothing\n", encoding="utf-8"
+    )
+    importlib.invalidate_caches()
 
 
 @pytest.mark.parametrize(("host", "said"), HOSTS)
 def test_a_host_that_cannot_be_had_returns_1_with_what_is_wrong(
     project, capsys, host, said
 ):
-    (project / "brokenhost.py").write_text(
-        "import nothing_of_the_kind\n", encoding="utf-8"
-    )
-    importlib.invalidate_caches()
+    broken(project)
     for command in ("check", "update", "help"):
         assert cli.main([command, "--host", host]) == 1
         out, err = capsys.readouterr()
@@ -651,10 +804,7 @@ def test_the_host_named_in_the_pyproject_that_cannot_be_had_returns_1(project, c
 
 @pytest.mark.parametrize(("host", "said"), HOSTS)
 def test_load_raises_a_host_error_for_a_host_that_cannot_be_had(project, host, said):
-    (project / "brokenhost.py").write_text(
-        "import nothing_of_the_kind\n", encoding="utf-8"
-    )
-    importlib.invalidate_caches()
+    broken(project)
     with pytest.raises(cli.HostError) as caught:
         cli.load(host, GROUP)
     assert str(caught.value) == said

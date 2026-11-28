@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Callable
+import shlex
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -75,8 +76,9 @@ UNPRINTED = (
 
 
 def write(pinned: Path) -> str:
-    """The command that writes this pinned contract, as the check names it."""
-    return f"run `mcp-dispatch update --contract {pinned}`"
+    """The command that writes this pinned contract, as the check names it:
+    the file as a shell takes it, in quotes where it needs them."""
+    return f"run `mcp-dispatch update --contract {shlex.quote(str(pinned))}`"
 
 
 def look(doc: str | None) -> Callable[..., str]:
@@ -112,9 +114,9 @@ def wrong(doc: str | None) -> list[str]:
     return problems(toy(go=action(GET)(look(doc))))
 
 
-def wrong_search(doc: str | None) -> list[str]:
+def wrong_search(doc: str | None, kinds: Sequence[str] = ("thing",)) -> list[str]:
     """What the check says of the toy's search `find(q)` with this docstring."""
-    return problems(toy(find=searches(kinds=["thing"])(find(doc))))
+    return problems(toy(find=searches(kinds=list(kinds))(find(doc))))
 
 
 @pytest.fixture
@@ -382,11 +384,33 @@ def test_a_section_that_help_does_not_print_is_a_problem(name):
     section = f"{name}:\n    ValueError: When there is no such thing.\n\n"
     said = [UNPRINTED.format(name=name)]
     # wherever it stands: it is no part of the section before it
+    assert wrong(GOOD.replace("Args:", f"{section}Args:")) == said
     assert wrong(GOOD.replace("Returns:", f"{section}Returns:")) == said
     assert wrong(GOOD.replace("Example:", f"{section}Example:")) == said
     assert wrong(GOOD + f"\n{section}") == said
-    # also when what it says begins on its own line
-    assert wrong(GOOD + f"\n{name}: ValueError when there is no such thing.\n") == said
+    # also when what it says begins on its own line, once the sections have begun
+    inline = f"{name}: ValueError when there is no such thing.\n\n"
+    assert wrong(GOOD.replace("Returns:", f"{inline}Returns:")) == said
+    assert wrong(GOOD.replace("Example:", f"{inline}Example:")) == said
+    assert wrong(GOOD + f"\n{inline}") == said
+
+
+@pytest.mark.parametrize("name", SECTIONS)
+def test_such_a_name_before_a_sentence_of_the_text_above_the_sections_is_no_problem(
+    name,
+):
+    # "Note: it looks only once." there is text that help prints, not a section
+    sentence = f"{name}: it looks only once,\nhowever often it is asked.\n\n"
+    doc = GOOD.replace("Args:", f"{sentence}Args:")
+    assert wrong(doc) == []
+    dispatch = toy(go=action(GET)(look(doc)))
+    assert dispatch.registry.help("toy/go").splitlines()[:3] == [
+        "toy/go (tool: get): Look at a thing.",
+        f"{name}: it looks only once, however often it is asked.",
+        "Arguments:",
+    ]
+    # the same name further down is a section all the same
+    assert wrong(doc + f"\n{name}: once.\n") == [UNPRINTED.format(name=name)]
 
 
 def test_each_section_that_help_does_not_print_is_a_problem_once():
@@ -443,6 +467,18 @@ def test_an_example_is_exactly_one_call(example, found):
     assert wrong(GOOD.replace(EXAMPLE, example)) == [
         "toy/go: `Example:` needs exactly one call, written as"
         f' get {{"path": "toy/go", ...}}; found {found}'
+    ]
+
+
+def test_calls_in_an_example_stand_alone():
+    one = '{"path": "toy/go", "thing": "coin"}'
+    assert wrong(GOOD.replace(EXAMPLE, f'get {{"calls": [{one}]}}')) == []
+    # beside other keys the dispatcher refuses the call whole
+    example = f'get {{"path": "toy/go", "thing": "coin", "calls": [{one}]}}'
+    assert wrong(GOOD.replace(EXAMPLE, example)) == [
+        'toy/go: `Example:` "calls" stands alone in an example, each call inside it'
+        " with its own arguments: {'path': 'toy/go', 'thing': 'coin', 'calls':"
+        " [{'path': 'toy/go', 'thing': 'coin'}]}"
     ]
 
 
@@ -519,8 +555,18 @@ def test_an_example_the_signature_does_not_accept_is_a_problem(arguments, refusa
 def test_an_example_that_is_not_json_is_a_problem():
     example = 'get {"path": "toy/go", "thing": coin}'
     assert wrong(GOOD.replace(EXAMPLE, example)) == [
-        f"toy/go: `Example:` the example after 'get' is not JSON: {example!r}"
+        f"toy/go: `Example:` the example `{example}` is not JSON: Expecting value"
+        " at `coin}`"
     ]
+    # a blank that is no string is told how a blank is written
+    example = 'get {"path": "toy/go", "thing": <the thing>}'
+    assert wrong(GOOD.replace(EXAMPLE, example)) == [
+        f"toy/go: `Example:` the example `{example}` is not JSON: Expecting value"
+        " at `<the thing>}`. An example is the call as it is sent. A blank to fill"
+        ' is a string, quotes included: "<the id>". A number or true/false has no'
+        " blank: write a real value, e.g. 5"
+    ]
+    assert wrong(GOOD.replace(EXAMPLE, 'get {"path": "toy/go", "thing": "<it>"}')) == []
     assert wrong(GOOD.replace(EXAMPLE, 'get {"thing": "coin"}')) == [
         "toy/go: `Example:` an example call has no path: {'thing': 'coin'}"
     ]
@@ -604,8 +650,8 @@ def test_the_example_of_a_search_is_one_its_method_accepts():
         " unknown argument `n`"
     ]
     assert wrong_search(FOUND.replace(SOUGHT, 'search {"q": coin}')) == [
-        "toy: the search (find): `Example:` the example after 'search' is not"
-        " JSON: 'search {\"q\": coin}'"
+        'toy: the search (find): `Example:` the example `search {"q": coin}` is not'
+        " JSON: Expecting value at `coin}`"
     ]
 
 
@@ -629,6 +675,29 @@ def test_the_example_of_a_search_names_a_kind_its_method_finds():
     assert wrong_search(FOUND.replace(SOUGHT, 'search {"q": "coin"}')) == []
     # a method that names no kind finds every kind nobody else names
     assert kinds(t="book") == []
+
+
+@pytest.mark.parametrize(
+    "t", ['["thing", "coin"]', '["thing"]', "5", "true", '{"kind": "thing"}']
+)
+def test_the_example_of_a_search_names_its_kind_as_one_text(t):
+    # the search refuses a `t` that is no text: "`t` is one kind"
+    example = f'search {{"q": "coin", "t": {t}}}'
+    said = [
+        f'toy: the search (find): the example searches with "t": {t}; `t` is one'
+        " kind, written as text"
+    ]
+    assert wrong_search(FOUND.replace(SOUGHT, example)) == said
+    # also for a method that names no kind, which would take any that is text
+    assert wrong_search(FOUND.replace(SOUGHT, example), kinds=()) == said
+    # a text that is empty is no kind of this method's
+    empty = 'search {"q": "coin", "t": ""}'
+    assert wrong_search(FOUND.replace(SOUGHT, empty)) == [
+        'toy: the search (find): the example searches with "t": "", which this'
+        " method does not find; its kinds are thing"
+    ]
+    # `null` is no kind: the example is one without `t`
+    assert wrong_search(FOUND.replace(SOUGHT, 'search {"q": "coin", "t": null}')) == []
 
 
 # --- the skills -----------------------------------------------------------------
@@ -678,9 +747,23 @@ def test_a_skill_whose_file_is_not_named_in_lower_case_is_a_problem(
 
 
 def test_a_skill_with_an_example_that_is_not_a_call_is_a_problem(tmp_path, from_files):
-    assert problems(with_skill(tmp_path, 'Look: get {"path": "toy/go", }')) == [
-        "toy: skills/look-twice.md: the example after 'get' is not JSON:"
-        ' \'get {"path": "toy/go", }\''
+    example = 'get {"path": "toy/go", "thing": coin}'
+    assert problems(with_skill(tmp_path, f"Look: {example}\nThen look again.")) == [
+        f"toy: skills/look-twice.md: the example `{example}` is not JSON: Expecting"
+        " value at `coin}`"
+    ]
+    example = 'get {"path": "toy/go", "thing": <the thing>}'
+    assert problems(with_skill(tmp_path, f"Look: {example}")) == [
+        f"toy: skills/look-twice.md: the example `{example}` is not JSON: Expecting"
+        " value at `<the thing>}`. An example is the call as it is sent. A blank to"
+        ' fill is a string, quotes included: "<the id>". A number or true/false has'
+        " no blank: write a real value, e.g. 5"
+    ]
+    both = 'get {"path": "toy/go", "thing": "x", "calls": [{"path": "toy/go"}]}'
+    assert problems(with_skill(tmp_path, f"Look: {both}")) == [
+        'toy: skills/look-twice.md: "calls" stands alone in an example, each call'
+        " inside it with its own arguments: {'path': 'toy/go', 'thing': 'x',"
+        " 'calls': [{'path': 'toy/go'}]}"
     ]
     assert problems(with_skill(tmp_path, 'Look: get {"thing": "coin"}')) == [
         "toy: skills/look-twice.md: an example call has no path: {'thing': 'coin'}"
@@ -858,6 +941,41 @@ def test_what_is_said_of_a_pinned_contract_names_the_command_that_writes_it(
     ]
     assert update(dispatch, contract=pinned) == ["wrote tests/contract.json"]
     assert problems(dispatch, contract=pinned) == []
+
+
+@pytest.mark.parametrize(
+    ("file", "quoted"),
+    [
+        ("my dir/contract.json", "'my dir/contract.json'"),
+        ("tests/contract (1).json", "'tests/contract (1).json'"),
+        ("lab's/contract.json", "'lab'\"'\"'s/contract.json'"),
+        ("$HOME/contract.json", "'$HOME/contract.json'"),
+        # what a shell takes as it is, is written as it is
+        ("tests/pinned-contract_v2.json", "tests/pinned-contract_v2.json"),
+    ],
+)
+def test_the_command_names_the_contract_as_a_shell_takes_it(
+    tmp_path, monkeypatch, file, quoted
+):
+    monkeypatch.chdir(tmp_path)
+    pinned = Path(file)
+    command = f"run `mcp-dispatch update --contract {quoted}`"
+    assert shlex.split(command.split("`")[1])[-1] == file
+    dispatch = toy(go=action(GET)(look(GOOD)))
+    # the file is named as it is, the command with it in quotes
+    assert problems(dispatch, contract=pinned) == [
+        f"the pinned contract {file} is missing; {command}"
+    ]
+    pinned.parent.mkdir(parents=True, exist_ok=True)
+    pinned.write_text("{", encoding="utf-8")
+    (said,) = problems(dispatch, contract=pinned)
+    assert said.startswith(f"the pinned contract {file} cannot be read (")
+    assert said.endswith(f"); {command}")
+    pinned.write_text("{}", encoding="utf-8")
+    assert problems(dispatch, contract=pinned) == [
+        f"the paths or their arguments differ from the pinned contract {file}. If"
+        f" the change is meant, {command}; callers will have to follow it"
+    ]
 
 
 def test_a_pinned_contract_that_says_what_the_host_has_is_no_problem(tmp_path):

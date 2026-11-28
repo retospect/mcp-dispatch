@@ -99,6 +99,11 @@ def _example(registry: Registry, action: Action) -> list[str]:
     except DispatchError as exc:
         return [f"{where}: the example is not a call it accepts: {exc.message}"]
     kind = arguments.get(KIND_KEY)
+    if action.search and kind is not None and not isinstance(kind, str):
+        return [
+            f'{where}: the example searches with "{KIND_KEY}": {json.dumps(kind)};'
+            f" `{KIND_KEY}` is one kind, written as text"
+        ]
     if action.search and action.kinds and kind is not None:
         if not isinstance(kind, str) or kind.strip().lower() not in action.kinds:
             # at run time `t` chooses the package: this one would not be asked
