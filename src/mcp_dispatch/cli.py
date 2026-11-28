@@ -1,0 +1,179 @@
+"""The command line: the guide, the check, the updater, and the help an
+assistant would read.
+
+    mcp-dispatch guide            how to write a plugin (for the assistant that does)
+    mcp-dispatch guide host       how to set up a host
+    mcp-dispatch check            is everything an assistant will read in order?
+    mcp-dispatch update           write the generated files (skills/index.json)
+    mcp-dispatch help notes/add   what "notes/add?" answers
+
+``check``, ``update`` and ``help`` look at the plugins installed under the
+entry point group, with the standard tools. A project that is a host of its
+own says where its ``Dispatch`` is, in ``pyproject.toml``::
+
+    [tool.mcp-dispatch]
+    host = "my_package.host:dispatch"     # a Dispatch, or a function returning one
+    contract = "tests/contract.json"      # optional: the pinned paths and arguments
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import sys
+import tomllib
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+from mcp_dispatch import check as checks
+from mcp_dispatch import registry as registry_module
+from mcp_dispatch.dispatch import Dispatch
+from mcp_dispatch.errors import DispatchError, PluginError
+from mcp_dispatch.registry import GROUP
+
+GUIDES = ("plugin", "host")
+
+
+def guide(name: str = "plugin") -> str:
+    """The text of a guide that ships in the package."""
+    folder = resources.files("mcp_dispatch") / "agent_instructions"
+    return (folder / f"{name}.md").read_text(encoding="utf-8")
+
+
+def settings(directory: Path | None = None) -> dict[str, Any]:
+    """``[tool.mcp-dispatch]`` of the ``pyproject.toml`` in ``directory``."""
+    file = (directory or Path.cwd()) / "pyproject.toml"
+    if not file.is_file():
+        return {}
+    found = tomllib.loads(file.read_text(encoding="utf-8"))
+    return dict(found.get("tool", {}).get("mcp-dispatch", {}))
+
+
+class HostError(Exception):
+    """The host a project names cannot be had: the message says why."""
+
+
+@contextmanager
+def _skills_from_files() -> Iterator[None]:
+    """While a host is loaded here its skills are read from their files, not
+    from the index, so that a stale index is found and not obeyed. A host
+    the project builds itself is told through the registry's default, which
+    is put back afterwards."""
+    before = registry_module.default_skills_from
+    registry_module.default_skills_from = "files"
+    try:
+        yield
+    finally:
+        registry_module.default_skills_from = before
+
+
+def load(host: str | None, group: str) -> Dispatch:
+    """The host to look at: the one a project names, or the standard tools
+    with every plugin installed under ``group``. ``PluginError`` for a plugin
+    that cannot be loaded, ``HostError`` for a host that cannot be had."""
+    with _skills_from_files():
+        if host is None:
+            dispatch = Dispatch(group=group)
+            dispatch.find_plugins()
+            return dispatch
+        module, _, name = host.partition(":")
+        if not module or not name:
+            raise HostError(
+                'host is "<module>:<name>", e.g. "my_package.host:dispatch";'
+                f" got {host!r}"
+            )
+        try:
+            imported = importlib.import_module(module)
+            if not hasattr(imported, name):
+                raise HostError(
+                    f"the host {host} cannot be loaded: the module {module!r}"
+                    f" has no {name!r}"
+                )
+            found = getattr(imported, name)
+            if not isinstance(found, Dispatch) and callable(found):
+                found = found()
+        except (PluginError, HostError):
+            raise
+        except Exception as exc:
+            raise HostError(
+                f"the host {host} cannot be loaded: {type(exc).__name__}: {exc}"
+            ) from exc
+        if not isinstance(found, Dispatch):
+            raise HostError(
+                f"{host} is not a Dispatch, nor a function that returns one"
+            )
+        return found
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="mcp-dispatch",
+        description="A few tools, paths behind them, plugins that publish"
+        " actions and skills. An assistant that builds on it starts with:"
+        " mcp-dispatch guide",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    one = sub.add_parser("guide", help="how to build on mcp-dispatch")
+    one.add_argument("which", nargs="?", default="plugin", choices=GUIDES)
+    for name, text in (
+        ("check", "report everything that is wrong with what an assistant reads"),
+        ("update", "write the generated files: skills/index.json, the contract"),
+        ("help", "print what a path ending in ? answers"),
+    ):
+        one = sub.add_parser(name, help=text)
+        one.add_argument("--host", help='"<module>:<name>" of a Dispatch')
+        one.add_argument("--group", help=f"the entry point group (default {GROUP})")
+        if name == "help":
+            one.add_argument("path", nargs="?", default="")
+        else:
+            one.add_argument("--contract", help="the file that pins the contract")
+    args = parser.parse_args(argv)
+    if args.command == "guide":
+        print(guide(args.which))
+        return 0
+
+    found = settings()
+    try:
+        dispatch = load(
+            args.host or found.get("host"), args.group or found.get("group") or GROUP
+        )
+    except (PluginError, HostError) as exc:
+        # each says what cannot be loaded and why
+        print(exc, file=sys.stderr)
+        return 1
+    if args.command == "help":
+        try:
+            print(dispatch.registry.help(args.path.rstrip("?")))
+        except DispatchError as exc:
+            print(exc.render(), file=sys.stderr)
+            return 1
+        return 0
+    pinned = args.contract or found.get("contract")
+    contract = Path(pinned) if pinned else None
+    if not checks.plugins(dispatch.registry):
+        # before anything is written or compared: a contract pinned here
+        # would be emptied, and its difference would hide what is wrong
+        print(checks.nothing_found(dispatch))
+        return 1
+    if args.command == "update":
+        try:
+            for line in checks.update(dispatch, contract=contract):
+                print(line)
+        except ValueError as exc:
+            print(f"nothing was written:\n{exc}", file=sys.stderr)
+            return 1
+    wrong = checks.problems(dispatch, contract=contract)
+    for line in wrong:
+        print(line)
+    if wrong:
+        print(f"{len(wrong)} to fix; `mcp-dispatch guide` says how each is meant")
+        return 1
+    print(checks.summary(dispatch))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

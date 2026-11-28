@@ -1,0 +1,59 @@
+"""A few tools, paths behind them, plugins that publish actions and skills.
+
+A plugin author needs :class:`Plugin`, :func:`action`, :func:`searches`, the
+names of the tools and :class:`DispatchError`. A host needs :class:`Dispatch`.
+An assistant that builds on this starts with the guide: ``mcp-dispatch guide``.
+"""
+
+from mcp_dispatch.dispatch import INITIAL_LIMIT, SKILL_SEARCH, Dispatch
+from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError, PluginError
+from mcp_dispatch.registry import (
+    GROUP,
+    Action,
+    Bound,
+    Help,
+    Registry,
+    build_registry,
+)
+from mcp_dispatch.skills import Skill
+from mcp_dispatch.tags import (
+    CREATE,
+    DESTROY,
+    GET,
+    SEARCH,
+    SHARE,
+    Plugin,
+    Tool,
+    action,
+    searches,
+    standard_tools,
+)
+
+__version__ = "0.1.0.dev0"
+
+__all__ = [
+    "BAD_INPUT",
+    "CREATE",
+    "DESTROY",
+    "GET",
+    "GROUP",
+    "INITIAL_LIMIT",
+    "NOT_FOUND",
+    "SEARCH",
+    "SHARE",
+    "SKILL_SEARCH",
+    "Action",
+    "Bound",
+    "Dispatch",
+    "DispatchError",
+    "Help",
+    "Plugin",
+    "PluginError",
+    "Registry",
+    "Skill",
+    "Tool",
+    "action",
+    "build_registry",
+    "searches",
+    "standard_tools",
+]

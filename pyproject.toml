@@ -1,0 +1,94 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-dispatch"
+version = "0.1.0.dev0"
+description = "A few MCP tools with paths behind them: plugins publish actions and skills, help comes from signatures and docstrings, and a check keeps what an assistant reads in order."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Reto Stamm", email = "reto@retostamm.com" }]
+keywords = ["mcp", "mcp-server", "model-context-protocol", "plugins", "tools", "skills"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Intended Audience :: Developers",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+# What a plugin needs: the checks of a call's arguments come from pydantic.
+dependencies = ["pydantic>=2.7"]
+
+[project.optional-dependencies]
+# What a host needs to serve the tools over MCP (Dispatch.server, Dispatch.mount).
+mcp = ["mcp>=1.30,<2"]
+
+[project.scripts]
+mcp-dispatch = "mcp_dispatch.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-timeout>=2.3",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "mcp>=1.30,<2",
+]
+
+[project.urls]
+Homepage = "https://github.com/retospect/mcp-dispatch"
+Repository = "https://github.com/retospect/mcp-dispatch"
+Issues = "https://github.com/retospect/mcp-dispatch/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_dispatch"]
+
+[tool.hatch.build.targets.sdist]
+# the tests load the trial kit's template and reference answer
+include = ["src", "tests", "trials", "README.md", "CHANGELOG.md", "AGENTS.md"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+# what a trial hands to an assistant and what comes back is not this package's code
+extend-exclude = ["trials/guide/template", "trials/guide/reference", "trials/runs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "PLW1514", "D417"]
+preview = true
+explicit-preview-rules = true
+ignore = [
+    "B008", "E501", "E741",
+    "RUF001", "RUF002", "RUF003", "RUF012",
+    "SIM102", "SIM103", "SIM105", "SIM108", "SIM110", "SIM117",
+    "B007", "B905", "B010", "RUF005",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["B007", "D417", "E402", "F841", "RUF012", "RUF015", "RUF059"]
+"src/**" = ["RUF059"]
+# Published actions document the arguments an assistant sends, not the call
+# context the dispatcher adds; the check (check.py) looks at them instead.
+"src/mcp_dispatch/skills.py" = ["RUF059", "D417"]
+
+[tool.ruff.format]
+exclude = ["*.md"]
+
+[tool.mypy]
+python_version = "3.12"
+check_untyped_defs = true
+warn_unused_ignores = true
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+# tests look into Optional results without ceremony
+module = ["tests.*"]
+disable_error_code = ["union-attr", "index", "arg-type"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 60

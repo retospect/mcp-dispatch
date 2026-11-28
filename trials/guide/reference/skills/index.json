@@ -1,0 +1,18 @@
+{
+ "skills": {
+  "keep-stock": {
+   "title": "Keep the stock up to date",
+   "summary": "record what was used up or delivered so that the count is right",
+   "answers": [
+    "how do I record that we used the last box of gloves?",
+    "a delivery arrived, how do I add it to the stock?",
+    "how many of an item are left?"
+   ],
+   "uses": [
+    "search",
+    "stock/show",
+    "stock/set"
+   ]
+  }
+ }
+}

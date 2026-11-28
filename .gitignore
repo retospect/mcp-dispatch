@@ -1,0 +1,20 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.venv/
+.coverage
+htmlcov/
+
+# secrets
+.env
+.env.*
+*.pem
+*.key
+
+# what a trial run leaves behind (trials/README.md)
+trials/runs/
