@@ -42,7 +42,7 @@ from mcp_dispatch import command
 from mcp_dispatch import registry as registry_module
 from mcp_dispatch.dispatch import Dispatch
 from mcp_dispatch.errors import DispatchError, PluginError
-from mcp_dispatch.registry import GROUP
+from mcp_dispatch.registry import GROUP, Bound
 
 GUIDES = ("plugin", "host")
 
@@ -149,7 +149,7 @@ def call(dispatch: Dispatch, tool: str, words: Sequence[str], made: str | None) 
         return 2
     make = _named(made, "call") if made else None
 
-    def run(bound: command.Bound) -> str:
+    def run(bound: Bound) -> str:
         """One call with what the host hands to it; inside its context, if
         that is one, so that a refusal passes through it on the way out."""
         if make is None:
