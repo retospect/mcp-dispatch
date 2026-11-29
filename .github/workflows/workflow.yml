@@ -1,7 +1,8 @@
 name: Publish to PyPI
 
-# Fires on a version tag. PyPI trusts this exact file name ("workflow.yml") in
-# retospect/mcp-dispatch through trusted publishing, so no token is stored.
+# Fires on a version tag. PyPI trusts this exact file name ("workflow.yml") and
+# the "pypi" environment in retospect/mcp-dispatch through trusted publishing,
+# so no token is stored.
 #
 # Three jobs, each waiting for the one before: the checks of check.yml on the
 # tagged commit, a build of the wheel and the sdist that is kept as an
@@ -52,6 +53,7 @@ jobs:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    environment: pypi
     permissions:
       id-token: write
     steps:
