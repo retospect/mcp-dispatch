@@ -1,13 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (29 Nov 2026)
+
+The first release on PyPI.
 
 - A search whose `t` holds several kinds (`"paper,memory"`) or means every kind (`"*"`, `"all"`, `"any"`) is refused with the calls to send. It used to go to the package that takes any kind, as one kind of that name.
 - The package passes `mypy --strict`, and the project's own mypy run holds it to that.
 
 ## 0.1.0 (29 Nov 2026)
 
-The first release. Pre-alpha: the interface may change with any release before 1.0.
+Tagged, not published: the publish job named no environment and PyPI's trusted publisher is bound to `pypi`. Pre-alpha: the interface may change with any release before 1.0; a release that changes it raises the second number, so a plugin that asks for `>=0.1.1,<0.2` keeps working until then.
 
 - Lifted out of Reticula (`reticula_mcp.dispatch`, 0.6.0 in development).
 - The tools are the host's: `Dispatch(tools)` or the standard set `get`, `create`, `destroy`, `share`. An action's tag names its tool. A tag for a tool the host does not have, or a plugin that cannot be loaded, stops the start.
