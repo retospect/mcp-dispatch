@@ -85,7 +85,8 @@ def test_each_header_text_can_win_and_words_then_names_break_similarity_ties(
         guide("irrelevant", "lower score"),
     ]
     host.registry.skills.update((s.name, s) for s in guides)
-    assert [s.name for s in host.best_skills("y", 4)] == ["y", "x", "z", "irrelevant"]
+    # a guide with no text near the search is no match, however many are asked for
+    assert [s.name for s in host.best_skills("y", 4)] == ["y", "x", "z"]
     assert calls == [
         [t for s in guides for t in (s.title, s.summary, *s.answers)],
         [meaning._QUERY + "y"],
@@ -99,8 +100,9 @@ def test_each_header_text_can_win_and_words_then_names_break_similarity_ties(
     assert len(calls) == 5
 
 
-def test_an_unasked_guide_must_clear_the_bar_and_only_three_are_shown(monkeypatch):
-    cuts = {"below": 0.76, "at": meaning.UNASKED_SIMILARITY, "above": 0.78}
+def at_similarity(cuts: dict[str, float]):
+    """A model for which a guide's title is as close to any search as ``cuts``
+    says, and every other text is far from it."""
 
     def embed(texts):
         vectors = []
@@ -109,19 +111,76 @@ def test_an_unasked_guide_must_clear_the_bar_and_only_three_are_shown(monkeypatc
             vectors.append([v, sqrt(1 - v * v)])
         return vectors
 
-    monkeypatch.setattr(meaning, "_load", lambda: embed)
+    return embed
+
+
+def test_a_guide_must_clear_the_bar_of_the_search_it_answers(monkeypatch):
+    # a guide exactly at a bar is not over it
+    cuts = {
+        "far": meaning.ASKED_SIMILARITY,
+        "near": meaning.UNASKED_SIMILARITY,
+        "close": meaning.UNASKED_SIMILARITY + 0.1,
+    }
+    monkeypatch.setattr(meaning, "_load", lambda: at_similarity(cuts))
     registry = Registry()
-    for name in ["below", "at", "above"]:
+    for name in cuts:
         registry.skills[name] = guide(name, name)
-    for beside in (False, True):
-        if beside:
-            registry.register("catalogue", Catalogue)
-        said = search(registry, "unseen")
-        assert "- above " in said and "- below " not in said and "- at " not in said
+    # where the guides alone answer, the search is one for guides, with or
+    # without `t`, and one word is enough
+    for arguments in ({}, {"t": "skill"}):
+        said = search(registry, "unseen", **arguments)
+        assert said.splitlines()[:2] == [
+            "- close (howto): close: Summary",
+            "- near (howto): near: Summary",
+        ]
+        assert "- far " not in said
+    assert [s.name for s in registry.best_skills("unseen", 5)] == ["close", "near"]
+    # beside another package only what fits well is named
+    registry.register("catalogue", Catalogue)
+    said = search(registry, "unseen task")
+    assert "books for unseen task" in said and "- close " in said
+    assert "- near " not in said and "- far " not in said
+    assert "- near " in search(registry, "unseen task", t="skill")
     for n in range(4):
-        registry.skills[str(n)] = guide(str(n), "above")
-    assert search(registry, "unseen").count("(howto)") == 3
-    assert search(registry, "unseen", t="skill", limit=7).count("(howto)") == 7
+        registry.skills[str(n)] = guide(str(n), "close")
+    assert search(registry, "unseen task").count("(howto)") == 3
+    assert search(registry, "unseen task", t="skill", limit=7).count("(howto)") == 6
+
+
+def test_one_word_beside_other_packages_names_no_guide_and_loads_nothing(
+    monkeypatch,
+):
+    calls = []
+
+    def load():
+        calls.append("load")
+        return lambda texts: [[1.0] for _ in texts]
+
+    monkeypatch.setattr(meaning, "_load", load)
+    registry = Registry()
+    registry.skills["stock"] = guide("stock")
+    registry.register("catalogue", Catalogue)
+    # a word alone is close to every guide that has it; "the" is no word
+    for q in ("stock", "the stock", "what is stock"):
+        assert search(registry, q) == f"books for {q}"
+    assert calls == []
+    assert "- stock " in search(registry, "stock levels")
+    assert calls == ["load"]
+
+
+def test_a_search_for_guides_that_none_is_close_to_says_no_skill_matches(
+    monkeypatch,
+):
+    monkeypatch.setattr(meaning, "_load", lambda: at_similarity({}))
+    registry = Registry()
+    registry.skills["stock"] = guide("stock")
+    no_match = 'No skill matches.\nnext: get {"path": "skill/list"} lists them all'
+    assert search(registry, "labrador", t="skill") == no_match
+    assert search(registry, "labrador") == no_match
+    assert registry.best_skills("labrador") == []
+    registry.register("catalogue", Catalogue)
+    assert search(registry, "labrador", t="skill") == no_match
+    assert search(registry, "labrador exercise") == "books for labrador exercise"
 
 
 def test_a_search_without_the_model_answers_by_words_and_says_so_once(monkeypatch):
@@ -139,9 +198,10 @@ def test_a_search_without_the_model_answers_by_words_and_says_so_once(monkeypatc
     for said in (search(registry, "lend", t="skill"), search(registry, "lend")):
         assert said.startswith("- lend ") and said.splitlines().count(note) == 1
     registry.register("catalogue", Catalogue)
-    for q, found in (("lend books", True), ("books", False), ("dune", False)):
+    # one word beside another package asks no model, so nothing is said of it
+    for q, found in (("lend books", True), ("old books", False), ("dune", False)):
         said = search(registry, q)
-        assert said.splitlines().count(note) == 1
+        assert said.splitlines().count(note) == (len(q.split()) > 1)
         assert ("- lend " in said) == found
         assert f"books for {q}" in said
     assert calls == ["load"]

@@ -16,10 +16,23 @@ if TYPE_CHECKING:
 
 _MODEL = "BAAI/bge-base-en-v1.5"
 _QUERY = "Represent this sentence for searching relevant passages: "
-# tests/data: 13 guides, 156 paraphrases and 40 unrelated searches.
-# With the instruction: 148 right guides first, unrelated max .76444;
-# > .77 keeps 4 right guides. Plain: 145 first, max .85382, > .86 keeps 2.
-UNASKED_SIMILARITY = 0.77
+# Measured on tests/data (13 guides, 156 paraphrases that share at most one
+# word with their guide, 40 unrelated searches), with the instruction:
+# the right guide is first for 148 and scores .414 to .850, median .633.
+#
+# A search for guides: a guide answers above ASKED_SIMILARITY. At .47 the
+# right guide answers 154 of 156 paraphrases; of the 31 unrelated searches
+# of two words or more, 6 are answered (.552 at most), 25 get "no match".
+ASKED_SIMILARITY = 0.47
+# A search that names no kind, beside other packages: a guide is named above
+# UNASKED_SIMILARITY, and only when the search has UNASKED_WORDS words that
+# are not stop words. One-word searches are what score high against any
+# guide ("hub" .764, "person" .732); with two words the highest unrelated
+# search scores .552. At .60 the right guide is named for 103 of 156
+# paraphrases and no unrelated search names one; without the word rule the
+# bar had to be .77, and 4 of 156 were named.
+UNASKED_SIMILARITY = 0.60
+UNASKED_WORDS = 2
 _RETRY_SECONDS = 60
 type _Embed = Callable[[list[str]], list[list[float]]]
 

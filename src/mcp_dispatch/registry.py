@@ -527,7 +527,7 @@ class Registry:
         host that wants to hand an assistant the one or two it will need."""
         if limit <= 0:
             return []
-        found, _ = self._skill_search.matches(self.skills.values(), q, unasked=False)
+        found, _ = self._skill_search.matches(self.skills.values(), q)
         return found[:limit]
 
     # ---------------------------------------------------------------- the call

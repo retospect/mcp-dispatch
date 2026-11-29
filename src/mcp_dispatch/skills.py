@@ -35,7 +35,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from mcp_dispatch._skill_meaning import UNASKED_SIMILARITY, SkillVectors
+from mcp_dispatch._skill_meaning import (
+    ASKED_SIMILARITY,
+    UNASKED_SIMILARITY,
+    UNASKED_WORDS,
+    SkillVectors,
+)
 from mcp_dispatch.errors import NOT_FOUND, DispatchError
 from mcp_dispatch.tags import (
     CREATE,
@@ -452,20 +457,28 @@ class _SkillSearch:
         self._vectors = SkillVectors()
 
     def matches(
-        self, skills: Iterable[Skill], q: str, *, unasked: bool, beside: bool = False
+        self, skills: Iterable[Skill], q: str, *, beside: bool = False
     ) -> tuple[list[Skill], str]:
+        """The guides for ``q``, best first, and a line to add when the model
+        could not be used. ``beside``: the search named no kind and other
+        packages answer too, so a guide is named only when it fits well."""
         guides = tuple(skills)
         if not guides or not q.strip():
             return [], ""
         if not self.words_only:
+            words = _words(q)
+            if beside and len(words) < UNASKED_WORDS:
+                # a word alone is close to every guide that has it: say
+                # nothing, and do not load the model for it
+                return [], ""
+            bar = UNASKED_SIMILARITY if beside else ASKED_SIMILARITY
             scores = self._vectors.scores(guides, q)
             if scores is not None:
-                words = _words(q)
                 ranked = sorted(
                     (
                         (s, score)
                         for s, score in zip(guides, scores, strict=True)
-                        if not unasked or score > UNASKED_SIMILARITY
+                        if score > bar
                     ),
                     key=lambda pair: (
                         -pair[1],
@@ -473,7 +486,7 @@ class _SkillSearch:
                         pair[0].name,
                     ),
                 )
-                if unasked:
+                if beside:
                     ranked = ranked[:UNASKED]
                 return [s for s, _ in ranked], ""
         found = fits(guides, q) if beside else rank(guides, q)
@@ -519,8 +532,10 @@ def _guide_answer(
     if not registry.skills:
         return "No skills are installed here."
     read = registry.read_tool
+    # where the guides alone answer, the search is one for guides, with or
+    # without `t`
     found, note = registry._skill_search.matches(
-        registry.skills.values(), q, unasked=t is None, beside=beside
+        registry.skills.values(), q, beside=beside
     )
     lines = []
     if found and beside:

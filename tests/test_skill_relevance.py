@@ -10,7 +10,7 @@ import pytest
 from mcp_dispatch import Registry
 from mcp_dispatch import _skill_meaning as meaning
 from mcp_dispatch.command import answer
-from mcp_dispatch.skills import Skill
+from mcp_dispatch.skills import UNASKED, Skill, _words
 from tests.test_registry_skills import Catalogue
 
 DATA = Path(__file__).with_name("data")
@@ -73,7 +73,6 @@ def test_each_paraphrase_finds_its_guide_within_its_measured_rank(cached_registr
     # Keep the misses in the corpus. An improvement to one of them cannot
     # mask a regression on a question that already ranked its guide first.
     misses = {
-        "Which account identifier belongs to Mira?": 2,
         "Could these notes belong together?": 3,
         "Could duplicate notes be merged?": 2,
         "Associate related notebook pages?": 2,
@@ -82,10 +81,17 @@ def test_each_paraphrase_finds_its_guide_within_its_measured_rank(cached_registr
         "Retrieve catalogue entries mentioning whales?": 2,
         "Can librarians find missing volumes?": 3,
     }
+    # No guide is close enough to these two: the answer is "No skill matches".
+    unanswered = {
+        "Which profile belongs to Sam?",
+        "Which account identifier belongs to Mira?",
+    }
     for name in HEADERS:
         for q in QUESTIONS[name]:
             found = cached_registry.best_skills(q, limit=misses.get(q, 1))
-            assert name in [s.name for s in found], q
+            assert (name in [s.name for s in found]) == (q not in unanswered), q
+    for q in unanswered:
+        assert cached_registry.best_skills(q, limit=13) == [], q
 
 
 @pytest.mark.real_model
@@ -95,37 +101,57 @@ def test_no_unrelated_question_names_a_guide(cached_registry):
 
 
 @pytest.mark.real_model
-@pytest.mark.parametrize(
-    "instruction", ["", meaning._QUERY], ids=["plain", "instructed"]
-)
-def test_the_measured_cut_keeps_unrelated_searches_below_it(
-    cached_registry, monkeypatch, instruction
-):
-    """Run with -m real_model -s to print both calibration tables."""
-    monkeypatch.setattr(meaning, "_QUERY", instruction)
+def test_an_unrelated_search_for_guides_is_told_that_none_matches(cached_registry):
+    no_match = 'No skill matches.\nnext: get {"path": "skill/list"} lists them all'
+    for q in ("labrador", "labrador vaccination schedule", "French election turnout"):
+        assert answer(cached_registry, "search", {"q": q, "t": "skill"}) == no_match
+    said = answer(cached_registry, "search", {"q": "share", "t": "skill"})
+    assert said.startswith("- share-a-hub ")
+
+
+@pytest.mark.real_model
+def test_the_bars_hold_what_was_measured_when_they_were_set(cached_registry):
+    """Run with -m real_model -s to print the calibration table."""
     vectors = meaning.SkillVectors()
     skills = tuple(cached_registry.skills.values())
-    right, wrong, unrelated = [], [], []
-    first = 0
+    right, wrong, unrelated, long_unrelated = [], [], [], []
+    first = named = 0
     for name, qs in QUESTIONS.items():
         for q in qs:
             scores = vectors.scores(skills, q)
             assert scores is not None
+            enough_words = len(_words(q)) >= meaning.UNASKED_WORDS
             if name == "unrelated":
                 unrelated.append(max(scores))
+                if enough_words:
+                    long_unrelated.append(max(scores))
             else:
                 i = skills.index(cached_registry.skills[name])
                 right.append(scores[i])
                 wrong.append(max(scores[:i] + scores[i + 1 :]))
                 first += right[-1] > wrong[-1]
-    bar = meaning.UNASKED_SIMILARITY if instruction else 0.86
-    print("query:", instruction or "(plain)")
+                top = sorted(scores, reverse=True)[:UNASKED]
+                named += (
+                    enough_words
+                    and scores[i] > meaning.UNASKED_SIMILARITY
+                    and scores[i] >= top[-1]
+                )
+    asked, unasked = meaning.ASKED_SIMILARITY, meaning.UNASKED_SIMILARITY
+    answered = sum(r > asked for r in right)
+    wrongly = sum(u > asked for u in long_unrelated)
     for label, values in (
         ("right", right),
         ("best wrong", wrong),
         ("unrelated", unrelated),
+        (f"unrelated, {meaning.UNASKED_WORDS}+ words", long_unrelated),
     ):
         print(f"{label}: {min(values):.5f} / {median(values):.5f} / {max(values):.5f}")
-    print(f"first: {first}/{len(right)}; above {bar}: {sum(r > bar for r in right)}")
-    assert max(unrelated) < bar
-    assert any(r > bar for r in right)
+    print(f"first: {first}/{len(right)}")
+    print(f"asked, above {asked}: right {answered}, unrelated {wrongly}")
+    print(f"unasked, above {unasked}: right named {named}")
+    # measured on 29 Nov 2026: first 148, answered 154, wrongly 6 of 31,
+    # named 103, and .552 the highest unrelated search of two words
+    assert first >= 145
+    assert answered >= 150 and wrongly <= 8
+    assert named >= 95
+    assert max(long_unrelated) < unasked - 0.03
