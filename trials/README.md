@@ -12,7 +12,7 @@ A batch costs money on the account `claude` is signed in to. The sums below say 
 
 ## What is here
 
-- `harness.py`: one run is one headless Claude Code session (`claude -p`) in a directory of its own, with none of the machine's settings, instructions, hooks or MCP servers. The transcript is kept; every count is read from it or from the state the run left, never from what the assistant said.
+- The runner is in the package, `src/mcp_dispatch/trials.py`, so that a project that builds on the library can write its own kit: one run is one headless Claude Code session (`claude -p`) in a directory of its own, with none of the machine's settings, instructions, hooks or MCP servers. The transcript is kept; every count is read from it or from the state the run left, never from what the assistant said.
 - `guide/kit.py`: the trial of the guide. `guide/template/` is a small host without a plugin; `guide/reference/` is a plugin that passes, for the library's own tests. An assistant never sees either: a run gets a copy of the template outside this repository, with a wheel of the library installed.
 - `results/guide.jsonl`: one row per run, committed. `runs/`: transcripts and what each run left, not committed.
 

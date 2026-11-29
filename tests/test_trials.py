@@ -1,0 +1,197 @@
+"""The trial runner: what it asks the client for, what it reads from a
+transcript, and when it ends a session. No model is called: a script stands
+in for the client."""
+
+from __future__ import annotations
+
+import json
+import stat
+from pathlib import Path
+
+import pytest
+
+from mcp_dispatch import trials
+
+
+def event(kind: str, **rest: object) -> str:
+    return json.dumps({"type": kind, **rest}, separators=(",", ":"))
+
+
+def asks(tool: str, call_id: str, **arguments: object) -> str:
+    part = {"type": "tool_use", "id": call_id, "name": tool, "input": arguments}
+    usage = {"input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 5}
+    return event("assistant", message={"content": [part], "usage": usage})
+
+
+def answers(call_id: str, text: str, error: bool = False) -> str:
+    part = {
+        "type": "tool_result",
+        "tool_use_id": call_id,
+        "content": [{"type": "text", "text": text}],
+        "is_error": error,
+    }
+    return event("user", message={"content": [part]})
+
+
+TRANSCRIPT = [
+    event("system", subtype="init", model="haiku-x", session_id="s-1"),
+    asks("mcp__notes__get", "a", path="notes/start"),
+    answers("a", "Account: @ada"),
+    asks("mcp__notes__create", "b", path="notes/put"),
+    answers("b", "[error:BadInput] notes/put: `text` is missing"),
+    event("assistant", message={"content": [{"type": "text", "text": "Done."}]}),
+    event(
+        "result",
+        subtype="success",
+        result="Done.",
+        num_turns=3,
+        total_cost_usd=0.0123,
+        duration_ms=4200,
+        usage={"input_tokens": 300, "output_tokens": 40},
+        session_id="s-1",
+    ),
+]
+
+
+def test_a_transcript_is_read_into_its_calls_and_counts():
+    session = trials.read_transcript(TRANSCRIPT)
+    assert (session.model, session.id, session.ended) == ("haiku-x", "s-1", "success")
+    assert [(c.tool, c.input) for c in session.served()] == [
+        ("get", {"path": "notes/start"}),
+        ("create", {"path": "notes/put"}),
+    ]
+    assert [c.refused for c in session.calls] == [False, True]
+    assert session.said == ["Done."] and session.result == "Done."
+    assert (session.turns, session.cost_usd, session.seconds) == (3, 0.0123, 4.2)
+    assert (session.tokens_in, session.tokens_out) == (300, 40)
+    row = trials.counts(session)
+    assert (row["tool_calls"], row["refused"], row["tool_errors"]) == (2, 1, 0)
+    assert "calls" not in row and "said" not in row and "id" not in row
+
+
+def test_a_session_that_was_stopped_has_the_tokens_of_its_messages():
+    session = trials.read_transcript([*TRANSCRIPT[:3], event("stopped", after=1)])
+    assert session.ended == "stopped" and session.cost_usd == 0.0
+    assert (session.tokens_in, session.tokens_out) == (100, 5)
+    # a line that is no JSON object is passed over
+    assert trials.read_transcript(["", "not json", "[1]"]).calls == []
+
+
+def test_a_tools_own_name_is_without_the_clients_prefix():
+    assert trials.ToolCall("mcp__notes__get", {}).tool == "get"
+    assert trials.ToolCall("mcp__my_notes__share", {}).tool == "share"
+    assert trials.ToolCall("Bash", {"command": "ls"}).tool == "Bash"
+    assert trials.ToolCall("Bash", {"command": "ls"}).command == "ls"
+
+
+def test_a_coding_session_has_the_file_tools_and_the_listed_commands():
+    words = trials.command("add a plugin", model="haiku", told="AGENTS.md says ...")
+    assert words[:3] == ["claude", "-p", "add a plugin"]
+    assert words[words.index("--tools") + 1] == "Bash,Read,Write,Edit,Glob,Grep"
+    allowed = words[words.index("--allowedTools") + 1 : words.index("--max-budget-usd")]
+    assert "Read" in allowed and "Bash(uv:*)" in allowed and "Bash" not in allowed
+    assert words[-2:] == ["--append-system-prompt", "AGENTS.md says ..."]
+    # nothing of the machine: no settings, no instructions, no servers of its own
+    for word in ("--safe-mode", "--strict-mcp-config"):
+        assert word in words
+    assert words[words.index("--setting-sources") + 1] == ""
+    assert "--mcp-config" not in words
+
+
+def test_a_chat_session_has_the_tools_of_its_servers_and_nothing_else():
+    words = trials.command(
+        "remember this",
+        model="haiku",
+        system="You are talking with Ada.",
+        tools=(),
+        mcp_config=Path("/tmp/servers.json"),
+        servers=("notes",),
+        resume="s-1",
+    )
+    assert words[words.index("--tools") + 1] == ""
+    allowed = words[words.index("--allowedTools") + 1 : words.index("--max-budget-usd")]
+    assert allowed == ["mcp__notes__*"]
+    assert words[words.index("--mcp-config") + 1] == "/tmp/servers.json"
+    assert words[words.index("--system-prompt") + 1] == "You are talking with Ada."
+    assert words[-2:] == ["--resume", "s-1"]
+    assert "--append-system-prompt" not in words
+    # the client's safe mode would switch the session's own servers off too;
+    # the machine's settings and servers are kept out all the same
+    assert "--safe-mode" not in words and "--strict-mcp-config" in words
+    assert words[words.index("--setting-sources") + 1] == ""
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A `claude` on the PATH that prints a transcript, slowly if asked to,
+    and keeps the servers it was given."""
+    lines = tmp_path / "lines"
+    lines.write_text("\n".join(TRANSCRIPT) + "\n", encoding="utf-8")
+    script = tmp_path / "bin" / "claude"
+    script.parent.mkdir()
+    script.write_text(
+        "#!/bin/sh\n"
+        'for word in "$@"; do\n'
+        f'  if [ "$last" = "--mcp-config" ]; then cp "$word" {tmp_path}/servers; fi\n'
+        '  last="$word"\n'
+        "done\n"
+        f'while read -r line; do echo "$line"; sleep "${{SLOW:-0}}"; done < {lines}\n',
+        encoding="utf-8",
+    )
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{script.parent}:/usr/bin:/bin")
+    return tmp_path
+
+
+def test_a_run_keeps_its_transcript_and_hands_over_the_servers(client):
+    kept = client / "runs" / "one.jsonl"
+    server = {"type": "http", "url": "http://127.0.0.1:1/mcp"}
+    session = trials.run_session(
+        "remember this", client, kept, model="haiku", tools=(), mcp={"notes": server}
+    )
+    assert (session.ended, session.exit_code) == ("success", 0)
+    assert len(session.calls) == 2
+    assert kept.read_text("utf-8").splitlines() == TRANSCRIPT
+    assert json.loads((client / "servers").read_text("utf-8")) == {
+        "mcpServers": {"notes": server}
+    }
+
+
+def test_a_run_can_be_ended_after_its_first_answered_call(client, monkeypatch):
+    monkeypatch.setenv("SLOW", "0.2")
+    kept = client / "one.jsonl"
+    session = trials.run_session(
+        "remember this", client, kept, model="haiku", tools=(), stop_after=1
+    )
+    assert session.ended == "stopped"
+    assert [c.tool for c in session.calls] == ["get"]
+    assert session.calls[0].output == "Account: @ada"
+    assert json.loads(kept.read_text("utf-8").splitlines()[-1]) == {
+        "type": "stopped",
+        "after": 1,
+    }
+
+
+def test_a_run_that_takes_too_long_is_ended_and_says_so(client, monkeypatch):
+    monkeypatch.setenv("SLOW", "5")
+    session = trials.run_session(
+        "remember this", client, client / "one.jsonl", model="haiku", timeout=1
+    )
+    assert (session.ended, session.exit_code) == ("timeout", -1)
+
+
+def test_rows_are_added_to_a_file_and_texts_have_one_hash(tmp_path):
+    file = tmp_path / "results" / "kit.jsonl"
+    trials.store(file, {"run": 1})
+    trials.store(file, {"run": 2, "said": "é"})
+    assert [json.loads(x) for x in file.read_text("utf-8").splitlines()] == [
+        {"run": 1},
+        {"run": 2, "said": "é"},
+    ]
+    text = tmp_path / "guide.md"
+    text.write_text("a guide", encoding="utf-8")
+    assert trials.texts_hash(text, "a description") == trials.texts_hash(
+        "a guide", "a description"
+    )
+    assert trials.texts_hash("a guide") != trials.texts_hash("another")
+    assert len(trials.texts_hash("a guide")) == 12

@@ -409,6 +409,29 @@ def rank(skills: Iterable[Skill], q: str) -> list[Skill]:
     return [skill for _, skill in scored]
 
 
+#: the kind a search names to ask for the guides alone
+KIND = "skill"
+#: how many guides a search for something else names at most
+UNASKED = 3
+
+
+def fits(skills: Iterable[Skill], q: str) -> list[Skill]:
+    """The skills that fit a task well enough to be named in a search that
+    did not ask for skills: those that share two words with it, best first.
+    One shared word is too little: a search for notes about a hub would
+    bring every guide that has "hub" in its name."""
+    asked = _words(q)
+    return [
+        skill
+        for skill in rank(skills, q)
+        if len(
+            asked
+            & _words(" ".join((skill.name, skill.title, skill.summary, *skill.answers)))
+        )
+        >= 2
+    ]
+
+
 def line(skill: Skill) -> str:
     return f"- {skill.name} ({skill.package}): {skill.title}: {skill.summary}"
 
@@ -467,12 +490,17 @@ def skills_plugin(read: str) -> type[Plugin]:
 
         get.__doc__ = _GET_DOC.format(read=read)
 
-        @searches(kinds=["skill"])
-        def search(self, call: Any, *, q: str, limit: int = 5) -> str:
+        @searches(kinds=[KIND])
+        def search(
+            self, call: Any, *, q: str, t: str | None = None, limit: int = 5
+        ) -> str:
             """Find the how-to guides for a task, by its words.
 
             Args:
                 q: The task in plain words, e.g. "share a hub with a colleague".
+                t: Ask for the guides alone, e.g. "skill". Left out, everything
+                    installed is searched, and a guide is named only when it
+                    shares two words with the task.
                 limit: How many guides at most, e.g. 3.
 
             Returns:
@@ -484,7 +512,12 @@ def skills_plugin(read: str) -> type[Plugin]:
             """
             if not self.registry.skills:
                 return "No skills are installed here."
-            found = rank(self.registry.skills.values(), q)
+            skills = self.registry.skills.values()
+            if t is None:
+                # beside the answers of other packages: only what fits well
+                found = fits(skills, q)[:UNASKED]
+            else:
+                found = rank(skills, q)
             if not found:
                 return f"No skill matches.\nnext: {list_all} lists them all"
             return "\n".join([*(line(s) for s in found[: max(1, limit)]), read_one])

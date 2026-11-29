@@ -362,7 +362,7 @@ def test_the_skill_search_of_an_initial_message_is_a_search_that_is_accepted(sto
     filled = {**arguments, "q": "a delivery arrived"}
     found = dispatch.registry.resolve("search", filled)
     assert isinstance(found, Bound)
-    assert (found.action.package, found.params) == ("skill", {"q": filled["q"]})
+    assert (found.action.package, found.params) == ("skill", filled)
     assert found.run(None).startswith("- keep-stock (stock): Keep the stock up to date")
 
 

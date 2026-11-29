@@ -18,10 +18,11 @@ host of its own says where its ``Dispatch`` is, in ``pyproject.toml``::
     group = "my_host.plugins"             # without a host: another entry point group
     call = "my_package.host:store"        # optional: what an action gets as `call`
 
-``call`` names a function without arguments. What it returns is handed to
-every action of a ``mcp-dispatch call``; if it is a context manager, it is
-entered for the command and left after it, so that a host can open and
-commit its transaction there. Left out, actions get ``None``.
+``call`` names a function without arguments, called once for every call
+that is made. What it returns is handed to the action; if it is a context
+manager, it is entered for that one call and left after it, so that a host
+can open its transaction there, commit it, and roll it back when the action
+refuses. Left out, actions get ``None``.
 """
 
 from __future__ import annotations
@@ -146,25 +147,28 @@ def call(dispatch: Dispatch, tool: str, words: Sequence[str], made: str | None) 
             file=sys.stderr,
         )
         return 2
-    handed: Any = None
-    if made:
-        make = _named(made, "call")
+    make = _named(made, "call") if made else None
+
+    def run(bound: command.Bound) -> str:
+        """One call with what the host hands to it; inside its context, if
+        that is one, so that a refusal passes through it on the way out."""
+        if make is None:
+            return bound.run(None)
         try:
             handed = make()
         except Exception as exc:
             raise HostError(
                 f"call {made} cannot be made: {type(exc).__name__}: {exc}"
             ) from exc
-    try:
         if hasattr(handed, "__enter__") and hasattr(handed, "__exit__"):
             with handed as inside:
-                said, well = command.outcome(
-                    dispatch.registry, tool, arguments, lambda bound: bound.run(inside)
-                )
-        else:
-            said, well = command.outcome(
-                dispatch.registry, tool, arguments, lambda bound: bound.run(handed)
-            )
+                return bound.run(inside)
+        return bound.run(handed)
+
+    try:
+        said, well = command.outcome(dispatch.registry, tool, arguments, run)
+    except HostError:
+        raise
     except Exception as exc:
         # what an action raised that is no refusal of its own
         print(f"the call failed: {type(exc).__name__}: {exc}", file=sys.stderr)

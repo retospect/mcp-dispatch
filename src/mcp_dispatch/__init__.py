@@ -29,7 +29,7 @@ from mcp_dispatch.tags import (
     standard_tools,
 )
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 
 __all__ = [
     "BAD_INPUT",

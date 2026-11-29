@@ -29,9 +29,10 @@ src/mcp_dispatch/
   check.py       problems(dispatch), update(dispatch): what `mcp-dispatch check` and `update` do
   command.py     a call made without a client: the words of a command line as arguments, `answer(registry, tool, arguments, run)`
   cli.py         the command line: guide, check, update, help, call
+  trials.py      run_session: one headless assistant session with the tools it is given, its transcript read into calls and counts; what a project's trial kit builds on
   agent_instructions/   plugin.md, host.md: the guides, shipped in the wheel and printed by `mcp-dispatch guide`
 tests/
-trials/          trials of the texts with assistants that have never seen the library (trials/README.md)
+trials/          the library's own kit: trials of its guides with assistants that have never seen it (trials/README.md)
 ```
 
 ## Rules
@@ -47,7 +48,7 @@ trials/          trials of the texts with assistants that have never seen the li
 
 ## Not built
 
-A result object (text, tables, hints, what to store); storing what an action returns; one ranked list across packages in a search without `t` (packages answer one after the other); skill search by meaning (a host's embedder); plugin tables and migrations; a contract version a plugin states.
+A result object (text, tables, hints, what to store); storing what an action returns; one ranked list across packages in a search without `t` (packages answer one after the other, and a guide is named only when it shares two words with what was asked); skill search by meaning (a host's embedder); plugin tables and migrations; a contract version a plugin states; in the trial runner, a mock server made from a registry (a session can be ended after its first answered call, against a real server) and clients other than Claude Code.
 
 ## Known and open
 
@@ -61,4 +62,6 @@ Found by the passes that wrote the tests (28 Nov 2026) and left as they are; non
 - `Dispatch.first_read` sizes each schema without the example path a host may give `server`, so it is a few characters low.
 - The guide says an action's arguments are keyword-only; `def go(self, call, thing: str)` registers all the same.
 - A `Note:` alone on its line above `Args:` takes the paragraphs after it out of help, up to the next section. The check names the section, so the author is told.
+- The bar for a guide in a search that names no kind (two shared words, three guides at most) is a guess: it was set so that a search for notes does not bring a guide for every common word, and has been through no trial of its own.
+- A session of the trial runner leaves the client's own copy of the conversation under `~/.claude/projects/`, one directory per working directory of a run.
 - Not tried with assistants (`trials/README.md`): the host guide; the check's message for an example that is not JSON, which no run of round one came to see; every message added on 28 Nov 2026 by the two test passes; `mcp-dispatch call`.

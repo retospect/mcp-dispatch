@@ -234,8 +234,8 @@ class Open:
         LOG.append("opened")
         return LOG
 
-    def __exit__(self, *exc):
-        LOG.append("closed")
+    def __exit__(self, kind, *rest):
+        LOG.append("closed" if kind is None else f"left on {kind.__name__}")
 
 
 def transaction() -> Open:
@@ -305,8 +305,8 @@ def test_the_actions_get_what_the_function_the_project_names_returns(host, capsy
     )
     assert code == 0 and out.endswith("call=['D']\n")
     assert host.LOG == ["D"]
-    # named in the project's settings, and a context manager: entered for the
-    # command and left after it
+    # named in the project's settings, and a context manager: entered for
+    # each call and left after it
     host.LOG.clear()
     Path("pyproject.toml").write_text(
         '[tool.mcp-dispatch]\nhost = "shelfhost:dispatch"\n'
@@ -316,7 +316,25 @@ def test_the_actions_get_what_the_function_the_project_names_returns(host, capsy
     calls = '{"calls": [{"path": "shelf/add", "title": "A"}, {"path": "shelf/add", "title": "B"}]}'
     code, out, _ = run(capsys, "create", calls)
     assert code == 0 and out.startswith("2 calls, each on its own: 2 ok.")
-    assert host.LOG == ["opened", "A", "B", "closed"]
+    assert host.LOG == ["opened", "A", "closed", "opened", "B", "closed"]
+
+
+def test_a_refusal_leaves_the_context_of_its_call_as_an_exception(host, capsys):
+    # so that a host's transaction rolls back; the calls beside it go on
+    Path("pyproject.toml").write_text(
+        '[tool.mcp-dispatch]\nhost = "shelfhost:dispatch"\n'
+        'call = "shelfhost:transaction"\n',
+        encoding="utf-8",
+    )
+    calls = '{"calls": [{"path": "shelf/add", "title": "Necronomicon"}, {"path": "shelf/add", "title": "B"}]}'
+    code, out, err = run(capsys, "create", calls)
+    assert (code, err) == (1, "")
+    assert "[error:Forbidden] that book stays off the shelf" in out
+    assert host.LOG == ["opened", "left on DispatchError", "opened", "B", "closed"]
+    # a call that is refused before it is made opens nothing
+    host.LOG.clear()
+    assert run(capsys, "create", "shelf/add", "copies=two")[0] == 1
+    assert host.LOG == []
 
 
 @pytest.mark.parametrize(

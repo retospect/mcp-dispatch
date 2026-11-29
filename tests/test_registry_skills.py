@@ -554,7 +554,7 @@ def test_a_search_for_the_kind_skill_ranks_the_skills(registry):
     assert search(q="a book", limit=2) == "\n".join([FIND_LINE, LEND_LINE, READ_ONE])
     err = refused(registry, "search", {"t": "skill"})
     assert err.message == "search: `q` is missing"
-    assert err.hint == 'search(q, limit=5); the path "search?" explains them'
+    assert err.hint == 'search(q, t=null, limit=5); the path "search?" explains them'
 
 
 def test_a_search_that_no_skill_matches_names_the_list(registry):
@@ -564,17 +564,39 @@ def test_a_search_that_no_skill_matches_names_the_list(registry):
         )
 
 
-def test_a_search_without_a_kind_asks_the_skills_with_every_other_package(registry):
-    # the skills alone: their answer as it is
+def test_a_search_without_a_kind_is_one_for_guides_where_they_alone_answer(registry):
+    # as if `t` had named them: one shared word is enough
     assert run(registry.resolve("search", {"q": "count the shelf"})) == "\n".join(
         [COUNT_LINE, READ_ONE]
     )
+    assert run(registry.resolve("search", {"q": "count"})) == "\n".join(
+        [COUNT_LINE, READ_ONE]
+    )
+    assert run(registry.resolve("search", {"q": "repair a bicycle"})) == (
+        'No skill matches.\nnext: get {"path": "skill/list"} lists them all'
+    )
+    # also where the other package does not take what was sent: `limit` is
+    # the skills' argument only
     registry.register("catalogue", Catalogue)
+    assert run(registry.resolve("search", {"q": "count", "limit": 3})) == "\n".join(
+        [COUNT_LINE, READ_ONE]
+    )
+
+
+def test_beside_other_answers_a_guide_is_named_only_when_it_fits_well(registry):
+    registry.register("catalogue", Catalogue)
+    # two words of the task: the guide is named after the other answers
     assert run(registry.resolve("search", {"q": "count the shelf"})) == (
         f"[catalogue]\nbooks for count the shelf\n\n[skill]\n{COUNT_LINE}\n{READ_ONE}"
     )
-    # `limit` is the skills' argument only
-    assert run(registry.resolve("search", {"q": "count", "limit": 3})) == "\n".join(
+    # one word, or none: the search is the other package's alone, and no
+    # line says that no guide matches
+    for q in ("count", "the shelf", "dune", ""):
+        found = registry.resolve("search", {"q": q})
+        assert isinstance(found, Bound) and found.others == ()
+        assert run(found) == f"books for {q}"
+    # asked for, one word is enough
+    assert run(registry.resolve("search", {"q": "count", "t": "skill"})) == "\n".join(
         [COUNT_LINE, READ_ONE]
     )
     assert run(registry.resolve("search", {"q": "dune", "t": "book"})) == (
@@ -583,6 +605,19 @@ def test_a_search_without_a_kind_asks_the_skills_with_every_other_package(regist
     assert registry.help("search").splitlines()[1] == (
         "Kinds: book (catalogue); skill (skill)"
     )
+
+
+def test_a_search_for_something_else_names_three_guides_at_most(skills_dir):
+    for n in range(5):
+        write_skill(skills_dir, f"mend-a-book-{n}")
+    write_index(skills_dir)
+    registry = Registry()
+    registry.register("shelf", shipping(Shelf, skills_dir))
+    registry.register("catalogue", Catalogue)
+    answer = run(registry.resolve("search", {"q": "mend a book"}))
+    assert answer.count("- mend-a-book-") == 3
+    asked = run(registry.resolve("search", {"q": "mend a book", "t": "skill"}))
+    assert asked.count("- mend-a-book-") == 5
 
 
 def test_with_a_skill_the_skill_package_is_shown(registry):
@@ -676,7 +711,8 @@ def test_a_search_for_the_kind_skill_is_answered_where_no_skill_is_installed():
     for kind in ("skill", " Skill "):
         found = registry.resolve("search", {"q": "lend a book", "t": kind})
         assert isinstance(found, Bound) and found.others == ()
-        assert (found.action.package, found.params) == ("skill", {"q": "lend a book"})
+        assert found.action.package == "skill"
+        assert found.params == {"q": "lend a book", "t": kind}
         assert run(found) == none
     # whatever else is installed: the kind `skill` is the skill package's, also
     # where another package takes any kind
@@ -695,7 +731,7 @@ def test_a_search_for_the_kind_skill_is_answered_where_no_skill_is_installed():
     # the arguments are checked as where there are skills
     err = refused(registry, "search", {"t": "skill"})
     assert err.message == "search: `q` is missing"
-    assert err.hint == 'search(q, limit=5); the path "search?" explains them'
+    assert err.hint == 'search(q, t=null, limit=5); the path "search?" explains them'
 
 
 def test_without_a_skill_the_paths_of_the_skill_package_answer_all_the_same():

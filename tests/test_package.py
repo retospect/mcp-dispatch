@@ -48,3 +48,12 @@ def test_the_sdist_holds_what_the_tests_load_and_nothing_a_trial_run_left(tmp_pa
     }
     assert sorted(loaded - held) == []
     assert sorted(name for name in held if name.startswith("trials/runs")) == []
+
+
+def test_the_version_is_said_once_and_the_same_in_both_places():
+    import tomllib
+
+    import mcp_dispatch
+
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert mcp_dispatch.__version__ == project["project"]["version"]

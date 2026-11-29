@@ -90,7 +90,7 @@ uv run mcp-dispatch call search q=herbert t=book
 uv run mcp-dispatch call create '{"path": "shelf/add", "title": "Dune"}'
 ```
 
-A value is passed as its text and read by the action's type hints. What the actions get as `call` there is what a function of yours returns, named in the same table: `call = "my_package.host:store"`. If it returns a context manager, it is entered for the command and left after it: open and commit a transaction there. The command returns 0 when the call went well and 1 when it was refused.
+A value is passed as its text and read by the action's type hints. What the actions get as `call` there is what a function of yours returns, named in the same table: `call = "my_package.host:store"`. It is called once for each call that is made. If it returns a context manager, that is entered for the one call and left after it: open a transaction there, commit it when the block ends, and roll it back when it ends with an exception, which is how a refused call leaves it. The command returns 0 when the call went well and 1 when it was refused.
 
 ## Check
 

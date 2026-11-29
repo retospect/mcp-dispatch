@@ -32,7 +32,6 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -40,12 +39,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from mcp_dispatch import trials as harness
+
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
-
-import harness  # noqa: E402
-
 LIBRARY = HERE.parent.parent
+RUNS = HERE.parent / "runs"  # raw transcripts and working directories; not committed
+RESULTS = HERE.parent / "results"  # one row per run; committed
 TEMPLATE = HERE / "template"
 GUIDES = LIBRARY / "src" / "mcp_dispatch" / "agent_instructions"
 NAME = "guide"
@@ -352,7 +351,7 @@ def one(
     max_usd: float,
 ) -> dict[str, Any]:
     name = f"{scenario}-{model}-{arm}-{n}".replace("/", "_")
-    kept = harness.RUNS / batch / name
+    kept = RUNS / batch / name
     kept.parent.mkdir(parents=True, exist_ok=True)
     # a place of its own, with nothing of this repository or of another run
     # beside it
@@ -384,7 +383,7 @@ def one(
     }
     # done, and no check the assistant ran ever named a problem
     row["clean"] = bool(row["done"] and not row["problems_seen"])
-    harness.store(NAME, row)
+    harness.store(RESULTS / f"{NAME}.jsonl", row)
     # what the run left, without its environment
     shutil.copytree(directory, kept, ignore=shutil.ignore_patterns(".venv"))
     shutil.rmtree(directory.parent, ignore_errors=True)
@@ -395,7 +394,7 @@ def reread(batch: str) -> int:
     """Read the transcripts of a batch again and put what they show into its
     rows: for a batch that was counted before the counting was corrected.
     What the judge found, and what the session cost, stay as they were."""
-    file = harness.RESULTS / f"{NAME}.jsonl"
+    file = RESULTS / f"{NAME}.jsonl"
     rows = [json.loads(text) for text in file.read_text("utf-8").splitlines()]
     changed = 0
     for row in rows:
@@ -403,7 +402,7 @@ def reread(batch: str) -> int:
             continue
         arm = f"-{row['arm']}" if row.get("arm") else ""
         name = f"{row['scenario']}-{row['asked']}{arm}-{row['run']}".replace("/", "_")
-        transcript = harness.RUNS / batch / f"{name}.jsonl"
+        transcript = RUNS / batch / f"{name}.jsonl"
         session = harness.read_transcript(transcript.read_text("utf-8").splitlines())
         row.update(read(session))
         row["clean"] = bool(row["done"] and not row["problems_seen"])
@@ -417,7 +416,7 @@ def reread(batch: str) -> int:
 def table(batch: str) -> str:
     """A batch by arm and model, as a markdown table: how many runs were done
     and clean, and in how many a check named a problem of each kind."""
-    file = harness.RESULTS / f"{NAME}.jsonl"
+    file = RESULTS / f"{NAME}.jsonl"
     rows = [json.loads(text) for text in file.read_text("utf-8").splitlines()]
     rows = [row for row in rows if row["batch"] == batch]
     kinds = sorted({k for row in rows for k in row.get("problem_kinds", [])})

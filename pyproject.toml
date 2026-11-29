@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-dispatch"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "A few MCP tools with paths behind them: plugins publish actions and skills, help comes from signatures and docstrings, and a check keeps what an assistant reads in order."
 readme = "README.md"
 requires-python = ">=3.12"

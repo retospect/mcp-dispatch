@@ -619,6 +619,7 @@ class Registry:
                     bound.append(self.bind_search(action, args))
                 except DispatchError as exc:
                     refusal = refusal or exc
+            bound = self._unasked_skills(bound, args.get("q"))
             if not bound and refusal is not None:
                 raise refusal
         else:
@@ -657,6 +658,22 @@ class Registry:
             tuple(r for one in bound for r in one.repairs),
             tuple(bound[1:]),
         )
+
+    def _unasked_skills(self, bound: list[Bound], q: Any) -> list[Bound]:
+        """The skills' part in a search that names no kind. Beside the
+        answers of other packages the guides are named only when one fits
+        the task well, and say nothing otherwise; where they alone answer,
+        the search is one for guides."""
+        skills = [b for b in bound if b.action.package == SKILL_PACKAGE]
+        if not skills:
+            return bound
+        if len(bound) == 1:
+            skills[0].params[KIND_KEY] = skill_files.KIND
+        elif not skill_files.fits(
+            self.skills.values(), q if isinstance(q, str) else ""
+        ):
+            return [b for b in bound if b.action.package != SKILL_PACKAGE]
+        return bound
 
     def bind_search(self, action: Action, args: Mapping[str, Any]) -> Bound:
         """``t`` chose the package; it is passed on only to a search that
