@@ -25,13 +25,19 @@ _QUERY = "Represent this sentence for searching relevant passages: "
 # of two words or more, 6 are answered (.552 at most), 25 get "no match".
 ASKED_SIMILARITY = 0.47
 # A search that names no kind, beside other packages: a guide is named above
-# UNASKED_SIMILARITY, and only when the search has UNASKED_WORDS words that
-# are not stop words. One-word searches are what score high against any
-# guide ("hub" .764, "person" .732); with two words the highest unrelated
-# search scores .552. At .60 the right guide is named for 103 of 156
-# paraphrases and no unrelated search names one; without the word rule the
-# bar had to be .77, and 4 of 156 were named.
-UNASKED_SIMILARITY = 0.60
+# UNASKED_SIMILARITY, within UNASKED_WITHIN of the best guide, and only
+# when the search has UNASKED_WORDS words that are not stop words.
+# One-word searches are what score high against any guide ("hub" .764,
+# "person" .732) and had forced a bar of .77, where 4 of 156 paraphrases
+# named their guide. With two words the highest unrelated search scores
+# .552, and a search for notes that says "notes" comes to .594 against the
+# guides on notes. At .62 the right guide is named for 88 of 156
+# paraphrases and no unrelated search names one (.60: 103). The distance to
+# the best keeps a guide that only shares the subject from being named
+# beside the one that fits: "share a hub" is .881 for sharing a hub and
+# .735 for organising notes in hubs.
+UNASKED_SIMILARITY = 0.62
+UNASKED_WITHIN = 0.10
 UNASKED_WORDS = 2
 _RETRY_SECONDS = 60
 type _Embed = Callable[[list[str]], list[list[float]]]

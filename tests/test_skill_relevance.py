@@ -134,6 +134,7 @@ def test_the_bars_hold_what_was_measured_when_they_were_set(cached_registry):
                 named += (
                     enough_words
                     and scores[i] > meaning.UNASKED_SIMILARITY
+                    and scores[i] > top[0] - meaning.UNASKED_WITHIN
                     and scores[i] >= top[-1]
                 )
     asked, unasked = meaning.ASKED_SIMILARITY, meaning.UNASKED_SIMILARITY
@@ -150,8 +151,8 @@ def test_the_bars_hold_what_was_measured_when_they_were_set(cached_registry):
     print(f"asked, above {asked}: right {answered}, unrelated {wrongly}")
     print(f"unasked, above {unasked}: right named {named}")
     # measured on 29 Nov 2026: first 148, answered 154, wrongly 6 of 31,
-    # named 103, and .552 the highest unrelated search of two words
+    # named 88, and .552 the highest unrelated search of two words
     assert first >= 145
     assert answered >= 150 and wrongly <= 8
-    assert named >= 95
+    assert named >= 80
     assert max(long_unrelated) < unasked - 0.03

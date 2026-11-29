@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from mcp_dispatch._skill_meaning import (
     ASKED_SIMILARITY,
     UNASKED_SIMILARITY,
+    UNASKED_WITHIN,
     UNASKED_WORDS,
     SkillVectors,
 )
@@ -474,6 +475,8 @@ class _SkillSearch:
             bar = UNASKED_SIMILARITY if beside else ASKED_SIMILARITY
             scores = self._vectors.scores(guides, q)
             if scores is not None:
+                if beside:
+                    bar = max(bar, max(scores) - UNASKED_WITHIN)
                 ranked = sorted(
                     (
                         (s, score)

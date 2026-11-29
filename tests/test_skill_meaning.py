@@ -147,6 +147,24 @@ def test_a_guide_must_clear_the_bar_of_the_search_it_answers(monkeypatch):
     assert search(registry, "unseen task", t="skill", limit=7).count("(howto)") == 6
 
 
+def test_beside_other_packages_a_guide_far_behind_the_best_is_not_named(monkeypatch):
+    # both are over the bar; the second only shares the subject of the first
+    cuts = {"fits": 0.9, "related": 0.9 - meaning.UNASKED_WITHIN - 0.01}
+    assert cuts["related"] > meaning.UNASKED_SIMILARITY
+    monkeypatch.setattr(meaning, "_load", lambda: at_similarity(cuts))
+    registry = Registry()
+    for name in cuts:
+        registry.skills[name] = guide(name, name)
+    registry.register("catalogue", Catalogue)
+    said = search(registry, "unseen task")
+    assert "- fits " in said and "- related " not in said
+    asked = search(registry, "unseen task", t="skill")
+    assert "- fits " in asked and "- related " in asked
+    registry.skills["also"] = guide("also", "also")
+    cuts["also"] = 0.9 - meaning.UNASKED_WITHIN + 0.01
+    assert "- also " in search(registry, "unseen task")
+
+
 def test_one_word_beside_other_packages_names_no_guide_and_loads_nothing(
     monkeypatch,
 ):
