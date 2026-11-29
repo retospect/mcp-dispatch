@@ -1,11 +1,11 @@
-"""The command line: the guide, the check, the updater, and the help an
-assistant would read.
+"""The command line: the guide, the check, the updater, help and calls.
 
     mcp-dispatch guide            how to write a plugin (for the assistant that does)
     mcp-dispatch guide host       how to set up a host
     mcp-dispatch check            is everything an assistant will read in order?
     mcp-dispatch update           write the generated files (skills/index.json)
-    mcp-dispatch help notes/add   what "notes/add?" answers
+    mcp-dispatch help notes/add   help in terminal tables
+    mcp-dispatch help --exact notes/add   what "notes/add?" answers
     mcp-dispatch call create notes/add text="buy milk"     make the call
 
 ``check``, ``update``, ``help`` and ``call`` look at the plugins installed
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import shutil
 import sys
 import tomllib
 from collections.abc import Iterator, Sequence
@@ -197,13 +198,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     for name, text in (
         ("check", "report everything that is wrong with what an assistant reads"),
         ("update", "write the generated files: skills/index.json, the contract"),
-        ("help", "print what a path ending in ? answers"),
+        ("help", "show help for a path"),
     ):
         one = sub.add_parser(name, help=text)
         one.add_argument("--host", help='"<module>:<name>" of a Dispatch')
         one.add_argument("--group", help=f"the entry point group (default {GROUP})")
         if name == "help":
             one.add_argument("path", nargs="?", default="")
+            one.add_argument(
+                "--exact",
+                action="store_true",
+                help="print what a path ending in ? answers",
+            )
         else:
             one.add_argument("--contract", help="the file that pins the contract")
     one = sub.add_parser(
@@ -237,7 +243,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     if args.command == "help":
         try:
-            print(dispatch.registry.help(args.path.rstrip("?")))
+            path = args.path.rstrip("?")
+            if args.exact:
+                print(dispatch.registry.help(path))
+            else:
+                width = shutil.get_terminal_size(fallback=(100, 24)).columns
+                print(dispatch.registry.terminal_help(path, width))
         except DispatchError as exc:
             print(exc.render(), file=sys.stderr)
             return 1

@@ -22,7 +22,7 @@ What you get:
 - **One switch per risk.** A client that lets an assistant read without asking, and asks before it deletes or shares, needs four settings.
 - **Guide search.** Describe a task in your own words to find guides by meaning. By default, the first search over installed guides loads the model.
 - **Plugins.** A package adds its actions by listing one class under an entry point. The host finds it when it starts.
-- **A command line that falls out of it.** `mcp-dispatch call create shelf/add title=Dune` makes the same call without a client, and `mcp-dispatch help shelf/add` prints what an assistant would read about it.
+- **A command line that falls out of it.** `mcp-dispatch call create shelf/add title=Dune` makes the same call without a client, and `mcp-dispatch help --exact shelf/add` prints what an assistant would read about it.
 - **Interface text that is checked.** `mcp-dispatch check` fails when an action is not documented in full, when an example call is not one the action accepts, or when a how-to guide names a call that no longer exists.
 - **Interface text that can be tried.** `mcp_dispatch.trials` runs an assistant that has never seen your server against it, with your tools and nothing else, and keeps what it called. A text an assistant acts on is judged by what assistants do with it, beside the text it replaces.
 

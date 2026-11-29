@@ -180,8 +180,8 @@ An assistant finds a skill with `search {"q": "lend a book", "t": "skill"}` and 
 ```
 uv run mcp-dispatch update            # writes skills/index.json, then checks
 uv run mcp-dispatch check             # checks only; run it in CI
-uv run mcp-dispatch help shelf/       # what "shelf/?" answers: the actions
-uv run mcp-dispatch help shelf/add    # what "shelf/add?" answers
+uv run mcp-dispatch help --exact shelf/    # what "shelf/?" answers: the actions
+uv run mcp-dispatch help --exact shelf/add # what "shelf/add?" answers
 ```
 
 Read the help once as if you had never seen the code: it is all the assistant has.

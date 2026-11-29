@@ -370,10 +370,11 @@ def test_the_commands_the_plugin_guide_shows_run_on_its_plugin(built, capsys):
     assert said(update_it) == [f"wrote {built.index}", summary(dispatch)]
     assert said(check) == [summary(dispatch)]
     assert summary(dispatch).startswith("ok: 1 package, ")
-    # `help` prints what the path with a question mark answers
+    # `help --exact` prints what the path with a question mark answers
     for command in (package, action):
-        assert command[0] == "help" and command[1].startswith(f"{built.package}/")
-        found = dispatch.registry.resolve("get", {"path": f"{command[1]}?"})
+        assert command[:2] == ["help", "--exact"]
+        assert command[2].startswith(f"{built.package}/")
+        found = dispatch.registry.resolve("get", {"path": f"{command[2]}?"})
         assert isinstance(found, Help) and said(command) == found.text.splitlines()
 
 
@@ -401,7 +402,7 @@ def test_the_host_of_the_host_guide_is_the_one_the_command_line_looks_at(built, 
     )
     assert cli.main(["check"]) == 0
     assert capsys.readouterr().out.splitlines() == [summary(dispatch)]
-    assert cli.main(["help", f"{built.package}/"]) == 0
+    assert cli.main(["help", "--exact", f"{built.package}/"]) == 0
     assert capsys.readouterr().out == dispatch.registry.help(built.package) + "\n"
     # and it serves: what it was told to say first is what an assistant is told
     server = dispatch.server("bookshelf")
