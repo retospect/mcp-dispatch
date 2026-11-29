@@ -1031,6 +1031,47 @@ def test_a_search_with_a_kind_goes_to_the_package_that_finds_it(shelves):
     ]
 
 
+def test_several_kinds_in_one_t_are_refused_with_the_calls_to_send(shelves):
+    # "coin,stamp" is how a host with one search over many kinds takes them;
+    # here it went to the package that takes any kind, as a kind of that name
+    err = refused(shelves, "search", {"t": "coin, Stamp", "q": "silver"})
+    assert err.render() == (
+        "[error:BadInput] `t` names one kind, not several\n"
+        "hint: nothing was done; send one call for each kind: search"
+        ' {"calls": [{"q": "silver", "t": "coin"}, {"q": "silver", "t": "Stamp"}]}'
+    )
+    assert CALLS == []
+    # the calls it names are calls: each is resolved as it stands and goes
+    # to the package that finds its kind
+    said = err.hint.split("search ", 1)[1]
+    batch = shelves.batch(json.loads(said), "search")
+    assert batch is not None
+    assert [run(shelves.resolve("search", one)) for one in batch.calls] == [
+        "coins for silver",
+        "things for silver",
+    ]
+    # the other arguments of the call are kept in each
+    CALLS.clear()
+    err = refused(shelves, "search", {"t": "coin,medal", "q": "silver", "year": 1921})
+    assert err.hint.endswith(
+        '{"calls": [{"q": "silver", "year": 1921, "t": "coin"},'
+        ' {"q": "silver", "year": 1921, "t": "medal"}]}'
+    )
+
+
+@pytest.mark.parametrize("every", ["*", "all", " Any "])
+def test_a_t_that_means_every_kind_is_refused_with_the_search_without_it(
+    shelves, every
+):
+    err = refused(shelves, "search", {"t": every, "q": "silver"})
+    assert err.render() == (
+        "[error:BadInput] `t` names one kind; without it every kind is searched\n"
+        'hint: nothing was done; send search {"q": "silver"}'
+    )
+    assert CALLS == []
+    assert isinstance(shelves.resolve("search", {"q": "silver"}), Bound)
+
+
 def test_a_search_without_a_kind_asks_every_package_that_takes_the_arguments(shelves):
     answer = run(shelves.resolve("search", {"q": "silver"}))
     # the package that takes any kind first, each under its name

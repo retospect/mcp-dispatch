@@ -631,6 +631,29 @@ class Registry:
                     + self._several_kinds(searchers),
                 )
             key = kind.strip().lower()
+            rest = {k: v for k, v in args.items() if k != KIND_KEY}
+            if key in ("*", "all", "any"):
+                # every kind is the search without `t`: said with the
+                # caller's own arguments, so that the retry asks the same
+                raise DispatchError(
+                    BAD_INPUT,
+                    f"`{KIND_KEY}` names one kind; without it every kind is searched",
+                    hint="nothing was done; send "
+                    + f"{SEARCH} {json.dumps(rest, ensure_ascii=False)}",
+                )
+            if "," in key:
+                several = [
+                    {**rest, KIND_KEY: one.strip()}
+                    for one in kind.split(",")
+                    if one.strip()
+                ]
+                raise DispatchError(
+                    BAD_INPUT,
+                    f"`{KIND_KEY}` names one kind, not several",
+                    hint="nothing was done; send one call for each kind: "
+                    + f"{SEARCH} "
+                    + json.dumps({CALLS_KEY: several}, ensure_ascii=False),
+                )
             # a kind that a package names is that package's, also the skills'
             # where no plugin ships one: the answer is then that there are none
             named = [

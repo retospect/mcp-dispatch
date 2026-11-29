@@ -50,6 +50,26 @@ trials/          the library's own kit: trials of its guides with assistants tha
 
 A result object (text, tables, hints, what to store); storing what an action returns; one ranked list across packages in a search without `t` (packages answer one after the other, and a guide is named only when it shares two words with what was asked); skill search by meaning (a host's embedder); plugin tables and migrations; a contract version a plugin states; in the trial runner, a mock server made from a registry (a session can be ended after its first answered call, against a real server) and clients other than Claude Code.
 
+## What a host like precis needs that is not here
+
+Read from the source of precis-mcp on 29 Nov 2026 (seven verbs over more than 50 kinds, more than 300 skills, plugins for handlers, job types, migrations, skills and commands) and tried against this library with a throwaway plugin. Its live server could not be reached, so nothing here was seen running there. What already carries over: an id that is a string, a number or a list of both; a dict argument, also sent as JSON text or from a shell; `dry_run` and `confirm` as plain arguments; an answer of any size.
+
+In the order in which they would bite a port:
+
+1. **A call by kind and id, with no path.** precis is called as `get(kind='paper', id='pa12')`, and an id's two letters can name the kind, so `get(id='pa12')` works. Here every call names `<package>/<action>`; `kinds=` on an action is shown in help and checked by nobody.
+2. **One ranked search over several kinds.** precis takes `kind='paper,memory'` and `kind='*'` and merges the hits of every kind into one list. Here `t` is one kind and packages answer one after the other. Since today a `t` with a comma or `*` is refused with the calls to send; before, it went to whichever package takes any kind, as a kind of that odd name.
+3. **A plugin that is installed but cannot run here.** precis leaves out a kind whose key, setting or service is missing, or whose plugin was built for another contract, and tells the assistant which kinds are missing and why. Here any plugin that cannot be loaded stops the host, which is right for a broken plugin and wrong for a paid service nobody configured. Wanted: a plugin says what it needs, and a call to it answers "not available here" with the reason.
+4. **A host that only reads.** `precis serve --read-only` offers `get` and `search` alone. Here a host without `create` refuses to start with a plugin that has a `create` action. Wanted: a tool the host knows and does not offer.
+5. **An answer that is not text.** precis returns plots as image blocks beside the text. Here an action that returns anything but `str` is a `TypeError` (the result object under "Not built").
+6. **A refusal marked as an error.** precis answers a refused call with `isError: true` and the text; here it is text with `isError: false` (first point under "Known and open").
+7. **An answer that fits.** precis cuts an answer over 24 kB at a line, adds an outline of what was cut and names the call that reads the rest. Here an action's answer goes out whole.
+8. **Many skills.** `skill/list` prints every skill on one line each: fine for six, about 30 kB for the skills of precis, which is why precis stopped listing them. No tiers, no listing by package, and a long skill is returned whole.
+9. **A list of calls checked before the first runs.** precis checks every item of its batch of memory searches before it runs any. Here a malformed third call is refused after the first two ran.
+10. **Skills as MCP prompts and resources**, and resource templates for refs. Here the tools are the only way in.
+11. **A near miss that has one reading.** precis runs `view='full'` as the view it must mean and says so in the first line. Here a value that is not one of the fixed set is refused with the set: one way to do a thing, by rule.
+
+The host's own, with the seam in place (`run`, `bound.tool.writes`, `bound.action.path`): who is calling and what their role may write, a ledger of calls, a retry of a call that met a lock, hints that are not refusals, jobs that run after the call returns.
+
 ## Known and open
 
 Found by the passes that wrote the tests (28 Nov 2026) and left as they are; none is pinned by a test as wanted behaviour.

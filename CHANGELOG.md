@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A search whose `t` holds several kinds (`"paper,memory"`) or means every kind (`"*"`, `"all"`, `"any"`) is refused with the calls to send. It used to go to the package that takes any kind, as one kind of that name.
+- The package passes `mypy --strict`, and the project's own mypy run holds it to that.
+
 ## 0.1.0 (29 Nov 2026)
 
 The first release. Pre-alpha: the interface may change with any release before 1.0.
