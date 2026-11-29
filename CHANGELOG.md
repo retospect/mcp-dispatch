@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0 (29 Nov 2026)
+
+How-to guides are found by meaning, and `help` prints tables for a person.
+
+- **fastembed is a dependency.** An install grows by 27 packages and about 148 MB; the model, `BAAI/bge-base-en-v1.5`, is about 219 MB and is loaded at the first search that needs it. Import, start, `check`, `update`, `help` and `guide` load nothing. The model files are looked for under `FASTEMBED_CACHE_PATH`, else `mcp-dispatch/fastembed` under `XDG_CACHE_HOME` or `~/.cache`. A host that wants none of it passes `skill_search="words"` to `Dispatch` or `Registry` and gets the matching of 0.1.
+- **A search for guides** (`"t": "skill"`, and any search where the guides alone answer) ranks them by how close a guide's title, summary or one of its `answers` is to what was asked. Guides that are not close are left out; when none is, the answer is "No skill matches", as before. `best_skills` ranks the same way.
+- **A search that names no kind** names a guide beside the other packages' answers only when it is close, within reach of the closest, and the search has two words that are not stop words; three guides at most. The rule of 0.1, two shared words, is gone.
+- **When the model cannot be loaded** the search matches by words and says so in one line; it tries again after a minute.
+- The numbers behind the two bars, and what they were measured on, are in `_skill_meaning.py` and `tests/test_skill_relevance.py`. They were set on one set of 13 guides.
+- **`mcp-dispatch help` prints tables** at the width of the terminal. `mcp-dispatch help --exact <path>` prints what an assistant gets for `"<path>?"`, character for character what `help` printed in 0.1. The plugin guide says `help --exact`.
+- A plugin that asks for `mcp-dispatch>=0.1.1,<0.2` does not get this release. Nothing a plugin imports changed.
+
 ## 0.1.1 (29 Nov 2026)
 
 The first release on PyPI.

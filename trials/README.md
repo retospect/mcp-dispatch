@@ -72,3 +72,29 @@ The columns `header`, `no plugin` and `not JSON` count the runs in which a check
 What this does not show: both scenarios ask for a skill with a count or an hour in it, which is where a blank for a number comes up; a no-failure count of 24 still allows a failure rate of about one in eight; the host guide was read in 19 runs and is judged by nothing here; models other than these two were not tried.
 
 The rows of this batch were read again from their transcripts (`kit.py --reread`) after the counting of an update that wrote nothing was corrected: it had taken the output of the commands that followed in the same call for problems. Which runs are clean did not change.
+
+### Round two, 29 Nov 2026 (batches `20261129T220507`, `20261129T221116`): 0.2.0 against 0.1.1
+
+Two arms, interleaved, 6 runs per arm, model and scenario, Claude Code 2.1.326. `stock` and `bookings` ran as a batch each, so an arm is compared with the other within a scenario.
+
+- **Control, `main` (`c5107cd`):** 0.1.1 as released.
+- **Candidate, `next` (`4e76e46`):** guides found by meaning, with fastembed a dependency of the wheel a run installs; `mcp-dispatch help` as tables, and the two lines of the plugin guide that now say `help --exact`.
+
+| Scenario | Arm | Model | Runs | Done | Clean | Guide first | Checks | Turns | Cost | Time |
+|---|---|---|---|---|---|---|---|---|---|---|
+| stock | main | Haiku 5.5 | 6 | 6 | 6 | 6 | 1.7 | 14.3 | $0.009 | 42 s |
+| stock | main | Sonnet 5.5 | 6 | 6 | 6 | 6 | 1.2 | 10.3 | $0.100 | 33 s |
+| stock | next | Haiku 5.5 | 6 | 6 | 6 | 6 | 2.2 | 14.2 | $0.010 | 42 s |
+| stock | next | Sonnet 5.5 | 6 | 6 | 6 | 6 | 1.2 | 10.7 | $0.103 | 35 s |
+| bookings | main | Haiku 5.5 | 6 | 6 | 4 | 6 | 2.2 | 15.0 | $0.015 | 70 s |
+| bookings | main | Sonnet 5.5 | 6 | 6 | 6 | 6 | 1.3 | 10.7 | $0.134 | 44 s |
+| bookings | next | Haiku 5.5 | 6 | 6 | 6 | 6 | 1.8 | 14.7 | $0.015 | 71 s |
+| bookings | next | Sonnet 5.5 | 6 | 6 | 6 | 6 | 1.5 | 11.3 | $0.136 | 45 s |
+
+The two batches cost $3.14 and took 14 minutes.
+
+- **Every run finished, in both arms:** 48 of 48, and all read the guide before they wrote code. Clean: 22 of 24 on the control, 24 of 24 on the candidate (two Haiku runs of `bookings` on the control were told of a docstring and of an example that is not JSON). No difference to speak of.
+- **`help --exact` was used as the guide writes it:** 12 of the 24 candidate runs ran `mcp-dispatch help`, every one with `--exact` and none without; 11 of the 24 control runs ran `help`. No candidate run saw a table.
+- **The larger install cost no time:** a candidate run installs fastembed and what it needs with the wheel, and took as long as a control run.
+
+What this does not show: no run searches for a guide, so the search by meaning and its two bars are not tried here. Reticula's gate was run on them the same day (its `docs/trials.md`): 96 Haiku runs, in which no assistant searched for a guide and no reply named one unasked on the candidate. The bars rest on the calibration set alone (`tests/test_skill_relevance.py`). The host guide's new sentences were read by nobody who was judged.
