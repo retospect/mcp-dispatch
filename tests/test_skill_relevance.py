@@ -9,6 +9,7 @@ import pytest
 
 from mcp_dispatch import Registry
 from mcp_dispatch import _skill_meaning as meaning
+from mcp_dispatch.command import answer
 from mcp_dispatch.skills import Skill
 from tests.test_registry_skills import Catalogue
 
@@ -65,6 +66,32 @@ def cached_registry():
                 name, "guides", h["title"], h["summary"], tuple(h["answers"]), (), DATA
             )
         yield registry
+
+
+@pytest.mark.real_model
+def test_each_paraphrase_finds_its_guide_within_its_measured_rank(cached_registry):
+    # Keep the misses in the corpus. An improvement to one of them cannot
+    # mask a regression on a question that already ranked its guide first.
+    misses = {
+        "Which account identifier belongs to Mira?": 2,
+        "Could these notes belong together?": 3,
+        "Could duplicate notes be merged?": 2,
+        "Associate related notebook pages?": 2,
+        "Track novels checked out?": 7,
+        "Register a library checkout?": 2,
+        "Retrieve catalogue entries mentioning whales?": 2,
+        "Can librarians find missing volumes?": 3,
+    }
+    for name in HEADERS:
+        for q in QUESTIONS[name]:
+            found = cached_registry.best_skills(q, limit=misses.get(q, 1))
+            assert name in [s.name for s in found], q
+
+
+@pytest.mark.real_model
+def test_no_unrelated_question_names_a_guide(cached_registry):
+    for q in QUESTIONS["unrelated"]:
+        assert answer(cached_registry, "search", {"q": q}) == f"books for {q}"
 
 
 @pytest.mark.real_model

@@ -56,6 +56,7 @@ class Dispatch:
     plugin's generated ``skills/index.json``, or ``"files"`` for a test or a
     check, which reads the skill files themselves; left out, the index,
     unless the command line is looking at this host.
+    Set ``skill_search="words"`` to match guides by shared words without loading the model.
     """
 
     def __init__(
@@ -66,8 +67,11 @@ class Dispatch:
         group: str = GROUP,
         initial_limit: int | None = INITIAL_LIMIT,
         skills_from: Literal["index", "files"] | None = None,
+        skill_search: Literal["meaning", "words"] = "meaning",
     ) -> None:
-        self.registry = Registry(tools, search=search, skills_from=skills_from)
+        self.registry = Registry(
+            tools, search=search, skills_from=skills_from, skill_search=skill_search
+        )
         self.group = group
         self.initial_limit = initial_limit
         self._initial: list[str] = []

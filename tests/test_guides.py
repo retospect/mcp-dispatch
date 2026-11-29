@@ -135,7 +135,7 @@ class Built:
 
     def checked(self) -> Dispatch:
         """A host that reads the skill files, with the plugin under its name."""
-        dispatch = Dispatch(skills_from="files")
+        dispatch = Dispatch(skills_from="files", skill_search="words")
         dispatch.add(self.package, self.plugin)
         return dispatch
 

@@ -325,7 +325,7 @@ def test_a_skill_that_is_not_installed_is_refused_with_those_that_are(stock):
 
 
 def test_a_host_can_ask_for_the_skills_that_fit_a_task(stock):
-    dispatch = Dispatch()
+    dispatch = Dispatch(skill_search="words")
     assert dispatch.best_skills("a delivery arrived") == []
     dispatch.add("stock", stock)
     assert dispatch.best_skills("a delivery arrived") == [
@@ -345,7 +345,7 @@ def test_an_action_can_pick_the_skills_that_fit_its_caller(stock):
             found = self.registry.best_skills(f"{call} counts the gloves", limit=2)
             return ", ".join(skill.name for skill in found) or "nothing"
 
-    dispatch = Dispatch()
+    dispatch = Dispatch(skill_search="words")
     dispatch.add("desk", Desk)
     start = dispatch.registry.resolve("get", {"path": "desk/start"})
     assert isinstance(start, Bound) and start.run("mira") == "nothing"
@@ -357,7 +357,7 @@ def test_the_skill_search_of_an_initial_message_is_a_search_that_is_accepted(sto
     assert "`search` with {" in SKILL_SEARCH
     arguments, _ = json.JSONDecoder().raw_decode(SKILL_SEARCH, SKILL_SEARCH.index("{"))
     assert arguments == {"q": "<the task in your own words>", "t": "skill"}
-    dispatch = Dispatch()
+    dispatch = Dispatch(skill_search="words")
     dispatch.add("stock", stock)
     filled = {**arguments, "q": "a delivery arrived"}
     found = dispatch.registry.resolve("search", filled)

@@ -36,3 +36,17 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     source = TRIALS / "template" / "src" / "labkit" / "store.py"
     copy = Path(shutil.copy(source, tmp_path / "labkit_store.py"))
     return load("labkit_store", copy, monkeypatch).Store(tmp_path / "labkit.json")
+
+
+@pytest.fixture(autouse=True)
+def only_model_tests_can_load_the_real_model(request, monkeypatch):
+    from mcp_dispatch import _skill_meaning
+
+    if request.node.get_closest_marker("real_model"):
+        return
+
+    def unexpected_load():
+        pytest.fail("this test tried to load the real skill search model")
+
+    monkeypatch.setattr(_skill_meaning, "_runtime", _skill_meaning._Runtime())
+    monkeypatch.setattr(_skill_meaning, "_load", unexpected_load)

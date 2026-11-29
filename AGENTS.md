@@ -48,7 +48,7 @@ trials/          the library's own kit: trials of its guides with assistants tha
 
 ## Not built
 
-A result object (text, tables, hints, what to store); storing what an action returns; one ranked list across packages in a search without `t` (packages answer one after the other, and a guide is named only when it shares two words with what was asked); skill search by meaning (a host's embedder); plugin tables and migrations; a contract version a plugin states; in the trial runner, a mock server made from a registry (a session can be ended after its first answered call, against a real server) and clients other than Claude Code.
+A result object (text, tables, hints, what to store); storing what an action returns; one ranked list across packages in a search without `t` (packages answer one after the other); plugin tables and migrations; a contract version a plugin states; in the trial runner, a mock server made from a registry (a session can be ended after its first answered call, against a real server) and clients other than Claude Code.
 
 Specified and not built (`docs/services.md`): needs and providers, so that a plugin says what it needs and a host provides it; and the services on top, each a package of its own (one Postgres database with a schema for each module, secrets and settings, things and links, the index). It would answer points 2 and 3 below, and "one ranked list across packages" above.
 
@@ -84,7 +84,7 @@ Found by the passes that wrote the tests (28 Nov 2026) and left as they are; non
 - `Dispatch.first_read` sizes each schema without the example path a host may give `server`, so it is a few characters low.
 - The guide says an action's arguments are keyword-only; `def go(self, call, thing: str)` registers all the same.
 - A `Note:` alone on its line above `Args:` takes the paragraphs after it out of help, up to the next section. The check names the section, so the author is told.
-- The bar for a guide in a search that names no kind (two shared words, three guides at most) is a guess: it was set so that a search for notes does not bring a guide for every common word, and has been through no trial of its own.
+- The similarity cutoff for unsolicited guides kept all 40 unrelated searches quiet but admitted only 4 of 156 paraphrases in the calibration set. It still needs a trial with assistants.
 - A session of the trial runner leaves the client's own copy of the conversation under `~/.claude/projects/`, one directory per working directory of a run.
 - Tried by a host and not here: Reticula's trial kit (its `trials/`) ran 1,530 scenario runs over this library on 29 Nov 2026. What it found about the library's own texts: a tool called `search` draws the first call (the host guide now says so), and how-to guides are read far more often as skills than they were as notes of the host.
 - Not tried with assistants (`trials/README.md`): the host guide; the check's message for an example that is not JSON, which no run of round one came to see; every message added on 28 Nov 2026 by the two test passes; `mcp-dispatch call`.

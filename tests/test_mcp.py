@@ -804,7 +804,7 @@ def test_each_call_runs_in_a_worker_thread(dispatch):
 
 
 def test_the_reference_plugin_serves_its_host_over_mcp(stock, store):
-    dispatch = Dispatch()
+    dispatch = Dispatch(skill_search="words")
     dispatch.add("stock", stock)
     server = dispatch.server("labkit", call=lambda ctx: store)
     gloves = {"item": "nitrile gloves M", "count": 12, "unit": "boxes"}

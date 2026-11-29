@@ -847,3 +847,25 @@ def test_a_plugin_the_projects_host_cannot_load_returns_1_with_the_plugins_messa
     with pytest.raises(PluginError) as caught:
         cli.load("labhost:found", GROUP)
     assert str(caught.value) == said
+
+
+def test_check_update_help_and_guide_never_import_fastembed(project):
+    # Include a kindless example so that check has to resolve a search
+    # with both the stock plugin and the built-in guides.
+    skill = project / "skills" / "keep-stock.md"
+    with skill.open("a", encoding="utf-8") as f:
+        f.write('\nsearch {"q": "the last box of gloves"}\n')
+    script = """
+import sys
+
+def forbid_model(event, args):
+    if event == "import" and args[0] == "fastembed":
+        raise SystemExit("imported fastembed")
+
+sys.addaudithook(forbid_model)
+from mcp_dispatch import cli
+for command in ("update", "check", "help"):
+    assert cli.main([command, "--host", "labhost:make"]) == 0
+assert cli.main(["guide"]) == 0
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=project, check=True)

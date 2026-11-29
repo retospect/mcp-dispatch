@@ -154,7 +154,7 @@ def skills_dir(tmp_path: Path) -> Path:
 def registry(skills_dir: Path) -> Registry:
     """A host as it runs: the shelf, its three skills, their index."""
     write_index(skills_dir)
-    found = Registry()
+    found = Registry(skill_search="words")
     found.register("shelf", shipping(Shelf, skills_dir))
     return found
 
@@ -615,7 +615,7 @@ def test_a_search_for_something_else_names_three_guides_at_most(skills_dir):
     for n in range(5):
         write_skill(skills_dir, f"mend-a-book-{n}")
     write_index(skills_dir)
-    registry = Registry()
+    registry = Registry(skill_search="words")
     registry.register("shelf", shipping(Shelf, skills_dir))
     registry.register("catalogue", Catalogue)
     answer = run(registry.resolve("search", {"q": "mend a book"}))
@@ -630,7 +630,7 @@ def test_with_a_skill_the_skill_package_is_shown(registry):
         "- skill: How-to guides: which calls to make for a task, in which order,"
         " and why." in registry.help("").splitlines()
     )
-    assert "[skill] Find the how-to guides for a task, by its words." in (
+    assert "[skill] Find how-to guides for a task described in your own words." in (
         registry.help("search")
     )
     assert list(registry.contract()["search"]) == ["skill"]
@@ -759,7 +759,7 @@ def test_the_skill_package_names_the_hosts_own_reading_tool(tmp_path):
     directory = tmp_path / "skills"
     write_skill(directory, "lend-a-book", body='First read {"path": "skill/list"}.')
     write_index(directory, ("write", "read", "search"))
-    registry = Registry(tools)
+    registry = Registry(tools, skill_search="words")
     registry.register("guides", shipping(Guides, directory))
     assert registry.skills["lend-a-book"].uses == ("skill/list",)
     read_one = 'next: read {"path": "skill/get", "name": "<name>"} reads one'

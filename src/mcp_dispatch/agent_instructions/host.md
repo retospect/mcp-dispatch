@@ -36,7 +36,10 @@ A project that has no host of its own and lists its plugins under another entry 
 
 - Your own words for a standard tool: `Dispatch(standard_tools({"get": "Read the shelf. ..."}))`. A description is read by the assistant before every first call: say what the tool is for and show one call.
 - Your own words for the search: `Dispatch(search="Search the books. ...")`.
+- Guide search and `best_skills` rank by meaning. Pass `skill_search="words"` to `Dispatch` or `Registry` for word matching without loading a model.
 - Your own set: `Dispatch([Tool("read", "...", writes=False), Tool("write", "...")])`. `writes=False` marks a tool that changes nothing; `destructive=True` one whose actions cannot be undone, which a client may ask the person about. One tool must only read. A plugin is written for the names of the tools: with your own set, only plugins tagged for it load.
+
+The first guide search loads `BAAI/bge-base-en-v1.5` and embeds the installed headers in memory. Set `FASTEMBED_CACHE_PATH` to reuse model files, including in an image with `HF_HUB_OFFLINE=1`. The default cache is `mcp-dispatch/fastembed` under `XDG_CACHE_HOME` or `~/.cache`. If the model is unavailable, the search matches by words and says so in the answer.
 
 ## The plugins
 

@@ -33,8 +33,9 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
+from mcp_dispatch._skill_meaning import UNASKED_SIMILARITY, SkillVectors
 from mcp_dispatch.errors import NOT_FOUND, DispatchError
 from mcp_dispatch.tags import (
     CREATE,
@@ -46,6 +47,10 @@ from mcp_dispatch.tags import (
     action,
     searches,
 )
+
+if TYPE_CHECKING:
+    from mcp_dispatch.registry import Registry
+
 
 #: the tools whose calls are looked for in a text unless a registry says
 #: which it has (``Registry.example_calls``)
@@ -391,6 +396,14 @@ def _words(text: str) -> set[str]:
     return set(_WORD_RE.findall(text.lower())) - _STOP
 
 
+def _word_score(skill: Skill, asked: set[str]) -> int:
+    return (
+        3 * len(asked & _words(f"{skill.name} {skill.title}"))
+        + 2 * max((len(asked & _words(a)) for a in skill.answers), default=0)
+        + len(asked & _words(skill.summary))
+    )
+
+
 def rank(skills: Iterable[Skill], q: str) -> list[Skill]:
     """The skills that match a task said in plain words, best first. A word in
     the name or title counts three, in the best matching answer two, in the
@@ -398,11 +411,7 @@ def rank(skills: Iterable[Skill], q: str) -> list[Skill]:
     asked = _words(q)
     scored = []
     for skill in skills:
-        score = (
-            3 * len(asked & _words(f"{skill.name} {skill.title}"))
-            + 2 * max((len(asked & _words(a)) for a in skill.answers), default=0)
-            + len(asked & _words(skill.summary))
-        )
+        score = _word_score(skill, asked)
         if score:
             scored.append((score, skill))
     scored.sort(key=lambda pair: (-pair[0], pair[1].name))
@@ -430,6 +439,45 @@ def fits(skills: Iterable[Skill], q: str) -> list[Skill]:
         )
         >= 2
     ]
+
+
+_FALLBACK = "Guide search used shared words because the meaning model was unavailable."
+
+
+class _SkillSearch:
+    def __init__(self, mode: Literal["meaning", "words"]) -> None:
+        if mode not in ("meaning", "words"):
+            raise ValueError(f'skill_search must be "meaning" or "words", got {mode!r}')
+        self.words_only = mode == "words"
+        self._vectors = SkillVectors()
+
+    def matches(
+        self, skills: Iterable[Skill], q: str, *, unasked: bool, beside: bool = False
+    ) -> tuple[list[Skill], str]:
+        guides = tuple(skills)
+        if not guides or not q.strip():
+            return [], ""
+        if not self.words_only:
+            scores = self._vectors.scores(guides, q)
+            if scores is not None:
+                words = _words(q)
+                ranked = sorted(
+                    (
+                        (s, score)
+                        for s, score in zip(guides, scores, strict=True)
+                        if not unasked or score > UNASKED_SIMILARITY
+                    ),
+                    key=lambda pair: (
+                        -pair[1],
+                        -_word_score(pair[0], words),
+                        pair[0].name,
+                    ),
+                )
+                if unasked:
+                    ranked = ranked[:UNASKED]
+                return [s for s, _ in ranked], ""
+        found = fits(guides, q) if beside else rank(guides, q)
+        return found, "" if self.words_only else _FALLBACK
 
 
 def line(skill: Skill) -> str:
@@ -460,14 +508,48 @@ Example:
 """
 
 
+def _guide_answer(
+    registry: Registry,
+    q: str,
+    t: str | None = None,
+    limit: int = 5,
+    *,
+    beside: bool = False,
+) -> str:
+    if not registry.skills:
+        return "No skills are installed here."
+    read = registry.read_tool
+    found, note = registry._skill_search.matches(
+        registry.skills.values(), q, unasked=t is None, beside=beside
+    )
+    lines = []
+    if found and beside:
+        lines.append(
+            "How-to guides that fit what you asked for (read one with"
+            f' {read} {{"path": "skill/get", "name": "<name>"}}):'
+        )
+        lines.extend(line(s) for s in found[:UNASKED])
+    elif found:
+        lines.extend(line(s) for s in found[: max(1, limit)])
+        lines.append(
+            f'next: {read} {{"path": "skill/get", "name": "<name>"}} reads one'
+        )
+    elif not beside:
+        lines.extend(
+            [
+                "No skill matches.",
+                f'next: {read} {{"path": "skill/list"}} lists them all',
+            ]
+        )
+    if note:
+        lines.append(note)
+    return "\n".join(lines)
+
+
 def skills_plugin(read: str) -> type[Plugin]:
     """The skill package of a host whose reading tool is called ``read``."""
     read_one = f'next: {read} {{"path": "skill/get", "name": "<name>"}} reads one'
     list_all = f'{read} {{"path": "skill/list"}}'
-    unasked = (
-        "How-to guides that fit what you asked for (read one with"
-        f' {read} {{"path": "skill/get", "name": "<name>"}}):'
-    )
 
     class Skills(Plugin):
         """How-to guides: which calls to make for a task, in which order, and why."""
@@ -498,13 +580,13 @@ def skills_plugin(read: str) -> type[Plugin]:
         def search(
             self, call: Any, *, q: str, t: str | None = None, limit: int = 5
         ) -> str:
-            """Find the how-to guides for a task, by its words.
+            """Find how-to guides for a task described in your own words.
 
             Args:
                 q: The task in plain words, e.g. "share a hub with a colleague".
                 t: Ask for the guides alone, e.g. "skill". Left out, everything
-                    installed is searched, and a guide is named only when it
-                    shares two words with the task.
+                    installed is searched, and up to three closely matching guides
+                    are shown alongside other results.
                 limit: How many guides at most, e.g. 3.
 
             Returns:
@@ -514,20 +596,6 @@ def skills_plugin(read: str) -> type[Plugin]:
             Example:
                 search {"t": "skill", "q": "share a hub with a colleague"}
             """
-            if not self.registry.skills:
-                return "No skills are installed here."
-            skills = self.registry.skills.values()
-            if t is None:
-                # beside the answers of other packages, which have ids and
-                # hints of their own: only what fits well, and first the
-                # line that says what these are and how one is read
-                found = fits(skills, q)[:UNASKED]
-                if found:
-                    return "\n".join([unasked, *(line(s) for s in found)])
-            else:
-                found = rank(skills, q)
-            if not found:
-                return f"No skill matches.\nnext: {list_all} lists them all"
-            return "\n".join([*(line(s) for s in found[: max(1, limit)]), read_one])
+            return _guide_answer(self.registry, q, t, limit)
 
     return Skills

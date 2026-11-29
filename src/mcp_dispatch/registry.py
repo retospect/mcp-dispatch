@@ -160,10 +160,22 @@ class Bound:
         passes it on as the action's first argument and never looks inside."""
         if not self.others:
             return self._answer(call)
-        return "\n\n".join(
-            f"[{one.action.package}]\n{one._answer(call)}"
-            for one in (self, *self.others)
-        )
+        answers = []
+        for one in (self, *self.others):
+            if one.action.package == SKILL_PACKAGE and one.params.get(KIND_KEY) is None:
+                # An unsolicited guide is optional. Score it only when the
+                # checked search actually runs (check also resolves examples).
+                said = skill_files._guide_answer(
+                    one.registry, **one.params, beside=True
+                )
+                if not said:
+                    continue
+            else:
+                said = one._answer(call)
+            answers.append((one.action.package, said))
+        if len(answers) == 1:
+            return answers[0][1]
+        return "\n\n".join(f"[{package}]\n{said}" for package, said in answers)
 
     def _answer(self, call: Any) -> str:
         answer = self.action.fn(call, **self.params)
@@ -282,6 +294,7 @@ class Registry:
     headers of the skill files themselves, which the check and the updater
     use. With ``"files"`` a skill that cannot be read is left out and what is
     wrong with it is kept in ``skill_problems``.
+    Set ``skill_search="words"`` to match guides by shared words without loading the model.
     """
 
     def __init__(
@@ -290,9 +303,11 @@ class Registry:
         *,
         search: str | None = None,
         skills_from: Literal["index", "files"] | None = None,
+        skill_search: Literal["meaning", "words"] = "meaning",
     ) -> None:
         if skills_from not in (None, "index", "files"):
             raise ValueError(f'skills_from is "index" or "files", not {skills_from!r}')
+        self._skill_search = skill_files._SkillSearch(skill_search)
         self.skills_from = skills_from or default_skills_from
         self.skill_problems: list[str] = []
         self.tools: dict[str, Tool] = {}
@@ -475,7 +490,10 @@ class Registry:
     def best_skills(self, q: str, limit: int = 2) -> list[Skill]:
         """The skills that fit a task said in plain words, best first: for a
         host that wants to hand an assistant the one or two it will need."""
-        return skill_files.rank(self.skills.values(), q)[: max(0, limit)]
+        if limit <= 0:
+            return []
+        found, _ = self._skill_search.matches(self.skills.values(), q, unasked=False)
+        return found[:limit]
 
     # ---------------------------------------------------------------- the call
 
@@ -683,12 +701,10 @@ class Registry:
         )
 
     def _unasked_skills(self, bound: list[Bound], q: Any) -> list[Bound]:
-        """The skills' part in a search that names no kind. Beside the
-        answers of other packages the guides are named only when one fits
-        the task well, and say nothing otherwise; where they alone answer,
-        the search is one for guides."""
+        """Word-only hosts can choose the answering packages during binding.
+        Matching by meaning waits until the bound search actually runs."""
         skills = [b for b in bound if b.action.package == SKILL_PACKAGE]
-        if not skills:
+        if not skills or not self._skill_search.words_only:
             return bound
         if len(bound) == 1:
             skills[0].params[KIND_KEY] = skill_files.KIND
