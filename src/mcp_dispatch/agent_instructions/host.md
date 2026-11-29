@@ -50,7 +50,8 @@ The initial message, the tools' descriptions and their schemas are read in every
 - Say who the assistant works for, what the first call is if there is one, and how to find out more. `SKILL_SEARCH` is the line for the last: it names the search for how-to guides.
 - A skill that every conversation needs: `add_initial_message(d.skill("lend-a-book"))`. One or two at most; every other skill is found when it is needed.
 - What depends on who is calling (their own notes, the one or two skills that fit their role) cannot be in the initial message: a server has one. Put it in the answer of an action, and name that action in the initial message as the first call. Such an action can pick skills with `self.registry.best_skills("<what this caller does>", limit=2)`.
-- Every part here is a text an assistant acts on. Change one at a time and try the change with a real assistant before you ship it.
+- If one call has to come first, say so in the search's description as well: `Dispatch(search="Search the books, after get {\"path\": \"desk/start\"} has begun the conversation. ...")`. A tool called `search` is an obvious first call. On a host whose first message named its start call, conversations that began with one plain request began with the search in a third of the cases, and in none once the search's description said what comes before it.
+- Every part here is a text an assistant acts on. Change one at a time and try the change with a real assistant before you ship it: `mcp_dispatch.trials.run_session` runs one that has your server's tools and nothing else, and reads what it called from the transcript.
 
 ## What an action gets as `call`
 
