@@ -50,6 +50,8 @@ trials/          the library's own kit: trials of its guides with assistants tha
 
 A result object (text, tables, hints, what to store); storing what an action returns; one ranked list across packages in a search without `t` (packages answer one after the other, and a guide is named only when it shares two words with what was asked); skill search by meaning (a host's embedder); plugin tables and migrations; a contract version a plugin states; in the trial runner, a mock server made from a registry (a session can be ended after its first answered call, against a real server) and clients other than Claude Code.
 
+Specified and not built (`docs/services.md`): needs and providers, so that a plugin says what it needs and a host provides it; and the services on top, each a package of its own (one Postgres database with a schema for each module, secrets and settings, things and links, the index). It would answer points 2 and 3 below, and "one ranked list across packages" above.
+
 ## What a host like precis needs that is not here
 
 Read from the source of precis-mcp on 29 Nov 2026 (seven verbs over more than 50 kinds, more than 300 skills, plugins for handlers, job types, migrations, skills and commands) and tried against this library with a throwaway plugin. Its live server could not be reached, so nothing here was seen running there. What already carries over: an id that is a string, a number or a list of both; a dict argument, also sent as JSON text or from a shell; `dry_run` and `confirm` as plain arguments; an answer of any size.
