@@ -39,15 +39,16 @@ import json
 import math
 import re
 import typing
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import entry_points
+from itertools import groupby
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import TypeAdapter, ValidationError
 
-from mcp_dispatch import lenient
+from mcp_dispatch import lenient, tables
 from mcp_dispatch import skills as skill_files
 from mcp_dispatch.docs import Doc, parse
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError, PluginError
@@ -136,6 +137,40 @@ class Help:
     """The answer to a path that ends in ``?``: nothing was called."""
 
     text: str
+
+
+class _HelpPage:
+    """Collect help in the compact form, or lay it out at a terminal width."""
+
+    def __init__(self, width: int | None) -> None:
+        self.width = width
+        self.lines: list[str] = []
+
+    def prose(self, *lines: str) -> None:
+        if self.width is None:
+            self.lines.extend(lines)
+        else:
+            for block in lines:
+                for line in block.split("\n"):
+                    self.lines.extend(tables.wrap_line(line, self.width))
+
+    def verbatim(self, line: str) -> None:
+        self.lines.append(line)
+
+    def gap(self) -> None:
+        if self.width is not None and self.lines and self.lines[-1]:
+            self.lines.append("")
+
+    def table(
+        self,
+        headings: tuple[str, ...],
+        rows: Sequence[tuple[str, ...]],
+        compact: Iterable[str],
+    ) -> None:
+        if self.width is None:
+            self.lines.extend(compact)
+        else:
+            self.lines.extend(tables.render(headings, rows, self.width))
 
 
 @dataclass(frozen=True)
@@ -738,42 +773,63 @@ class Registry:
     def help(self, path: str) -> str:
         """Help for a path without its question mark: everything installed,
         one package, one action, or one parameter of an action."""
+        return self._help(path, width=None)
+
+    def terminal_help(self, path: str, width: int) -> str:
+        """Lay out the same help for a person reading it at a terminal."""
+        return self._help(path, width=width)
+
+    def _help(self, path: str, width: int | None) -> str:
+        page = _HelpPage(width)
         parts = [part for part in path.strip().split("/") if part]
         if not parts:
-            return self._help_root()
-        if parts[0] == SEARCH_PATH and len(parts) <= 2:
-            return self._help_search(parts[1] if len(parts) == 2 else None)
-        if len(parts) == 1:
-            return self._help_package(self.package(parts[0]))
-        action = self.action(parts[0], parts[1])
-        if len(parts) == 2:
-            return self._help_action(action)
-        if len(parts) == 3:
-            for p in action.params:
-                if p.name == parts[2]:
-                    return f"{action.path}/{p.name} {_param_text(p)}"
-            raise DispatchError(
-                NOT_FOUND,
-                f"{action.path} has no argument {parts[2]!r}",
-                hint=action.signature(),
-            )
-        raise DispatchError(
-            BAD_INPUT,
-            f"help goes as deep as <package>/<action>/<argument>?, not {path!r}",
-        )
+            self._help_root(page)
+        elif parts[0] == SEARCH_PATH and len(parts) <= 2:
+            self._help_search(page, parts[1] if len(parts) == 2 else None)
+        elif len(parts) == 1:
+            self._help_package(page, self.package(parts[0]))
+        else:
+            action = self.action(parts[0], parts[1])
+            if len(parts) == 2:
+                page.prose(f"{action.path} (tool: {action.tool}): {action.doc.summary}")
+                self._action_lines(page, action)
+            elif len(parts) == 3:
+                for p in action.params:
+                    if p.name == parts[2]:
+                        _help_param(page, f"{action.path}/{p.name}", p)
+                        break
+                else:
+                    raise DispatchError(
+                        NOT_FOUND,
+                        f"{action.path} has no argument {parts[2]!r}",
+                        hint=action.signature(),
+                    )
+            else:
+                raise DispatchError(
+                    BAD_INPUT,
+                    f"help goes as deep as <package>/<action>/<argument>?, not {path!r}",
+                )
+        return "\n".join(page.lines)
 
-    def _help_root(self) -> str:
+    def _help_root(self, page: _HelpPage) -> None:
         shown = self.shown()
-        lines = [
+        page.prose(
             "Packages installed here:" if shown else "No package is installed here."
-        ]
-        lines += [f"- {p.name}: {p.doc.summary}" for p in shown]
+        )
+        if shown:
+            rows = [(p.name, p.doc.summary) for p in shown]
+            page.table(
+                ("package", "what it is"),
+                rows,
+                (f"- {name}: {summary}" for name, summary in rows),
+            )
         if self.searchers():
-            lines.append(
+            page.gap()
+            page.prose(
                 f'Search: the `{SEARCH}` tool searches all of them, {SEARCH} {{"q":'
                 f' "<words>"}}; the path "{SEARCH_PATH}?" shows its arguments.'
             )
-        lines += [
+        page.prose(
             "",
             'A call is one tool and one JSON object: "path" is "<package>/<action>",'
             " every other key is an argument of that action.",
@@ -785,57 +841,80 @@ class Registry:
             " answered together.",
             'next: "<package>/?" lists a package\'s actions; "<package>/<action>?"'
             " shows its arguments. A path ending in ? runs nothing.",
-        ]
-        return "\n".join(lines)
+        )
 
-    def _help_package(self, package: Package) -> str:
-        lines = [f"{package.name}: {package.doc.summary}"]
-        for tool in self.host_tools:
-            found = [a for a in sorted_by_name(package.actions) if a.tool == tool.name]
-            if found:
-                lines.append(f"through `{tool.name}`:")
-                lines += [f"- {a.path}: {a.doc.summary}" for a in found]
+    def _help_package(self, page: _HelpPage, package: Package) -> None:
+        page.prose(f"{package.name}: {package.doc.summary}")
+        rows = [
+            (a.path, a.tool, a.doc.summary)
+            for tool in self.host_tools
+            for a in sorted_by_name(package.actions)
+            if a.tool == tool.name
+        ]
+
+        def compact() -> Iterator[str]:
+            for tool, actions in groupby(rows, key=lambda row: row[1]):
+                yield f"through `{tool}`:"
+                yield from (f"- {path}: {summary}" for path, _, summary in actions)
+
+        if rows:
+            page.gap()
+            page.table(("action", "tool", "what it does"), rows, compact())
+            page.gap()
         if package.search is not None and package.search in self.searchers():
             kinds = ", ".join(package.search.kinds) or "any kind"
-            lines.append(f"found through the `{SEARCH}` tool: {kinds}")
+            page.prose(f"found through the `{SEARCH}` tool: {kinds}")
         own = [s.name for s in self.skills.values() if s.package == package.name]
         if own:
-            lines.append("skills: " + ", ".join(own))
-        lines.append(f'next: "{package.name}/<action>?" shows an action\'s arguments')
-        return "\n".join(lines)
+            page.prose("skills: " + ", ".join(own))
+        page.prose(f'next: "{package.name}/<action>?" shows an action\'s arguments')
 
-    def _help_search(self, param: str | None) -> str:
+    def _help_search(self, page: _HelpPage, param: str | None) -> None:
         searchers = self.searchers()
         if not searchers:
             raise DispatchError(NOT_FOUND, "nothing installed here can be searched")
+        kinds = [
+            (a.kinds or ("any other",), a.package)
+            for a in sorted(searchers, key=lambda a: (not a.kinds, a.package))
+        ]
+        kinds_line = "Kinds: " + "; ".join(
+            f"{', '.join(names)} ({package})" for names, package in kinds
+        )
         if param is not None:
-            lines = [
-                f"{SEARCH_PATH}/{p.name} for {a.package} {_param_text(p)}"
-                for a in searchers
-                for p in a.params
-                if p.name == param
-            ]
             if param == KIND_KEY:
-                lines.insert(0, self._kinds_line(searchers))
-            if not lines:
+                page.prose(kinds_line)
+            for a in searchers:
+                for p in a.params:
+                    if p.name == param:
+                        page.gap()
+                        _help_param(page, f"{SEARCH_PATH}/{p.name} for {a.package}", p)
+            if not page.lines:
                 raise DispatchError(
                     NOT_FOUND,
                     f"{SEARCH_PATH} has no argument {param!r}",
                     hint="; ".join(a.signature() for a in searchers),
                 )
-            return "\n".join(lines)
-        lines = [
+            return
+        page.prose(
             f"{SEARCH_PATH} (a tool of its own, it takes no path): one search over"
             f" everything installed. `{KIND_KEY}` names one kind and the package that"
             f" finds it answers; without `{KIND_KEY}` every package answers whose"
             " search takes the arguments given.",
-            self._kinds_line(searchers),
-            "For several kinds send several calls: " + self._several_kinds(searchers),
-        ]
+        )
+        page.gap()
+        page.table(
+            ("kind", "package"),
+            [(name, package) for names, package in kinds for name in names],
+            [kinds_line],
+        )
+        page.gap()
+        page.verbatim(
+            "For several kinds send several calls: " + self._several_kinds(searchers)
+        )
         for action in searchers:
-            lines.append(f"[{action.package}] {action.doc.summary}")
-            lines += self._action_lines(action)
-        return "\n".join(lines)
+            page.gap()
+            page.prose(f"[{action.package}] {action.doc.summary}")
+            self._action_lines(page, action)
 
     def _several_kinds(self, searchers: list[Action]) -> str:
         """Two kinds in one call, as it is sent: with kinds that are found
@@ -845,35 +924,32 @@ class Registry:
         calls = [{"q": "<words>", KIND_KEY: kind} for kind in kinds]
         return f"{SEARCH} " + json.dumps({CALLS_KEY: calls}, ensure_ascii=False)
 
-    def _kinds_line(self, searchers: list[Action]) -> str:
-        return "Kinds: " + "; ".join(
-            f"{', '.join(a.kinds) if a.kinds else 'any other'} ({a.package})"
-            for a in sorted(searchers, key=lambda a: (not a.kinds, a.package))
-        )
-
-    def _help_action(self, action: Action) -> str:
-        lines = [f"{action.path} (tool: {action.tool}): {action.doc.summary}"]
-        return "\n".join(lines + self._action_lines(action))
-
-    def _action_lines(self, action: Action) -> list[str]:
-        lines = []
+    def _action_lines(self, page: _HelpPage, action: Action) -> None:
         if action.doc.body:
-            lines.append(action.doc.body)
+            page.gap()
+            page.prose(action.doc.body)
         if action.kinds and not action.search:
-            lines.append("Works on: " + ", ".join(action.kinds))
+            page.prose("Works on: " + ", ".join(action.kinds))
+        page.gap()
         if action.params:
-            lines.append("Arguments:")
-            lines += [_param_line(p) for p in action.params]
+            rows = [_param_row(p) for p in action.params]
+
+            def compact() -> Iterator[str]:
+                yield "Arguments:"
+                yield from (f"- {row[0]} {_param_text(row)}" for row in rows)
+
+            page.table(("argument", "type", "default", "what it is"), rows, compact())
         else:
-            lines.append("Arguments: none")
+            page.prose("Arguments: none")
+        used = self.used_by(action.path) if not action.search else []
+        if action.doc.returns or action.doc.example or used:
+            page.gap()
         if action.doc.returns:
-            lines.append(f"Returns: {action.doc.returns}")
+            page.prose(f"Returns: {action.doc.returns}")
         if action.doc.example:
-            lines.append(f"Example: {action.doc.example}")
-        used = self.used_by(action.path)
-        if used and not action.search:
-            lines.append("Skills that use it: " + ", ".join(used))
-        return lines
+            page.verbatim(f"Example: {action.doc.example}")
+        if used:
+            page.prose("Skills that use it: " + ", ".join(used))
 
 
 def label(arguments: Mapping[str, Any], tool: str = "") -> str:
@@ -932,13 +1008,30 @@ def sorted_by_name(things: Mapping[str, Any]) -> list[Any]:
     return [things[name] for name in sorted(things)]
 
 
-def _param_text(p: Param) -> str:
-    need = "required" if p.required else f"default {json.dumps(p.default)}"
-    return f"({p.type_text()}; {need}): {p.text}".rstrip()
+def _param_row(p: Param) -> tuple[str, str, str, str]:
+    return (
+        p.name,
+        p.type_text(),
+        "required" if p.required else json.dumps(p.default),
+        p.text,
+    )
 
 
-def _param_line(p: Param) -> str:
-    return f"- {p.name} {_param_text(p)}"
+def _param_text(row: tuple[str, str, str, str]) -> str:
+    _, kind, default, description = row
+    need = default if default == "required" else f"default {default}"
+    return f"({kind}; {need}): {description}".rstrip()
+
+
+def _help_param(page: _HelpPage, heading: str, param: Param) -> None:
+    row = _param_row(param)
+    if page.width is None:
+        page.prose(f"{heading} {_param_text(row)}")
+    else:
+        _, kind, default, description = row
+        page.prose(heading, f"Type: {kind}", f"Default: {default}")
+        if description:
+            page.prose(f"Description: {description}")
 
 
 def _validate(p: Param, value: Any) -> tuple[Any, tuple[str, ...]]:

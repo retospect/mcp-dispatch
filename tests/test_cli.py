@@ -605,7 +605,7 @@ def test_help_prints_what_a_path_that_ends_in_a_question_mark_answers(
     stock, installed, capsys
 ):
     installed(stock=stock)
-    assert cli.main(["help"]) == 0
+    assert cli.main(["help", "--exact"]) == 0
     root = lines(capsys)
     assert root[:4] == [
         "Packages installed here:",
@@ -615,7 +615,7 @@ def test_help_prints_what_a_path_that_ends_in_a_question_mark_answers(
         'Search: the `search` tool searches all of them, search {"q": "<words>"};'
         ' the path "search?" shows its arguments.',
     ]
-    assert cli.main(["help", "stock/"]) == 0
+    assert cli.main(["help", "--exact", "stock/"]) == 0
     package = lines(capsys)
     assert package == [
         "stock: Consumables in stock: how many of each item the lab has.",
@@ -627,7 +627,7 @@ def test_help_prints_what_a_path_that_ends_in_a_question_mark_answers(
         "skills: keep-stock",
         'next: "stock/<action>?" shows an action\'s arguments',
     ]
-    assert cli.main(["help", "stock/show"]) == 0
+    assert cli.main(["help", "--exact", "stock/show"]) == 0
     one = lines(capsys)
     assert one == [
         "stock/show (tool: get): Show how many of an item the lab has.",
@@ -639,24 +639,141 @@ def test_help_prints_what_a_path_that_ends_in_a_question_mark_answers(
     ]
     # the question mark may be written, as in a call
     for path, answer in (("?", root), ("stock/?", package), ("stock/show?", one)):
-        assert cli.main(["help", path]) == 0
+        assert cli.main(["help", "--exact", path]) == 0
         assert lines(capsys) == answer
-    assert cli.main(["help", "search"]) == 0
+    assert cli.main(["help", "--exact", "search"]) == 0
     assert lines(capsys)[1] == "Kinds: skill (skill); item (stock)"
 
 
-def test_help_for_a_path_that_is_not_there_returns_1_with_the_error(
-    stock, installed, capsys
+@pytest.mark.parametrize(
+    "path", ["", "stock/", "stock/set", "stock/show/item", "search"]
+)
+def test_exact_help_prints_the_registry_answer_byte_for_byte(
+    path, stock, installed, capsys
 ):
     installed(stock=stock)
-    assert cli.main(["help", "stock/count"]) == 1
+    registry = cli.load(None, GROUP).registry
+    assert cli.main(["help", "--exact", path]) == 0
+    assert capsys.readouterr() == (registry.help(path) + "\n", "")
+
+
+def test_help_lists_exactly_the_packages_actions_kinds_and_arguments_in_compact_help(
+    stock, installed, capsys, monkeypatch
+):
+    installed(stock=stock)
+    monkeypatch.setenv("COLUMNS", "80")
+    registry = cli.load(None, GROUP).registry
+
+    def first_columns(path):
+        assert cli.main(["help", path]) == 0
+        return [
+            left.strip()
+            for left, delimiter, _ in (line.partition(" | ") for line in lines(capsys))
+            if delimiter
+        ]
+
+    def bullets(text):
+        return [
+            line.split()[1].rstrip(":")
+            for line in text.splitlines()
+            if line.startswith("- ")
+        ]
+
+    assert first_columns("") == ["package", *bullets(registry.help(""))]
+    assert first_columns("stock/") == ["action", *bullets(registry.help("stock/"))]
+    assert first_columns("stock/set") == [
+        "argument",
+        *bullets(registry.help("stock/set")),
+    ]
+    search_rows = ["kind", "skill", "item"]
+    for block in registry.help("search").split("Arguments:")[1:]:
+        search_rows.extend(["argument", *bullets(block)])
+    assert first_columns("search") == search_rows
+
+
+def test_a_call_for_help_still_prints_the_compact_answer(stock, installed, capsys):
+    installed(stock=stock)
+    registry = cli.load(None, GROUP).registry
+    assert cli.main(["call", "get", "stock/show?"]) == 0
+    assert capsys.readouterr() == (registry.help("stock/show") + "\n", "")
+
+
+@pytest.mark.parametrize("width", [60, 80, 120])
+def test_help_aligns_columns_and_wraps_long_lines_but_keeps_examples_intact(
+    width, stock, installed, capsys, monkeypatch
+):
+    installed(stock=stock)
+    monkeypatch.setenv("COLUMNS", str(width))
+    registry = cli.load(None, GROUP).registry
+    for path in ("", "stock/", "stock/set", "stock/show/item", "search"):
+        assert cli.main(["help", path]) == 0
+        output = lines(capsys)
+        examples = ("Example: ", "For several kinds send several calls: ")
+        assert [line for line in output if line.startswith(examples)] == [
+            line
+            for line in registry.help(path).splitlines()
+            if line.startswith(examples)
+        ]
+        assert all(
+            len(line) <= width for line in output if not line.startswith(examples)
+        )
+        for index, line in enumerate(output):
+            if "-+-" in line:
+                separators = [pos for pos, char in enumerate(line) if char == "+"]
+                assert [
+                    pos for pos, char in enumerate(output[index - 1]) if char == "|"
+                ] == separators
+                for row in output[index + 1 :]:
+                    if not row:
+                        break
+                    if " | " in row:
+                        assert [
+                            pos for pos, char in enumerate(row) if char == "|"
+                        ] == separators
+                    else:
+                        assert len(row) - len(row.lstrip()) == separators[-1] + 2
+
+
+def test_help_uses_the_same_layout_with_a_terminal_and_with_redirected_stdout(
+    stock, installed, capsys, monkeypatch
+):
+    installed(stock=stock)
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    assert cli.main(["help", "stock/set"]) == 0
+    terminal = capsys.readouterr()
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    assert cli.main(["help", "stock/set"]) == 0
+    assert capsys.readouterr() == terminal
+
+
+def test_help_for_an_argument_prints_labelled_lines_without_a_table(
+    stock, installed, capsys, monkeypatch
+):
+    installed(stock=stock)
+    monkeypatch.setenv("COLUMNS", "80")
+    assert cli.main(["help", "stock/show/item"]) == 0
+    assert lines(capsys) == [
+        "stock/show/item",
+        "Type: string",
+        "Default: required",
+        'Description: The item\'s name, e.g. "nitrile gloves M".',
+    ]
+
+
+@pytest.mark.parametrize("flags", [[], ["--exact"]])
+def test_help_for_a_path_that_is_not_there_returns_1_with_the_error(
+    flags, stock, installed, capsys
+):
+    installed(stock=stock)
+    assert cli.main(["help", *flags, "stock/count"]) == 1
     out, err = capsys.readouterr()
     assert out == ""
     assert err == (
         "[error:NotFound] stock has no action 'count'\n"
         'hint: the path "stock/?" lists its actions\n'
     )
-    assert cli.main(["help", "shelf/"]) == 1
+    assert cli.main(["help", *flags, "shelf/"]) == 1
     assert capsys.readouterr().err == (
         "[error:NotFound] no package 'shelf' is installed here\n"
         "hint: installed: skill, stock\n"
@@ -695,7 +812,7 @@ def test_the_host_of_a_project_is_named_in_its_pyproject(project, capsys):
     assert lines(capsys)[:2] == [f"unchanged {index}", "wrote contract.json"]
     assert cli.main(["check"]) == 0
     assert "(the initial message 30, 5 tools " in lines(capsys)[0]
-    assert cli.main(["help", "stock/show/item"]) == 0
+    assert cli.main(["help", "--exact", "stock/show/item"]) == 0
     assert lines(capsys) == [
         'stock/show/item (string; required): The item\'s name, e.g. "nitrile gloves M".'
     ]
