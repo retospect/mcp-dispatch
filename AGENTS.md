@@ -41,7 +41,7 @@ trials/          the library's own kit: trials of its guides with assistants tha
 - **Fail loudly at the start.** A plugin that cannot be loaded, a tag for a tool the host does not have, a skill index that does not list the files that are there: each stops the host. Nothing is logged and skipped.
 - **The texts are the interface.** The guides, the tools' default descriptions, the help that `registry.py` prints, every error message and hint are read by an assistant that acts on them. A change to one is tried with fresh assistants before it is merged (`trials/README.md`), and judged against the text it replaces in the same batch.
 - **An error says what to do.** Every problem the check prints names the place and the change. Every `DispatchError` that can name the right call does.
-- **Core has one dependency**, pydantic. `mcp` is an extra; import it inside the functions that need it.
+- **Core has two dependencies**, pydantic and fastembed. Import fastembed inside the model loader. `mcp` is an extra; import it inside the functions that need it.
 - The library knows nothing of a host's storage, identity or transactions: what an action gets as `call` is the host's and is passed through untouched.
 - Code style: ruff (line length 88) and mypy clean. Test names are sentences that say what holds.
 - Do not push, tag or change `.github/workflows/workflow.yml` (PyPI trusted publishing is bound to that file name) unless asked.

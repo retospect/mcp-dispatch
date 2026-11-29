@@ -1,0 +1,223 @@
+[find-a-person]
+Which username belongs to Alice?
+Need somebody's account nickname?
+Where's our member lookup?
+List registered users?
+Which profile belongs to Sam?
+Can strangers discover my username?
+Which account identifier belongs to Mira?
+Search membership records by surname?
+Need her handle before inviting her?
+Could colleagues locate my directory listing?
+Which handle identifies Mira?
+Looking for member usernames?
+
+[organise-notes]
+Sort notebook entries into folders?
+Where might loose memos belong?
+Combine duplicate notebook entries?
+Transfer memos between collections?
+Group scattered jottings by project?
+Nest collections hierarchically?
+Rearrange my notebook folders?
+Consolidate repeated memos?
+Could these notes belong together?
+Could duplicate notes be merged?
+Can nested hubs hold project folders?
+Could archived notes live elsewhere?
+
+[report-a-problem]
+Submit feedback after unexpected errors?
+File a malfunction ticket?
+Notify support about broken functionality?
+Escalate incorrect results?
+Log a software defect?
+Flag misleading output for maintainers?
+Tell support something crashed?
+Send developers an incident report?
+Could somebody report broken functionality?
+Can users submit bug reports?
+Something crashed again; can anyone report it?
+May users submit bug details?
+
+[share-a-hub]
+Grant teammates notebook permissions?
+Revoke guest viewing privileges?
+May coworkers browse my notebook?
+Invite collaborators into our workspace?
+Publish this notebook openly?
+Restrict outsiders' viewing privileges?
+Enable joint editing privileges?
+Withdraw another member's invitation?
+Could teammates view our notes?
+Can collaborators edit notebooks together?
+Grant coworkers permission for our hub?
+Could outsiders browse shared notebooks?
+
+[tag-and-link-notes]
+Cross-reference related notebook entries?
+Attach topic labels?
+Annotate connections among memos?
+Delete obsolete cross-references?
+Classify jottings via keywords?
+Mark entries using topical labels?
+Specify relationship types among records?
+Associate related notebook pages?
+Could related notes reference each other?
+Can labels classify notebook entries?
+Could tags describe notebook topics?
+Can notebook entries reference each other?
+
+[use-reticula-as-memory]
+Remember preferences across chats?
+Carry context between sessions?
+Set persistent recall across chats?
+Keep personal memories available next session?
+Configure lasting recall across dialogues?
+Enable cross-chat recollection?
+Recover previous context automatically whenever chatting?
+Ensure assistants remember across sessions?
+Could memory persist across chats?
+Can assistants recall preferences across conversations?
+Will Reticula remember previous chats?
+Could chat memory persist indefinitely?
+
+[calculate-and-convert]
+Evaluate this integral symbolically?
+Express ounces as kilograms?
+Differentiate this polynomial?
+Find roots algebraically?
+Simplify irrational fractions exactly?
+Multiply these matrices?
+Translate gallons into litres?
+Evaluate trigonometric functions symbolically?
+Can you convert pounds into kilograms?
+Could you convert inches into millimetres?
+Can software solve quadratic polynomials?
+Could you convert gallons into litres?
+
+[compare-molecules]
+Check if chemical structures match?
+Determine chemical equivalence from notation?
+Identify equivalent chemical encodings?
+Derive elemental composition from SMILES?
+Determine molecular weight?
+Generate standardized chemical identifiers?
+Detect identical reactants despite reordered notation?
+Normalize chemical structure notation?
+Could both SMILES encode identical chemicals?
+Can different SMILES represent identical compounds?
+Could both structures represent caffeine?
+Can SMILES encode equivalent chemistry?
+
+[read-a-time]
+Translate noon Tokyo into London hours?
+When does Paris midnight occur locally?
+Interpret Unix ticks?
+Identify today's weekday?
+Calculate elapsed hours since launch?
+Which calendar interval covers yesterday?
+Express Pacific midnight in Berlin hours?
+Decode Unix milliseconds?
+Which time locally matches noon Tokyo?
+Could UTC midnight mean yesterday locally?
+Could you translate between timezones?
+Could you decode yesterday’s timestamp?
+
+[keep-stock]
+Update inventory after replenishment?
+Log incoming merchandise?
+Adjust inventory following consumption?
+Track remaining supplies?
+Deduct depleted supplies from inventory?
+Register newly received cartons?
+Correct warehouse quantities?
+Account for incoming shipments?
+Could you adjust stock following replenishment?
+Could inventory reflect today's delivery?
+Should stock decrease following consumption?
+Could you audit remaining stock?
+
+[lend-a-book]
+Track novels checked out?
+Log library loans?
+Which borrower holds Dune?
+Register a library checkout?
+Manage overdue library loans?
+Retrieve loaned novels?
+Track library borrowers?
+Issue library loans?
+May patrons borrow this book?
+Which borrower currently holds this book?
+Could you lend library materials?
+Could you track borrowed novels?
+
+[find-a-book]
+Locate Dune in our library?
+Search catalogue by partial name?
+Which volume matches this phrase?
+Retrieve catalogue entries mentioning whales?
+Locate novels using keywords?
+Is Emma available here?
+Search library holdings for Dune?
+Retrieve a particular novel?
+Can we find Dune somewhere?
+Could you locate this book?
+Could you find novels mentioning whales?
+Can librarians find missing volumes?
+
+[count-the-shelf]
+Total number of library volumes?
+What's our collection size?
+Tally library holdings?
+Enumerate all shelved volumes?
+Determine library collection size?
+Number of novels here?
+What's our bookshelf total?
+Tally our entire library?
+Could you tally shelved books?
+What's our total number of books?
+Could you count library volumes?
+Can you count library holdings?
+
+[unrelated]
+labrador exercise
+dentist appointment tuesday
+hub
+what did Mira say about the lease
+note
+the
+person
+start
+read
+one
+what
+qzxplm
+florb snargle wum
+987123987
+xqv zzz blrp
+🥨
+projector bulb receipt
+Mira's rent deposit
+Tuesday dinner menu
+train tickets Galway
+bicycle chain length
+chess opening Sicilian
+quarterly sales projections
+labrador vaccination schedule
+roof insulation quote
+old piano tuning invoice
+favorite sourdough recipe
+school holiday itinerary
+weather in Dublin
+why do leaves change colour
+where did we park yesterday
+who attended the budget meeting
+photos of the beach
+address of the bakery
+buy oat milk
+noise downstairs last night
+what did the landlord promise
+French election turnout
+who scored on Saturday
+guitar chords for Greensleeves

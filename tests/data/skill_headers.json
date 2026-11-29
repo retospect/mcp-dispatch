@@ -1,0 +1,127 @@
+{
+  "find-a-person": {
+    "title": "Find a person",
+    "summary": "when the person does not know someone's handle, look it up in the directory; and how to be listed there",
+    "answers": [
+      "what is the handle of the person I want to share with?",
+      "how do I find someone on this server?",
+      "how can other people find me in the directory?",
+      "how do I get listed or unlisted?"
+    ]
+  },
+  "organise-notes": {
+    "title": "Organise notes into hubs",
+    "summary": "create hubs, file and move notes, put a hub inside another, merge notes that say one thing",
+    "answers": [
+      "where should this note go?",
+      "how do I create a hub?",
+      "how do I move a note to another hub?",
+      "how do I put a hub inside another hub?",
+      "how do I tidy up notes that pile up?"
+    ]
+  },
+  "report-a-problem": {
+    "title": "Report a problem",
+    "summary": "write one debug note for the operator when a call fails or answers wrongly",
+    "answers": [
+      "a tool call failed, what do I do?",
+      "how do I report a bug to the operator?",
+      "the reply does not match the description, where do I say so?"
+    ]
+  },
+  "share-a-hub": {
+    "title": "Share a hub",
+    "summary": "give another person access to a group of notes, change it or take it away",
+    "answers": [
+      "how do I share my notes with someone?",
+      "how do I let a colleague read or add to a hub?",
+      "how do I stop sharing a hub with someone?",
+      "who can see the notes in a hub?",
+      "how do I leave a hub that was shared with me?",
+      "how do I put a hub on the public page?"
+    ]
+  },
+  "tag-and-link-notes": {
+    "title": "Tag and link notes",
+    "summary": "connect notes with a named relation, take a link away, and choose tags",
+    "answers": [
+      "how do I link two notes?",
+      "which relation name do I use between two notes?",
+      "how do I remove a link between notes?",
+      "how do I tag notes so they can be found by subject?"
+    ]
+  },
+  "use-reticula-as-memory": {
+    "title": "Make Reticula the person's memory in every conversation",
+    "summary": "only when start points to it or the person asks, how Reticula becomes the standing memory of every conversation",
+    "answers": [
+      "how do I set Reticula up as the person's memory?",
+      "why was the start call not made in a new conversation?",
+      "which line goes into the app's instructions, and where?"
+    ]
+  },
+  "calculate-and-convert": {
+    "title": "Calculate and convert units",
+    "summary": "exact arithmetic, calculus, solving, matrices and unit conversion with calc/eval, and what to do when it refuses",
+    "answers": [
+      "how do I compute something exactly instead of estimating it?",
+      "how do I convert units, like feet to metres or Celsius to Fahrenheit?",
+      "how do I give an angle in degrees or radians?",
+      "how do I solve an equation, integrate or take a derivative?",
+      "calc refused my expression, what now?"
+    ]
+  },
+  "compare-molecules": {
+    "title": "Tell whether two SMILES are the same molecule or reaction",
+    "summary": "canonical SMILES, formula, mass and InChIKey of a molecule, and the identity keys of a reaction, to compare structures written differently",
+    "answers": [
+      "are these two SMILES the same compound?",
+      "what is the molecular formula or molar mass of this SMILES?",
+      "what is the InChIKey of a molecule?",
+      "are these two reaction SMILES the same reaction?",
+      "how do I write a SMILES in its canonical form?"
+    ]
+  },
+  "read-a-time": {
+    "title": "Read a time, convert it, or name a span",
+    "summary": "what time it is, a timestamp in another zone, how far away a moment is, and a phrase like \"last week\" as exact UTC bounds",
+    "answers": [
+      "what time is it now, and what day of the week?",
+      "how do I convert a time to another time zone?",
+      "how long until, or since, a date?",
+      "what are the exact dates of \"last week\" or \"last month\"?",
+      "is this epoch number seconds or milliseconds?"
+    ]
+  },
+  "keep-stock": {
+    "title": "Keep the stock up to date",
+    "summary": "record what was used up or delivered so that the count is right",
+    "answers": [
+      "how do I record that we used the last box of gloves?",
+      "a delivery arrived, how do I add it to the stock?",
+      "how many of an item are left?"
+    ]
+  },
+  "lend-a-book": {
+    "title": "Lend a book",
+    "summary": "record who borrowed a book and get it back",
+    "answers": [
+      "how do I lend a book to someone?",
+      "who has a book right now?"
+    ]
+  },
+  "find-a-book": {
+    "title": "Find a book",
+    "summary": "look a book up by a word of its title",
+    "answers": [
+      "where is a book?"
+    ]
+  },
+  "count-the-shelf": {
+    "title": "Count the shelf",
+    "summary": "how many books there are",
+    "answers": [
+      "how many books do we have?"
+    ]
+  }
+}

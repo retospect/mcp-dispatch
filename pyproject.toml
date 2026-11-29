@@ -20,8 +20,10 @@ classifiers = [
     "Intended Audience :: Developers",
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
-# What a plugin needs: the checks of a call's arguments come from pydantic.
-dependencies = ["pydantic>=2.7"]
+dependencies = [
+    "fastembed>=0.9.1",
+    "pydantic>=2.7",
+]
 
 [project.optional-dependencies]
 # What a host needs to serve the tools over MCP (Dispatch.server, Dispatch.mount).
@@ -103,6 +105,11 @@ extra_checks = true
 module = ["tests.*"]
 disable_error_code = ["union-attr", "index", "arg-type"]
 
+[[tool.mypy.overrides]]
+module = ["fastembed.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 60
+markers = ["real_model: checks skill retrieval against locally cached model files"]
