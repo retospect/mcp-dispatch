@@ -40,6 +40,10 @@ LEND_LINE = (
 FIND_LINE = "- find-a-book (shelf): Find a book: look a book up by a word of its title"
 COUNT_LINE = "- count-the-shelf (shelf): Count the shelf: how many books there are"
 READ_ONE = 'next: get {"path": "skill/get", "name": "<name>"} reads one'
+UNASKED = (
+    "How-to guides that fit what you asked for (read one with"
+    ' get {"path": "skill/get", "name": "<name>"}):'
+)
 NAME = (
     "a skill's name is its file's name: lower case words with hyphens (a-z, 0-9,"
     " - and _), e.g. lend-a-book.md; rename the file"
@@ -587,7 +591,7 @@ def test_beside_other_answers_a_guide_is_named_only_when_it_fits_well(registry):
     registry.register("catalogue", Catalogue)
     # two words of the task: the guide is named after the other answers
     assert run(registry.resolve("search", {"q": "count the shelf"})) == (
-        f"[catalogue]\nbooks for count the shelf\n\n[skill]\n{COUNT_LINE}\n{READ_ONE}"
+        f"[catalogue]\nbooks for count the shelf\n\n[skill]\n{UNASKED}\n{COUNT_LINE}"
     )
     # one word, or none: the search is the other package's alone, and no
     # line says that no guide matches

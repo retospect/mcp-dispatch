@@ -464,6 +464,10 @@ def skills_plugin(read: str) -> type[Plugin]:
     """The skill package of a host whose reading tool is called ``read``."""
     read_one = f'next: {read} {{"path": "skill/get", "name": "<name>"}} reads one'
     list_all = f'{read} {{"path": "skill/list"}}'
+    unasked = (
+        "How-to guides that fit what you asked for (read one with"
+        f' {read} {{"path": "skill/get", "name": "<name>"}}):'
+    )
 
     class Skills(Plugin):
         """How-to guides: which calls to make for a task, in which order, and why."""
@@ -514,8 +518,12 @@ def skills_plugin(read: str) -> type[Plugin]:
                 return "No skills are installed here."
             skills = self.registry.skills.values()
             if t is None:
-                # beside the answers of other packages: only what fits well
+                # beside the answers of other packages, which have ids and
+                # hints of their own: only what fits well, and first the
+                # line that says what these are and how one is read
                 found = fits(skills, q)[:UNASKED]
+                if found:
+                    return "\n".join([unasked, *(line(s) for s in found)])
             else:
                 found = rank(skills, q)
             if not found:
