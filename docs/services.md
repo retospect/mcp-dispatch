@@ -1,6 +1,6 @@
 # Services for plugins
 
-One specification for what was discussed with Reto on 29 Nov 2026: what a plugin may need beyond its own code, how a host provides it, and what changes in Reticula. Nothing of it is built. It replaces `docs/secret-store.md` of the same day, whose content is part 3 here, changed where Reto ruled.
+One specification for what was discussed with Reto on 29 Nov 2026: what a plugin may need beyond its own code, how a host provides it, and what changes in Reticula. Nothing of it is built. It replaces `docs/secret-store.md` of the same day, whose content is part 3 here, changed where Reto ruled. Part 8 and the first half of part 5 were added on 1 Dec 2026, after a review of how Reticula uses the library; what was tried and measured for them was run that day on Reto's laptop against 0.2.0, with scripts that were not kept.
 
 Read for it, as source: this library; Reticula (`db/pool.py`, `db/migrate.py`, `keystore.py`, `host.py`, the search lane, migrations 0002, 0003, 0302, `docs/format.md`); precis-mcp (`secrets.py`, `secret_status.py`, `users.py`, `kind_gate.py`, `cli/secret.py`, migrations 0059, 0111, 0239, 0248, 0285, `docs/reference/schema.md`); precis-static (`README.md`, "What stayed"). Nothing was run against a live precis. What is marked "tried" or "measured" was run on 29 Nov 2026 in a throwaway Postgres 17.12 (the image `pgvector/pgvector:pg17`) on Reto's laptop; `docs/services-tried.sql` is what was run, with what each step gave, and runs again in about two minutes.
 
@@ -9,10 +9,12 @@ Read for it, as source: this library; Reticula (`db/pool.py`, `db/migrate.py`, `
 ```
 plugin                      declares what it needs; calls the handles it is given
 mcp-dispatch                the tools; needs and providers; "not set up here"; a hit's call      (part 1)
+                            the function as the action, read by reflection; nothing generated    (part 8)
+                            the one search, and its store in memory                              (part 5)
 mcp-dispatch-postgres       one database: a schema and migrations for each module                (part 2)
   secrets and settings      tokens, salts, configuration                                         (part 3)
   things and links          one row for each thing of any kind, and links between them           (part 4)
-  index                     embed, search                                                        (part 5)
+  index                     the store in Postgres behind the one search: embed, search           (part 5)
 host                        says which services it provides, and adapts them to its accounts     (part 6: Reticula)
 ```
 
@@ -72,7 +74,7 @@ A provider may also have `redact(text) -> str`, applied where text leaves for th
 
 What the registry does with them:
 
-- **At the start**: `bind` for each package and service. A declaration the provider refuses stops the start, as a broken plugin does.
+- **At the start**: `bind` for each package and service. A declaration the provider refuses stops the start, as a broken plugin does. Changed by part 8: a package is loaded at its first use, so `bind` runs then, and `mcp-dispatch status` runs it for every package when the host is deployed.
 - **Before an action runs**: `missing` for each service the package needs. The first reason refuses the call:
 
   ```
@@ -244,7 +246,28 @@ CREATE INDEX ON things.link (dst);
 
 ## 5. The index
 
-Separate from the search for skills, which stays in mcp-dispatch: skills are files in a wheel.
+**One search, two stores.** Changed on 1 Dec 2026; before, the search for skills stood apart from the index. Reto: "it is identical (with a magic tag) to skill search that we already offer", and on one interface with two stores: "good. Lets make it so."
+
+The search for skills is an index of things already:
+
+| The index | The search for skills today |
+|---|---|
+| `(package, kind, ref)` | the plugin's package, `skill`, the name of the file |
+| pieces: several texts for one thing | the title, the summary and each line of `answers`, each embedded on its own |
+| the score of a thing | that of its closest piece |
+| a line of the text | the summary |
+| the call that opens it | `get {"path": "skill/get", "name": "<name>"}` |
+
+So there is one interface, the one below (`put`, `remove`, `search`), and two stores behind it. They differ in how long a thing lives and in who may read it, not in what a search is.
+
+- **In memory, in mcp-dispatch.** The skill search of today, written for things of any kind, with `skill` as its first kind. For what a package ships in its wheel and everyone may read. It has no "who may read"; it belongs to one process and is built again in each, at the first search. Nothing is written beside it: no file of vectors, in a wheel or in a cache. Such a file would be a generated copy, bound to one model, with a check of its own for whether it is stale (part 8).
+- **In Postgres, in the index package.** What the rest of this part says: for what is written while the host runs, with the host's `readable(call)` joined in, for several processes.
+
+Measured on 1 Dec 2026 on Reto's laptop, with the model files on the machine: the model loads in 351 ms; the 37 texts of Reticula's six skills are embedded in 340 ms, 9 ms a text; one question in 8 ms; their vectors are 111 kB as 32-bit numbers. At that rate the 300 skills of a host like precis take about 17 s at the first search. That figure is reckoned, not measured. A host with the Postgres store can index what its packages ship when it is deployed, and pay it once.
+
+**The first step** needs no service and no decision: the skill search becomes the store in memory behind this interface, and every answer of a search stays as it is, to the character. So no text changes and nothing is to be tried with assistants; the library's tests of the skill search say whether it holds.
+
+What is not decided is under "Ruled, and open": tags (14), where skills live on a host that has both stores (15), a thing that is deleted (16), what may be put into the store in memory (17), the model (18).
 
 **The request.** `self.index.put(call, kind, ref, text, piece=0)`. It is queued and embedded later; a later request for the same `(package, kind, ref, piece)` replaces the earlier one. `remove(call, kind, ref)` takes all pieces. An indexed thing has a stub (part 4): the index holds text and vectors for it, and what it is called, who may read it and which call opens it come from the stub.
 
@@ -287,6 +310,96 @@ What exists: nothing in mcp-dispatch. Reticula has debug notes: a note of the ki
 - **Not named in every error.** That costs context and invites noise. A guide found by the search, and perhaps one clause on an `Internal` error. When assistants file, and whether too readily, is for a trial.
 - **State**: open or closed. More is the provider's own.
 
+## 8. One source for each fact
+
+Added on 1 Dec 2026, from a review of how Reticula uses the library. Reto: "this should be purely reflection, and DRY"; "We should not cache things that we can get. Ideally we generate nothing but the skill files."; "It should be tiny fast and trivial, just reflective magic." It breaks what is published, and may: "It's fine to be a breaking release."
+
+What an assistant can be told about an action is on the function: its tag, its signature, its type hints, its docstring. Whatever else states the same is a copy. A copy needs a test that keeps it in step, and both go.
+
+**The function is the action.** `def name(call, *, <arguments>) -> str`, a plain function in a module, tagged. The tag sets one attribute and changes nothing else, so a test calls the function as the dispatcher does, with what the host hands to every call:
+
+```python
+# graph/handlers.py
+@action(CREATE)
+def link(call: Call, *, ref: str, to: str, rel: str = "part-of", remove: bool = False) -> str:
+    """Connect two notes, or file a note under a hub. ..."""
+
+# a test
+assert "filed" in link(Call(conn, me), ref=note, to=hub)
+```
+
+A plugin class says what the package is for and names the modules its actions are in. The registry takes every tagged function those modules define. Proposed form, not ruled:
+
+```python
+class Reticula(Plugin):
+    """Notes and hubs: the person's long-term memory, and the hubs they share."""
+
+    modules = (content_handlers, graph_handlers, search_handlers)
+```
+
+There is one name for each argument, in the function and in the call: "that's the point, one name, dry and tidy" (Reto, on renaming Reticula's `query`, `kind` and `depth` to `q`, `t` and `hops` in its handlers and in every test that calls them). A fixed set of values is a `Literal` on the function, so help lists it and the dispatcher refuses anything else.
+
+Tried on 1 Dec 2026 against 0.2.0, with scripts that were thrown away:
+
+- A tagged function with `call` first, put on a plugin class as a static method, registers as it is. The action the registry holds is that same function. The check finds nothing wrong with it and its help page is printed.
+- A value outside a `Literal` is refused through the dispatcher and passes in a direct call. mypy reads the direct call.
+- Reticula's plugin made from its handlers by reflection (eight of its eleven published methods are a handler of the same name; the three short names and the two `Literal` types were mapped by hand) gave a contract equal to the pinned file and the same text for every help page.
+- The tool of each action, read off its tag, is what Reticula keeps by hand in `calls.TOOLS`.
+
+**What goes.**
+
+| The copy | In its place |
+|---|---|
+| `skills/index.json` and `mcp-dispatch update` | The headers are read from the skill files. Measured with Reticula's six: the whole registry is built in 1.7 ms from the files and in 1.4 ms from the index. |
+| The pinned contract (`--contract`, `contract` under `[tool.mcp-dispatch]`) | The tests that call the functions. What is lost: a default or a type that changes and that no test asserts. Taken as agreed, not ruled in so many words. |
+| A host's methods that wrap its handlers | The handlers, tagged. |
+| A host's table of the tool each action goes through | The tag, read when it is asked for. A look at an attribute of a function needs nothing kept. |
+| A README's table of the tools and paths | A line that names the files where they are defined. Reto: "README.md can refer to the file where it is defined. No need to let it go stale." |
+
+**What stays written by hand, and is checked.** Skills, the `Example:` of a docstring, and what a host tells a client first all name calls in prose. No reflection writes them. The check reads the calls in them and says which one no action accepts. Today it does that for docstrings and skills, and looks at the initial message for its length only: a host is to hand it its other texts (the initial message, the tools' descriptions, an instruction it ships).
+
+**The tools' schemas stay as they are**: `path` and `calls`, and every other key let through. Made from the signatures they would change with every action. Measured for Reticula's eleven: all arguments of a tool's actions as one flat list add 27 to 873 characters a tool, 1,436 in all, and two arguments have one type in `put` and another in `edit`; a `oneOf` with one branch for each action adds 112 to 1,547, 2,676 in all. Not done, for Reto's reason: "minimal regeneration for all clients". An action that is added or changed alters nothing a client has listed. Whether every client passes keys the schema does not declare is not verified (Reticula's `docs/open-0.6.0.md`).
+
+**Nothing is kept on disk, and a package is loaded when it is first used.**
+
+- What the registry reads from a function it holds for the life of the process. The function cannot change while the process runs, so nothing can go stale, and nothing is written. Reto: "I feel we can cache the tools for reticula/? when we ask for it but it is not necessary."
+- An entry point's name is the package. Its class is loaded, and its functions read, at the first call or help for a path of that package. "For a system like precis, we only use a tiny set of the functionality at one point, so, lazy loading seems fine."
+- `?` loads every package: it prints a line for each.
+- A search loads none. The store answers it (part 5), and a hit names its package, which is loaded when the hit is opened.
+- A package that cannot be loaded answers its first call with a refusal that says so. It no longer stops the host. This changes the rule "Fail loudly at the start" of `AGENTS.md`, and in part 1 the first point of "What the registry does": `bind` runs at the first use of a package, and `mcp-dispatch status` runs it for all of them when the host is deployed.
+
+Measured on 1 Dec 2026 on Reto's laptop, Reticula's plugin on 0.2.0:
+
+| | |
+|---|---|
+| The whole registry: eleven published methods read, six skills | 1.4 ms |
+| One action read, the largest (`put`, eleven arguments) | 0.26 ms: signature and type hints 0.07, docstring 0.02, the pydantic adapters 0.09 |
+| One call resolved against the registry | 0.0014 ms |
+| One help page, made each time it is asked for | 0.34 ms |
+| Importing Reticula's plugin into a new process | about 410 ms |
+
+So what loading later saves is the import of a package, not the reading of its functions.
+
+**The check walks as an assistant does.** `problems(dispatch)` asks for `?`, then `<package>/?` for each package, then `<package>/<action>?` for each action, and has every page made, beside what it checks today. Reto: "it will walk the tree automatically, check all the things." It runs at two moments:
+
+- **When a package is released**, as one test: the library's helper, handed the plugin classes.
+- **When a host is deployed**, on what is installed there: `mcp-dispatch check` and `mcp-dispatch status`, which return 1. This finds what no package's own release can: a dependency that is missing on that machine, two packages that were never installed together. "A broken package would be caught at deploy not at load, which is where we want it to be caught."
+
+**What a plugin's tests are.** They call its functions and say what those do. How a call is resolved, repaired, answered with help or refused is tested in this library and not again in a plugin or a host. So is whether skills are found by the questions they answer: "the baseclass will validate recall in general, we don't need to do embedding tests in the children." One thing is then tested nowhere: two skills of one package that answer the same question. If it is wanted it is one more line of the check.
+
+What a host still tests is its own: the transaction of a call, what is committed and rolled back, its record of calls, who may read.
+
+**What changes in Reticula**, beside part 6:
+
+1. The handlers take `call` and are the actions. `plugins/reticula` is the class and its line of modules.
+2. `query`, `kind` and `depth` become `q`, `t` and `hops`, in the handlers and in every test that calls them.
+3. The `Literal` types (`mode`, `preset`) and the docstrings an assistant reads move onto the handlers. Moved to the character they need no trial. `AGENTS.md` has each lane edit only its own files and has every text an assistant reads tried before it changes: with the docstrings in the lanes' files, that rule is to say that a handler's docstring is such a text.
+4. `profile`, `rename` and `access` get a handler each. Today `rename` calls `profile(handle=...)` and `access` calls `share(person=None)`.
+5. `calls.call("link", ...)` reads the tool off the tag. `calls.TOOLS` goes.
+6. `tests/contract/`, `scripts/gen_contract.py`, `skills/index.json` and the tests that keep copies in step go. `tools.json` is asserted a second time, in Python, by the test that loads it.
+7. The tests that are the library's go: JSON that is repaired, several calls in one, the search sent as a path, a skill found by each of its questions.
+8. The README names the handler files in place of its table. `AGENTS.md` keeps a small selection.
+
 ## Package names
 
 For Reto to say yes or no to, line by line. Looked up on PyPI and pypistats on 29 Nov 2026. "Required by" was looked up for eleven of Reto's packages only (precis-mcp, reticula-mcp, tome-mcp, grandmofty-mcp, catapult-mcp and six of the acatome family). 20 to 90 downloads a month is what mirrors and scanners give any package.
@@ -323,6 +436,10 @@ Ruled by Reto on 29 Nov 2026 (quoted where each is used above): a missing need m
 
 Taken as agreed, said by Reto without a ruling in so many words: each service a package; Postgres as the one backend, with secrets and settings in it; the tools as they are, with the reason said.
 
+Ruled by Reto on 1 Dec 2026 (quoted in parts 5 and 8): one source for each fact, by reflection; nothing generated but the skill files; one name for each argument; a package loads when it is first used; a broken package is found when the host is deployed, not when it is loaded; the check walks the tree, and a plugin's tests call its functions; one search with two stores; a breaking release.
+
+Taken as agreed on 1 Dec, proposed and not objected to: the pinned contract goes; `@searches` stays; the tools' schemas stay as they are; no file of vectors.
+
 Open:
 
 1. **Sealing in the process**, against encrypting in the database as precis does. Explained on 29 Nov; no word yet. What it gives: the database and every backup of it hold no key. What it costs: the database cannot check who reads which secret, nor force a row for a read. precis needs that check because several roles share its database; a host here is one process with one role.
@@ -337,16 +454,27 @@ Open:
 10. **The three points under "Not solved"** in part 6.
 11. **The gripe box** (part 7): the door built in and the store a provider, or all of it a plugin.
 12. **How a plugin's thing is found and linked in Reticula.** Part 6 takes one way: a stub for each note, and the search lane cut from `node` and lifted out. The other way was put to Reto on 29 Nov and neither was chosen: every thing a plugin stores is a note (`create_atom(kind=...)`), which needs nothing built, has one text for each thing, and makes each thing a signed record.
+13. **How a function reaches what part 1 puts on the plugin.** A function has no `self`, so `self.secrets` and `self.registry` have to reach it another way. Proposed: the need is the handle. A module says `things = Things("book")` once, the registry binds it at the first use of the package, and an action calls `things.put(call, ...)`; a test binds one that keeps everything in memory. And whether the method form of an action stays beside the function: "one way to do a thing" says no, and precis-static's five plugins are written as methods.
+14. **Tags.** Reto, 1 Dec: "filter by tags, keyword search and embed search will all work for all kinds as a matter of course." The stub of part 4 has no tags and is narrow on purpose, and the search of part 5 takes `q`, a package, a kind and `limit`. Tags for every kind are a table beside the stub and one more argument of the search. Reticula's `search` has no argument for tags today, so that is a text to try.
+15. **Where skills live on a host that has both stores.** In the Postgres store they are part of the one ranked list, and the rule for naming a guide beside notes (above .62 and within .10 of the best, for a search of two words) becomes a rule for one kind or goes; it was set by trials. Left in memory, a search answers as today.
+16. **A thing that is deleted.** Reticula can empty the text of a deleted note in its record (`blank_record_content`). The pieces and vectors of the index have to go in the same transaction, or the text stays findable there.
+17. **What may be put into the store in memory.** It has no "who may read". Nothing stops a plugin from putting a person's text into it.
+18. **The model.** The library has one model, fixed; Reticula's is a setting. One store has one model. The bars of the skill search were measured on one set of 13 guides (`AGENTS.md`, "Known and open").
+19. **Where the pool and the migrations are.** Reto, 1 Dec: "mcp-dispatch could also offer connection pools and stuff." Either the package of part 2, or an extra of this library as `mcp` is one: one version, and no requirement of one package on a certain version of another. The rule "the library knows nothing of a host's storage" is then to be said again.
+20. **Things and the index as one package or two.** They stay two services with two handles, so that a host with a search of its own replaces one. The index needs things, and a filter by tags joins them. Proposed: shipped as one package until a host wants one without the other.
+21. **A call that had to be repaired, on a tool that is marked destructive.** Today it runs and the answer says afterwards what was repaired. Proposed on 1 Dec, after Reto asked for a repair that is proposed and not applied: such a call is refused with the repaired call in the hint, to be sent again. On the other tools as today.
 
 ## The order of building
 
 Each step ends with its tests, named as sentences, and with the check clean.
 
-1. **The mechanism** (part 1) and the reason for the tools (part 0), in mcp-dispatch. Proved with providers that keep everything in memory. Then the trial of its texts.
-2. **`mcp-dispatch-postgres`** (part 2), lifted from Reticula. Proved by Reticula running on it with its suite green.
-3. **Secrets and settings** (part 3): the first service, and it uses both steps before it.
-4. **Things and links** (part 4).
-5. **The index** (part 5), with step 5 of part 6.
-6. **Reticula provides all of them** (part 6).
+1. **One source for each fact** (part 8), in mcp-dispatch: the function as the action, the copies gone, a package loaded at its first use, the check that walks. A breaking release. Proved by Reticula's handlers moved onto it with its suite green and every help page as before.
+2. **The store in memory** (part 5, "The first step"): the skill search behind the one interface, every answer as before.
+3. **The mechanism** (part 1) and the reason for the tools (part 0), in mcp-dispatch. Proved with providers that keep everything in memory. Then the trial of its texts.
+4. **`mcp-dispatch-postgres`** (part 2), lifted from Reticula. Proved by Reticula running on it with its suite green.
+5. **Secrets and settings** (part 3): the first service, and it uses steps 3 and 4.
+6. **Things and links** (part 4).
+7. **The index** (part 5), with step 5 of part 6.
+8. **Reticula provides all of them** (part 6).
 
 Reticula 0.6.0 needs none of this. It is released first, or this delays it.
