@@ -439,6 +439,10 @@ Asked by Reto and answered no: a check that each test says which call it tests, 
 
 The same rule may answer point 13: a parameter called `secrets` or `things` before the `*` could be handed that handle. Proposed, not built.
 
+**Reticula's handlers are the actions** (its branch `one-source`, 1 Dec 2026): points 1 to 8 of the list above are done. The plugin is its class and the three handler modules it names; the eleven wrapper methods are gone. All 47 pages of help are the same before and after, to the character. `query`, `kind` and `depth` became `q`, `t` and `hops` in the handlers and in 392 calls of the tests. One test runs every shown call once. Its suite: 3,761 passed, 6 skipped.
+
+Found on the way, and built here: five of Reticula's tests replace a handler in its module to make it slow or make it raise (`monkeypatch.setattr(handlers, "put", ...)`). With the function itself held by the registry, that replaced every use of the name but the dispatcher's. An action now keeps where it is defined, the module or the plugin, and calls what stands there under its name at each call.
+
 ## Package names
 
 For Reto to say yes or no to, line by line. Looked up on PyPI and pypistats on 29 Nov 2026. "Required by" was looked up for eleven of Reto's packages only (precis-mcp, reticula-mcp, tome-mcp, grandmofty-mcp, catapult-mcp and six of the acatome family). 20 to 90 downloads a month is what mirrors and scanners give any package.
