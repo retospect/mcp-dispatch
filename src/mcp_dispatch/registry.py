@@ -132,6 +132,19 @@ class Action:
     #: the names that stand before the `*` of the function: what the host
     #: hands to it for a call (see :func:`_handed`)
     hands: tuple[str, ...] = (CALL,)
+    #: where the function is defined, a module or the plugin: it is looked up
+    #: there by its name at each call (see :meth:`function`)
+    owner: Any = None
+
+    def function(self) -> Callable[..., Any]:
+        """The function to call now: what its module, or its plugin, has under
+        the action's name at this moment. So a test that replaces a function
+        where it is defined (``monkeypatch.setattr(handlers, "put", ...)``)
+        replaces the action, as it replaces every other use of that name."""
+        if self.owner is None:
+            return self.fn
+        found: Callable[..., Any] = getattr(self.owner, self.name, self.fn)
+        return found
 
     @property
     def path(self) -> str:
@@ -236,7 +249,7 @@ class Bound:
         return "\n\n".join(f"[{package}]\n{said}" for package, said in answers)
 
     def _answer(self, call: Any) -> str:
-        answer = self.action.fn(*_handed(self.action, call), **self.params)
+        answer = self.action.function()(*_handed(self.action, call), **self.params)
         if not isinstance(answer, str):
             raise TypeError(f"{self.action.path} returned {type(answer).__name__}")
         return answer
@@ -333,14 +346,17 @@ def _json_default(where: str, p: inspect.Parameter, adapter: TypeAdapter[Any]) -
     return shown
 
 
-def _tagged(package: str, plugin: Plugin) -> list[tuple[str, Callable[..., Any], Tag]]:
+def _tagged(
+    package: str, plugin: Plugin
+) -> list[tuple[str, Callable[..., Any], Tag, Any]]:
     """What a plugin publishes, by name: its tagged methods, and the tagged
-    functions that the modules it names define. One name is one function."""
-    found: dict[str, tuple[Callable[..., Any], Tag]] = {}
+    functions that the modules it names define, each with where it is defined
+    (the plugin, or the module). One name is one function."""
+    found: dict[str, tuple[Callable[..., Any], Tag, Any]] = {}
     for attr, member in inspect.getmembers(plugin, callable):
         tag = getattr(member, TAG_ATTR, None)
         if isinstance(tag, Tag):
-            found[attr] = (member, tag)
+            found[attr] = (member, tag, plugin)
     for module in plugin.modules:
         if not inspect.ismodule(module):
             raise TypeError(
@@ -362,11 +378,13 @@ def _tagged(package: str, plugin: Plugin) -> list[tuple[str, Callable[..., Any],
                     f"{package}/{attr} is defined twice: {module.__name__} has it,"
                     " and so has the plugin class or another of its modules"
                 )
-            found[attr] = (member, tag)
-    return [(attr, member, tag) for attr, (member, tag) in sorted(found.items())]
+            found[attr] = (member, tag, module)
+    return [(attr, *found[attr]) for attr in sorted(found)]
 
 
-def _reflect(package: str, name: str, fn: Callable[..., Any], tag: Tag) -> Action:
+def _reflect(
+    package: str, name: str, fn: Callable[..., Any], tag: Tag, owner: Any = None
+) -> Action:
     """An action from a bound method or a plain function. What stands
     before the `*` of its signature is the host's, handed over by name
     (:func:`_handed`); what stands after it is an argument of the call."""
@@ -424,6 +442,7 @@ def _reflect(package: str, name: str, fn: Callable[..., Any], tag: Tag) -> Actio
         doc,
         search=tag.search,
         hands=tuple(hands),
+        owner=owner,
     )
 
 
@@ -528,7 +547,7 @@ class Registry:
         plugin.registry = self
         actions: dict[str, Action] = {}
         search: Action | None = None
-        for attr, member, tag in _tagged(name, plugin):
+        for attr, member, tag, owner in _tagged(name, plugin):
             if not tag.search and (tag.tool not in self.tools or tag.tool == SEARCH):
                 raise ValueError(
                     f"{name}/{attr} is tagged for the tool {tag.tool!r}, which this"
@@ -536,9 +555,9 @@ class Registry:
                     + ", ".join(t.name for t in self.host_tools)
                 )
             if not tag.search:
-                actions[attr] = _reflect(name, attr, member, tag)
+                actions[attr] = _reflect(name, attr, member, tag, owner)
             elif search is None:
-                search = _reflect(name, attr, member, tag)
+                search = _reflect(name, attr, member, tag, owner)
             else:
                 raise TypeError(f"package {name!r} has two searches; it gets one")
         directory = plugin_cls.skills_dir()

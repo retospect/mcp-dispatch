@@ -51,6 +51,46 @@ def test_the_action_is_the_function_itself_not_a_wrapper(registry):
     assert registry.action("shelf", "who_has").fn is who_has
 
 
+def test_a_function_that_a_test_replaces_in_its_module_is_what_is_called(
+    registry, monkeypatch
+):
+    found = registry.resolve(
+        "create", {"path": "shelf/lend", "book": "b12", "to": "mira"}
+    )
+    assert isinstance(found, Bound)
+    # as any other use of the name: the action is looked up where it is defined
+    monkeypatch.setattr(
+        shelf_functions, "lend", lambda call, **said: f"stubbed for {said['to']}"
+    )
+    assert found.run(Call("ada")) == "stubbed for mira"
+    asked = registry.resolve(
+        "create", {"path": "shelf/lend", "book": "b12", "to": "ben"}
+    )
+    assert isinstance(asked, Bound) and asked.run(Call("ada")) == "stubbed for ben"
+    # the arguments are still checked against the function that was registered
+    with pytest.raises(DispatchError, match="`to` is missing"):
+        registry.resolve("create", {"path": "shelf/lend", "book": "b12"})
+    monkeypatch.undo()
+    assert found.run(Call("ada")) == "mira has b12 (home), recorded by ada"
+
+
+def test_a_method_that_a_test_replaces_on_its_class_is_what_is_called(monkeypatch):
+    class Bench(Plugin):
+        """A bench."""
+
+        @action(GET)
+        def go(self, call: Any, *, thing: str) -> str:
+            """Look."""
+            return f"saw {thing}"
+
+    registry = Registry()
+    registry.register("lab", Bench)
+    found = registry.resolve("get", {"path": "lab/go", "thing": "coin"})
+    assert isinstance(found, Bound) and found.run(None) == "saw coin"
+    monkeypatch.setattr(Bench, "go", lambda self, call, **said: "stubbed")
+    assert found.run(None) == "stubbed"
+
+
 def test_a_direct_call_and_a_call_through_the_dispatcher_give_the_same(registry):
     arguments = {"book": "b12", "to": "mira"}
     found = registry.resolve("create", {"path": "shelf/lend", **arguments})
