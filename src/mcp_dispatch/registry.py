@@ -281,8 +281,42 @@ def _json_default(where: str, p: inspect.Parameter, adapter: TypeAdapter[Any]) -
     return shown
 
 
+def _tagged(package: str, plugin: Plugin) -> list[tuple[str, Callable[..., Any], Tag]]:
+    """What a plugin publishes, by name: its tagged methods, and the tagged
+    functions that the modules it names define. One name is one function."""
+    found: dict[str, tuple[Callable[..., Any], Tag]] = {}
+    for attr, member in inspect.getmembers(plugin, callable):
+        tag = getattr(member, TAG_ATTR, None)
+        if isinstance(tag, Tag):
+            found[attr] = (member, tag)
+    for module in plugin.modules:
+        if not inspect.ismodule(module):
+            raise TypeError(
+                f"package {package!r}: `modules` lists modules, not {module!r}"
+            )
+        for attr, member in vars(module).items():
+            tag = getattr(member, TAG_ATTR, None)
+            if not isinstance(tag, Tag) or not inspect.isfunction(member):
+                continue
+            if member.__module__ != module.__name__:
+                continue  # imported here, defined elsewhere
+            if attr != member.__name__:
+                raise TypeError(
+                    f"{package}/{member.__name__} has a second name, {attr!r}, in"
+                    f" {module.__name__}; an action has one name"
+                )
+            if attr in found:
+                raise TypeError(
+                    f"{package}/{attr} is defined twice: {module.__name__} has it,"
+                    " and so has the plugin class or another of its modules"
+                )
+            found[attr] = (member, tag)
+    return [(attr, member, tag) for attr, (member, tag) in sorted(found.items())]
+
+
 def _reflect(package: str, name: str, fn: Callable[..., Any], tag: Tag) -> Action:
-    """An action from a bound method: its parameters after the call context."""
+    """An action from a bound method or a plain function: its parameters
+    after the call context."""
     where = f"{package}/{name}"
     if inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn):
         raise TypeError(
@@ -294,7 +328,8 @@ def _reflect(package: str, name: str, fn: Callable[..., Any], tag: Tag) -> Actio
         )
     declared = list(inspect.signature(fn).parameters.values())
     if not declared:
-        raise TypeError(f"{where} takes no call context: def {name}(self, call, ...)")
+        form = "(self, call, ...)" if inspect.ismethod(fn) else "(call, ...)"
+        raise TypeError(f"{where} takes no call context: def {name}{form}")
     hints = typing.get_type_hints(fn, include_extras=True)
     doc = parse(fn.__doc__)
     params = []
@@ -393,12 +428,9 @@ class Registry:
             raise TypeError(f"package {name!r}: {plugin_cls!r} is not a Plugin class")
         plugin = plugin_cls()
         plugin.registry = self
-        actions = {}
+        actions: dict[str, Action] = {}
         search: Action | None = None
-        for attr, member in inspect.getmembers(plugin, callable):
-            tag = getattr(member, TAG_ATTR, None)
-            if not isinstance(tag, Tag):
-                continue
+        for attr, member, tag in _tagged(name, plugin):
             if not tag.search and (tag.tool not in self.tools or tag.tool == SEARCH):
                 raise ValueError(
                     f"{name}/{attr} is tagged for the tool {tag.tool!r}, which this"

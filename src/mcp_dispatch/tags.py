@@ -19,6 +19,7 @@ import inspect
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
@@ -160,9 +161,17 @@ class Plugin:
     holds nothing about any call. ``registry`` is the registry it was
     registered with. Skills are markdown files in ``skills/`` beside the
     module that defines the class.
+
+    An action is a tagged method of the class, ``def name(self, call, *,
+    ...)``, or a tagged function of a module the class names in ``modules``,
+    ``def name(call, *, ...)``. The tag marks a function and changes nothing
+    else: a test calls it as the dispatcher does. Only functions a module
+    defines itself are taken, not those it imports.
     """
 
     registry: Registry
+    #: the modules whose tagged functions are this package's actions
+    modules: Sequence[ModuleType] = ()
 
     @classmethod
     def skills_dir(cls) -> Path | None:
