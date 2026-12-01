@@ -412,6 +412,11 @@ Not done there: the plugin guide does not say that an action can be a function (
 7. The tests that are the library's go: JSON that is repaired, several calls in one, the search sent as a path, a skill found by each of its questions.
 8. The README names the handler files in place of its table. `AGENTS.md` keeps a small selection.
 
+**Done in Reticula** on its branch `one-source` (1 Dec 2026), against this library's branch: points 5, 6 and 8 of the list above, and of point 7 nothing yet. Its suite is green on it (3,756 passed, 6 skipped). Found on the way: a call that is named where a module is loaded cannot have its tool read off a tag, since the tag is on a function that is not there yet; three such constants became functions. Points 1 to 4, the handlers as the actions, are not done. They wait for one decision:
+
+- Reticula's tests call a handler as `put(conn, me, text=...)` in 1,422 places in 69 files. With `def put(call, *, ...)` each becomes `put(Call(conn, me), text=...)`.
+- The other way keeps them as they are: the library takes what stands before the `*` of a function as the host's and what stands after it as the call's arguments, and hands a function with several such parameters the parts of `call` (Reticula's `Call` is a connection and a viewer). The function is still the action, and it is a second form beside `def name(call, *, ...)`.
+
 ## Package names
 
 For Reto to say yes or no to, line by line. Looked up on PyPI and pypistats on 29 Nov 2026. "Required by" was looked up for eleven of Reto's packages only (precis-mcp, reticula-mcp, tome-mcp, grandmofty-mcp, catapult-mcp and six of the acatome family). 20 to 90 downloads a month is what mirrors and scanners give any package.
