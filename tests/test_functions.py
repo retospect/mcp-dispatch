@@ -4,6 +4,8 @@ is the function the dispatcher runs."""
 from __future__ import annotations
 
 import types
+from dataclasses import dataclass
+from typing import Any
 
 import pytest
 
@@ -236,18 +238,144 @@ def test_what_modules_lists_must_be_modules():
         Registry().register("wrong", Wrong)
 
 
-def test_a_function_without_a_call_context_stops_the_start():
-    @action(GET)
-    def nothing() -> str:
-        """Takes nothing."""
-        return ""
+# --- what stands before the `*` is the host's, handed over by name ---------------
 
-    module = _module("bare", nothing=nothing)
 
-    class Bare(Plugin):
-        """A function that takes no call."""
+@dataclass
+class Lab:
+    """What a host hands to a call: a connection and who is calling."""
 
-        modules = (module,)
+    conn: str
+    viewer: str
 
-    with pytest.raises(TypeError, match=r"def nothing\(call, \.\.\.\)"):
-        Registry().register("bare", Bare)
+
+def _one(fn: Any, *, name: str = "go") -> Registry:
+    """A registry with one package, `lab`, whose one action is this function."""
+    fn.__name__ = name
+    module = _module("lab_functions", **{name: action(GET)(fn)})
+    plugin = type("LabPlugin", (Plugin,), {"__doc__": "A lab.", "modules": (module,)})
+    registry = Registry()
+    registry.register("lab", plugin)
+    return registry
+
+
+def _ask(registry: Registry, call: Any, **arguments: Any) -> str:
+    found = registry.resolve("get", {"path": "lab/go", **arguments})
+    assert isinstance(found, Bound)
+    return found.run(call)
+
+
+def test_a_function_is_handed_the_parts_of_the_call_it_names():
+    def parts(conn: str, viewer: str, *, thing: str) -> str:
+        """Look."""
+        return f"{viewer} looks at {thing} over {conn}"
+
+    registry = _one(parts)
+    lab = Lab("a connection", "ada")
+    assert registry.action("lab", "go").hands == ("conn", "viewer")
+    assert _ask(registry, lab, thing="coin") == "ada looks at coin over a connection"
+    # which is what a test calls it with, and nothing else
+    assert parts("a connection", "ada", thing="coin") == _ask(
+        registry, lab, thing="coin"
+    )
+
+
+def test_a_function_names_only_what_it_needs_and_call_is_the_call_itself():
+    def one(viewer: str, *, thing: str) -> str:
+        """Look."""
+        return f"{viewer}: {thing}"
+
+    def whole(call: Lab, *, thing: str) -> str:
+        """Look."""
+        return f"{call.viewer}: {thing}"
+
+    def both(call: Lab, conn: str, *, thing: str) -> str:
+        """Look."""
+        return f"{call.viewer}: {thing} over {conn}"
+
+    def nothing(*, thing: str) -> str:
+        """Look."""
+        return f"nobody: {thing}"
+
+    lab = Lab("a connection", "ada")
+    assert _ask(_one(one), lab, thing="coin") == "ada: coin"
+    assert _ask(_one(whole), lab, thing="coin") == "ada: coin"
+    assert _ask(_one(both), lab, thing="coin") == "ada: coin over a connection"
+    # a function that needs nothing of the host asks for nothing
+    assert _one(nothing).action("lab", "go").hands == ()
+    assert _ask(_one(nothing), lab, thing="coin") == "nobody: coin"
+    assert _ask(_one(nothing), None, thing="coin") == "nobody: coin"
+
+
+def test_what_stands_before_the_star_is_no_argument_of_the_call():
+    def parts(conn: str, viewer: str, *, thing: str) -> str:
+        """Look at a thing.
+
+        Args:
+            thing: What to look at, e.g. "coin".
+        """
+        return thing
+
+    registry = _one(parts)
+    assert [p.name for p in registry.action("lab", "go").params] == ["thing"]
+    said = registry.help("lab/go")
+    assert "conn" not in said and "viewer" not in said
+    with pytest.raises(DispatchError) as refused:
+        registry.resolve("get", {"path": "lab/go", "thing": "coin", "viewer": "eve"})
+    assert refused.value.message == "lab/go: unknown argument `viewer`"
+
+
+def test_a_method_is_handed_the_parts_of_the_call_as_a_function_is():
+    class Bench(Plugin):
+        """A bench."""
+
+        @action(GET)
+        def go(self, viewer: str, *, thing: str) -> str:
+            """Look."""
+            return f"{viewer}: {thing}"
+
+    registry = Registry()
+    registry.register("lab", Bench)
+    assert registry.action("lab", "go").hands == ("viewer",)
+    assert _ask(registry, Lab("a connection", "ada"), thing="coin") == "ada: coin"
+
+
+def test_a_call_that_does_not_hold_what_a_function_names_is_refused(caplog):
+    def parts(conn: str, badge: str, *, thing: str) -> str:
+        """Look."""
+        raise AssertionError("the function is not reached")
+
+    registry = _one(parts)
+    found = registry.resolve("get", {"path": "lab/go", "thing": "coin"})
+    assert isinstance(found, Bound)
+    with pytest.raises(DispatchError) as refused:
+        found.run(Lab("a connection", "ada"))
+    assert refused.value.render() == (
+        "[error:Unavailable] lab/go was written for another server: it needs"
+        " `badge`, which a call here does not have\n"
+        "hint: no call repairs it, and you cannot: tell the person that the"
+        " operator of this server has to look at its log"
+    )
+    # a host that hands nothing lacks the first name already
+    with pytest.raises(DispatchError, match="it needs `conn`"):
+        found.run(None)
+    assert caplog.messages[0] == (
+        "lab/go asks for `badge`, which a call of this host does not hold: 'Lab'"
+    )
+
+
+def test_an_argument_that_stands_before_the_star_stops_the_registration():
+    def slipped(call: Any, thing: str) -> str:
+        """Look at a thing.
+
+        Args:
+            thing: What to look at, e.g. "coin".
+        """
+        return thing
+
+    with pytest.raises(TypeError) as caught:
+        _one(slipped)
+    assert str(caught.value) == (
+        "lab/go: thing stands before the `*`, where the host hands things over;"
+        " an argument of the call stands after it: def go(call, *, thing, ...)"
+    )

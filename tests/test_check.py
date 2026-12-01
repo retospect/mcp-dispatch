@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+from unittest.mock import ANY
 
 import pytest
 
@@ -13,6 +16,7 @@ from mcp_dispatch import (
     CREATE,
     GET,
     Dispatch,
+    DispatchError,
     Help,
     Plugin,
     Registry,
@@ -29,6 +33,8 @@ from mcp_dispatch.check import (
     nothing_found,
     plugins,
     problems,
+    run_problems,
+    shown_calls,
     summary,
     text_problems,
     walk,
@@ -1092,3 +1098,189 @@ def test_the_check_of_a_package_loads_no_model(stock, monkeypatch):
     # search without a kind in a skill is resolved by words
     text = 'Find it first: search {"q": "the last box of gloves"}'
     assert integrity({"stock": stock}, texts={"README": text}) == []
+
+
+# --- every call that is shown to an assistant, run once -------------------------
+
+
+@dataclass
+class Bench:
+    """What the host of the toys below hands to a call."""
+
+    viewer: str
+    seen: list[str] = field(default_factory=list)
+
+
+class Closed(Exception):
+    """A refusal of the host's own, which is no DispatchError."""
+
+
+def bench_toy(skills: Path | None = None, **more: Callable[..., Any]) -> Dispatch:
+    """The toy with an action that asks its host for the viewer."""
+
+    def go(self: Any, viewer: str, *, thing: str) -> str:
+        if thing == "<the thing>":
+            raise DispatchError("NotFound", "no such thing")
+        if thing == "door":
+            raise Closed("the door is closed")
+        return f"{viewer} saw {thing}"
+
+    go.__doc__ = GOOD
+    plugin = type(
+        "Toy", (Plugin,), {"__doc__": "A toy.", "go": action(GET)(go), **more}
+    )
+    # by words: a run of the search for guides loads no model
+    dispatch = Dispatch(skill_search="words")
+    dispatch.add("toy", plugin if skills is None else shipping(plugin, skills))
+    return dispatch
+
+
+def test_the_calls_shown_to_an_assistant_are_the_examples_and_those_of_the_skills(
+    tmp_path,
+):
+    write_skill(
+        tmp_path / "skills",
+        "look-twice",
+        # one call the example shows already, one of its own, one twice
+        body=f'{EXAMPLE}\nget {{"path": "toy/go", "thing": "cup"}}\n{EXAMPLE}\n',
+    )
+    dispatch = bench_toy(tmp_path / "skills", find=searches(["thing"])(find(FOUND)))
+    assert shown_calls(dispatch.registry) == [
+        # the built-in package that reads the skills comes first, by its name
+        ("skill/get", "get", {"path": "skill/get", "name": "share-a-hub"}),
+        ("skill/list", "get", {"path": "skill/list"}),
+        ("skill: the search (search)", "search", {"t": "skill", "q": ANY}),
+        ("toy/go", "get", {"path": "toy/go", "thing": "coin"}),
+        ("toy: the search (find)", "search", {"q": "coin", "t": "thing"}),
+        ("toy: skills/look-twice.md", "get", {"path": "toy/go", "thing": "cup"}),
+    ]
+
+
+def test_each_shown_call_is_run_once_with_what_the_test_hands_over(tmp_path):
+    write_skill(
+        tmp_path / "skills",
+        "look-twice",
+        body=f'{EXAMPLE}\nget {{"path": "toy/go", "thing": "cup"}}\n',
+    )
+    dispatch = bench_toy(tmp_path / "skills")
+    bench = Bench("ada")
+    made: list[int] = []
+
+    def make() -> Bench:
+        made.append(1)
+        return bench
+
+    assert run_problems(dispatch, make) == []
+    # once for each call that is shown: the two of the skill package and its
+    # search, the example of the toy and the call the skill adds to it
+    assert len(made) == len(shown_calls(dispatch.registry)) == 5
+    # and with it, the check of a package finds nothing
+    plugin = type(dispatch.registry.packages["toy"].plugin)
+    assert integrity({"toy": plugin}, call=lambda: bench) == []
+
+
+def test_a_call_its_action_refuses_has_reached_the_function(tmp_path):
+    # a blank names nothing that is there: the action says so, and that is no
+    # problem of the function's
+    write_skill(
+        tmp_path / "skills",
+        "look-twice",
+        body='get {"path": "toy/go", "thing": "<the thing>"}\n'
+        'get {"path": "toy/go", "thing": "door"}\n',
+    )
+    dispatch = bench_toy(tmp_path / "skills")
+    make = lambda: Bench("ada")  # noqa: E731
+    # the host's own refusal is one when the test says which it is
+    assert run_problems(dispatch, make, refusals=(Closed,)) == []
+    assert run_problems(dispatch, make) == [
+        'toy: skills/look-twice.md: get {"path": "toy/go", "thing": "door"} raised'
+        " Closed: the door is closed"
+    ]
+
+
+def test_a_function_that_asks_the_host_for_what_it_does_not_have_is_found_by_a_run():
+    def go(self: Any, vieweer: str, *, thing: str) -> str:
+        return thing
+
+    go.__doc__ = GOOD
+    dispatch = toy(go=action(GET)(go))
+    # nothing that the check reads is wrong: only a run hands things over
+    assert problems(dispatch) == []
+    assert run_problems(dispatch, lambda: Bench("ada")) == [
+        'toy/go: get {"path": "toy/go", "thing": "coin"} cannot be run: toy/go was'
+        " written for another server: it needs `vieweer`, which a call here does"
+        " not have"
+    ]
+
+
+def test_a_function_that_raises_is_found_by_a_run():
+    def go(self: Any, call: Any, *, thing: str) -> str:
+        return thing + call.suffix
+
+    go.__doc__ = GOOD
+    dispatch = toy(go=action(GET)(go))
+    (said,) = run_problems(dispatch, lambda: Bench("ada"))
+    assert said.startswith(
+        'toy/go: get {"path": "toy/go", "thing": "coin"} raised AttributeError: '
+    )
+    # an answer that is no text is one more thing a run finds
+
+    def five(self: Any, call: Any, *, thing: str) -> str:
+        return 5  # type: ignore[return-value]
+
+    five.__doc__ = GOOD
+    dispatch = toy(go=action(GET)(five))
+    assert run_problems(dispatch, lambda: None) == [
+        'toy/go: get {"path": "toy/go", "thing": "coin"} raised TypeError: toy/go'
+        " returned int"
+    ]
+
+
+def test_a_context_manager_is_entered_for_each_call_and_left_with_its_refusal(
+    tmp_path,
+):
+    write_skill(
+        tmp_path / "skills",
+        "look-twice",
+        body='get {"path": "toy/go", "thing": "<the thing>"}\n',
+    )
+    dispatch = bench_toy(tmp_path / "skills")
+    events: list[str] = []
+
+    @contextmanager
+    def one() -> Iterator[Bench]:
+        events.append("opened")
+        try:
+            yield Bench("ada")
+        except DispatchError:
+            # a host rolls its transaction back here
+            events.append("rolled back")
+            raise
+        else:
+            events.append("closed")
+
+    assert run_problems(dispatch, one) == []
+    assert events == [
+        *("opened", "rolled back"),  # skill/get: its example names no guide here
+        *("opened", "closed"),  # skill/list
+        *("opened", "closed"),  # the search for guides
+        *("opened", "closed"),  # toy/go, its example
+        *("opened", "rolled back"),  # the call of the skill, with its blank
+    ]
+
+
+def test_without_a_call_the_check_of_a_package_runs_nothing(stock, store):
+    ran: list[int] = []
+
+    def make() -> Any:
+        ran.append(1)
+        return store
+
+    assert integrity({"stock": stock}) == [] and ran == []
+    assert integrity({"stock": stock}, call=make) == []
+    assert len(ran) > 3
+    # a host that hands nothing to a call hands `None`, and says so
+    plugin = type(
+        "Toy", (Plugin,), {"__doc__": "A toy.", "go": action(GET)(look(GOOD))}
+    )
+    assert integrity({"toy": plugin}, call=lambda: None) == []

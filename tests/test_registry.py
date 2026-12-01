@@ -300,8 +300,6 @@ def test_what_cannot_be_an_action_is_refused_when_it_is_registered():
         register(action(GET)(lambda self, call, *, thing: ""))
     with pytest.raises(TypeError, match="named parameter"):
         register(action(GET)(lambda self, call, **rest: ""))
-    with pytest.raises(TypeError, match="call context"):
-        register(action(GET)(lambda self: ""))
     with pytest.raises(TypeError, match="name of a tool"):
         action(None)
     with pytest.raises(ValueError, match="takes no action"):

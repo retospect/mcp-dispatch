@@ -88,6 +88,13 @@ RESERVED = (PATH_KEY, CALLS_KEY)
 MAX_CALLS = 20  # in one batch
 SEARCH_PATH = SEARCH  # what the search is called in help; no package may take it
 KIND_KEY = "t"  # the kind a search is for
+#: the name of a parameter that is handed the host's call itself
+CALL = "call"
+#: the hint of a refusal that no call of an assistant can repair
+NO_REPAIR = (
+    "no call repairs it, and you cannot: tell the person that the operator of"
+    " this server has to look at its log"
+)
 SKILL_PACKAGE = "skill"
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
@@ -122,6 +129,9 @@ class Action:
     params: tuple[Param, ...]
     doc: Doc
     search: bool = False
+    #: the names that stand before the `*` of the function: what the host
+    #: hands to it for a call (see :func:`_handed`)
+    hands: tuple[str, ...] = (CALL,)
 
     @property
     def path(self) -> str:
@@ -226,10 +236,39 @@ class Bound:
         return "\n\n".join(f"[{package}]\n{said}" for package, said in answers)
 
     def _answer(self, call: Any) -> str:
-        answer = self.action.fn(call, **self.params)
+        answer = self.action.fn(*_handed(self.action, call), **self.params)
         if not isinstance(answer, str):
             raise TypeError(f"{self.action.path} returned {type(answer).__name__}")
         return answer
+
+
+def _handed(action: Action, call: Any) -> list[Any]:
+    """What the host hands to a function for one call, by the names that stand
+    before its `*`: a parameter called ``call`` gets the call itself, any other
+    gets what the call holds under that name. So a function asks for the whole
+    call, or for the parts of it that it needs, and a test calls it with just
+    those."""
+    handed = []
+    for name in action.hands:
+        if name == CALL:
+            handed.append(call)
+            continue
+        try:
+            handed.append(getattr(call, name))
+        except AttributeError:
+            log.error(
+                "%s asks for `%s`, which a call of this host does not hold: %r",
+                action.path,
+                name,
+                type(call).__name__,
+            )
+            raise DispatchError(
+                UNAVAILABLE,
+                f"{action.path} was written for another server: it needs `{name}`,"
+                " which a call here does not have",
+                hint=NO_REPAIR,
+            ) from None
+    return handed
 
 
 @dataclass(frozen=True)
@@ -328,8 +367,9 @@ def _tagged(package: str, plugin: Plugin) -> list[tuple[str, Callable[..., Any],
 
 
 def _reflect(package: str, name: str, fn: Callable[..., Any], tag: Tag) -> Action:
-    """An action from a bound method or a plain function: its parameters
-    after the call context."""
+    """An action from a bound method or a plain function. What stands
+    before the `*` of its signature is the host's, handed over by name
+    (:func:`_handed`); what stands after it is an argument of the call."""
     where = f"{package}/{name}"
     if inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn):
         raise TypeError(
@@ -340,15 +380,24 @@ def _reflect(package: str, name: str, fn: Callable[..., Any], tag: Tag) -> Actio
             f"{where} has a `yield`; an action is a plain `def` that returns text"
         )
     declared = list(inspect.signature(fn).parameters.values())
-    if not declared:
-        form = "(self, call, ...)" if inspect.ismethod(fn) else "(call, ...)"
-        raise TypeError(f"{where} takes no call context: def {name}{form}")
     hints = typing.get_type_hints(fn, include_extras=True)
     doc = parse(fn.__doc__)
+    hands: list[str] = []
     params = []
-    for p in declared[1:]:
-        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD, p.POSITIONAL_ONLY):
+    for p in declared:
+        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
             raise TypeError(f"{where}: {p.name} must be a named parameter")
+        if p.kind is not p.KEYWORD_ONLY:
+            # before the `*`: the host's. One that the docstring describes as
+            # an argument was meant to stand after it
+            if p.name != CALL and p.name in doc.args:
+                raise TypeError(
+                    f"{where}: {p.name} stands before the `*`, where the host"
+                    " hands things over; an argument of the call stands after"
+                    f" it: def {name}({', '.join([*hands, '*', p.name])}, ...)"
+                )
+            hands.append(p.name)
+            continue
         if p.name in RESERVED:
             raise TypeError(f"{where}: no parameter may be called {p.name!r}")
         if p.name not in hints:
@@ -366,7 +415,15 @@ def _reflect(package: str, name: str, fn: Callable[..., Any], tag: Tag) -> Actio
         default = _json_default(where, p, adapter)
         params.append(Param(p.name, adapter, default, doc.args.get(p.name, "")))
     return Action(
-        package, name, tag.tool, tag.kinds, fn, tuple(params), doc, search=tag.search
+        package,
+        name,
+        tag.tool,
+        tag.kinds,
+        fn,
+        tuple(params),
+        doc,
+        search=tag.search,
+        hands=tuple(hands),
     )
 
 
@@ -569,8 +626,7 @@ class Registry:
             raise DispatchError(
                 UNAVAILABLE,
                 f"{name} cannot be loaded on this server",
-                hint="no call repairs it, and you cannot: tell the person that the"
-                " operator of this server has to look at its log",
+                hint=NO_REPAIR,
             )
         if found is None:
             shown = ", ".join(p.name for p in self.shown())

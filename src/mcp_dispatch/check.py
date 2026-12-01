@@ -20,7 +20,14 @@ A package's own tests hand over its plugin classes and need no host::
 The check walks as an assistant does: it asks for ``?``, then the help of each
 package, each action and each argument, and has every page made. It runs when
 a package is released, as that test, and when a host is deployed, on what is
-installed there (``mcp-dispatch check``).
+installed there (``mcp-dispatch check``). It runs no action: it has nothing to
+hand to one, and where a host is deployed it must not write.
+
+A package's tests do have something to hand over, and run every call that is
+shown to an assistant once (``integrity(..., call=...)``,
+:func:`run_problems`): the example of each action and each call a skill
+names. That is where a function that asks its host for a thing the host does
+not have is found.
 
 Nothing is generated and nothing is pinned in a file: the check reads the
 functions and the skill files that a running host reads.
@@ -30,12 +37,13 @@ from __future__ import annotations
 
 import inspect
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from typing import Any
 
 from mcp_dispatch import skills as skill_files
 from mcp_dispatch.dispatch import Dispatch
-from mcp_dispatch.errors import DispatchError
+from mcp_dispatch.errors import UNAVAILABLE, DispatchError
 from mcp_dispatch.registry import (
     KIND_KEY,
     PATH_KEY,
@@ -295,16 +303,108 @@ def problems(
     return out
 
 
+#: what a test hands to :func:`run_problems`: a function without arguments,
+#: called once for every call that is run. What it returns is handed to the
+#: action; a context manager is entered for that one call and left after it
+Make = Callable[[], Any]
+_NO_CALL: Any = object()
+
+
+@contextmanager
+def _made(make: Make) -> Iterator[Any]:
+    handed = make()
+    if hasattr(handed, "__enter__") and hasattr(handed, "__exit__"):
+        with handed as inside:
+            yield inside
+    else:
+        yield handed
+
+
+def shown_calls(registry: Registry) -> list[tuple[str, str, dict[str, Any]]]:
+    """Every call that is shown to an assistant, once, with where it stands:
+    the example of each action and of each package's search, then each call a
+    skill names. One that cannot be read as a call is left out: the check
+    names it."""
+    found: list[tuple[str, str, dict[str, Any]]] = []
+    seen = set()
+
+    def take(where: str, text: str) -> None:
+        try:
+            calls = list(registry.example_calls(text))
+        except ValueError:
+            return
+        for tool, arguments in calls:
+            key = _shown(tool, arguments)
+            if key not in seen:
+                seen.add(key)
+                found.append((where, tool, arguments))
+
+    for package in sorted_by_name(registry.packages):
+        published = sorted_by_name(package.actions)
+        if package.search is not None:
+            published.append(package.search)
+        for action in published:
+            take(_where(action), action.doc.example)
+    for skill in registry.skills.values():
+        take(f"{skill.package}: skills/{skill.file.name}", skill.text)
+    return found
+
+
+def run_problems(
+    dispatch: Dispatch,
+    make: Make,
+    *,
+    refusals: tuple[type[BaseException], ...] = (),
+) -> list[str]:
+    """Run every call that is shown to an assistant once, and say which does
+    not get as far as its function, or raises there.
+
+    ``make`` gives what the host hands to a call (see :data:`Make`): a test
+    opens a transaction there and rolls it back, so that nothing a call
+    writes is kept. A call may be refused by its action: a blank such as
+    ``"<the book's id>"`` names nothing that is there, and the refusal shows
+    that the function was reached, which is what is asked here. ``refusals``
+    are the host's own exceptions that are refusals, beside ``DispatchError``.
+    """
+    registry = dispatch.registry
+    out = []
+    for where, tool, arguments in shown_calls(registry):
+        shown = _shown(tool, arguments)
+        try:
+            found = registry.resolve(tool, arguments)
+        except DispatchError:
+            continue  # not a call that is accepted: the check says so
+        if not isinstance(found, Bound):
+            continue
+        try:
+            with _made(make) as call:
+                found.run(call)
+        except DispatchError as exc:
+            if exc.code == UNAVAILABLE:
+                out.append(f"{where}: {shown} cannot be run: {exc.message}")
+        except refusals:
+            pass
+        except Exception as exc:
+            out.append(f"{where}: {shown} raised {type(exc).__name__}: {exc}")
+    return out
+
+
 def integrity(
     plugins: Mapping[str, type[Plugin]],
     *,
     tools: Sequence[Tool] | None = None,
     texts: Mapping[str, str] | None = None,
+    call: Make = _NO_CALL,
+    refusals: tuple[type[BaseException], ...] = (),
 ) -> list[str]:
     """The check for a package's own tests: its plugin classes by the names
     they are installed under, on a host with the standard tools, or with
     ``tools`` where they are written for a host with tools of its own. No
-    entry point is looked up and nothing has to be installed."""
+    entry point is looked up and nothing has to be installed.
+
+    With ``call``, every call that is shown to an assistant is also run once
+    (:func:`run_problems`): give a function that returns what the host hands
+    to a call, ``call=lambda: store``."""
     if not plugins:
         raise ValueError(
             "no plugin was handed over, so nothing would be checked:"
@@ -313,7 +413,10 @@ def integrity(
     dispatch = Dispatch(tools, skill_search="words")
     for name, plugin in plugins.items():
         dispatch.add(name, plugin)
-    return problems(dispatch, texts=texts)
+    out = problems(dispatch, texts=texts)
+    if call is not _NO_CALL:
+        out += run_problems(dispatch, call, refusals=refusals)
+    return out
 
 
 def plugins(registry: Registry) -> list[Package]:

@@ -316,7 +316,7 @@ Added on 1 Dec 2026, from a review of how Reticula uses the library. Reto: "this
 
 What an assistant can be told about an action is on the function: its tag, its signature, its type hints, its docstring. Whatever else states the same is a copy. A copy needs a test that keeps it in step, and both go.
 
-**The function is the action.** `def name(call, *, <arguments>) -> str`, a plain function in a module, tagged. The tag sets one attribute and changes nothing else, so a test calls the function as the dispatcher does, with what the host hands to every call:
+**The function is the action.** `def name(<what the host hands over>, *, <arguments>) -> str`, a plain function in a module, tagged (what may stand before the `*` is said near the end of this part). The tag sets one attribute and changes nothing else, so a test calls the function as the dispatcher does, with what the host hands to every call:
 
 ```python
 # graph/handlers.py
@@ -389,12 +389,12 @@ So what loading later saves is the import of a package, not the reading of its f
 
 What a host still tests is its own: the transaction of a call, what is committed and rolled back, its record of calls, who may read.
 
-**Built** on the branch `one-source` of this library on 1 Dec 2026, each step with its tests and the check clean (614 tests; 645 before, of which about 75 tested the index, the updater and the contract):
+**Built** on the branch `one-source` of this library on 1 Dec 2026, each step with its tests and the check clean (626 tests; 645 before, of which about 75 tested the index, the updater and the contract):
 
-- the function as the action (`Plugin.modules`); methods of the class are actions as before, since point 13 is open;
+- the function as the action (`Plugin.modules`), handed what stands before its `*` by name; methods of the class are actions as before, since point 13 is open;
 - skills read from their files; the index, `mcp-dispatch update` and `skills_from` gone;
 - the pinned contract gone; a `contract` that is still named under `[tool.mcp-dispatch]` is refused with what to do, since a setting that was ignored would look as if it still pinned something;
-- the walk, `check.integrity(plugins)` for a package's own tests, and `problems(dispatch, texts=...)` for the calls a host names in texts of its own;
+- the walk, `check.integrity(plugins)` for a package's own tests, `problems(dispatch, texts=...)` for the calls a host names in texts of its own, and `run_problems`, which runs every shown call once;
 - a plugin loaded at its first use; one that cannot be loaded answers `[error:Unavailable] <package> cannot be loaded on this server`, is logged, and fails the check.
 
 Found on the way: an argument whose type has no JSON schema (a `Callable`) registered in 0.2.0, and help for its action then raised; the check stopped with a traceback. Such a type now stops the registration and is named.
@@ -412,10 +412,32 @@ Not done there: the plugin guide does not say that an action can be a function (
 7. The tests that are the library's go: JSON that is repaired, several calls in one, the search sent as a path, a skill found by each of its questions.
 8. The README names the handler files in place of its table. `AGENTS.md` keeps a small selection.
 
-**Done in Reticula** on its branch `one-source` (1 Dec 2026), against this library's branch: points 5, 6 and 8 of the list above, and of point 7 nothing yet. Its suite is green on it (3,756 passed, 6 skipped). Found on the way: a call that is named where a module is loaded cannot have its tool read off a tag, since the tag is on a function that is not there yet; three such constants became functions. Points 1 to 4, the handlers as the actions, are not done. They wait for one decision:
+**Done in Reticula** on its branch `one-source` (1 Dec 2026), against this library's branch: points 5, 6 and 8 of the list above. Its suite is green on it (3,756 passed, 6 skipped). Found on the way: a call that is named where a module is loaded cannot have its tool read off a tag, since the tag is on a function that is not there yet; three such constants became functions.
 
-- Reticula's tests call a handler as `put(conn, me, text=...)` in 1,422 places in 69 files. With `def put(call, *, ...)` each becomes `put(Call(conn, me), text=...)`.
-- The other way keeps them as they are: the library takes what stands before the `*` of a function as the host's and what stands after it as the call's arguments, and hands a function with several such parameters the parts of `call` (Reticula's `Call` is a connection and a viewer). The function is still the action, and it is a second form beside `def name(call, *, ...)`.
+**What stands before the `*` is the host's** (ruled and built on 1 Dec 2026, after the above). Reticula's tests call a handler as `put(conn, me, text=...)` in 1,422 places in 69 files, and `def put(call, *, ...)` would have changed each. Reto: "this seems something that can be fixed with reflection? we need two forms or can we get away with one." One, and it is a rule about names:
+
+- What stands after the `*` of a function is an argument of the call, as before.
+- What stands before it is handed over by the host, by name. A parameter called `call` gets the call itself; any other gets what the call holds under that name.
+
+An author writes the one definition that lists what the function needs, and a test calls it with just that:
+
+| The author writes | A test calls | An assistant sends |
+|---|---|---|
+| `def put(call, *, text)` | `put(Call(conn, me), text="x")` | `create {"path": "reticula/put", "text": "x"}` |
+| `def put(conn, viewer, *, text)` | `put(conn, me, text="x")` | the same |
+| `def put(viewer, *, text)` | `put(me, text="x")` | the same |
+| `def now(*, zone)` | `now(zone="UTC")` | `get {"path": "time/now", "zone": "UTC"}` |
+
+So Reticula's handlers and the tests that call them stay as they are. It also ends an inconsistency this library listed as known: an argument written before the `*` used to register although the guide says arguments are keyword-only. It now stops the registration when the docstring describes it as an argument, and is taken for the host's otherwise.
+
+A name the host's call does not hold is not found when the plugin is loaded, and the check, which runs no action, cannot find it. It is found by a run:
+
+- **A package's tests run every call that is shown to an assistant once**: the example of each action and each call a skill names (`check.run_problems(dispatch, make)`, or `integrity(..., call=make)`). Reto: "the test of a plugin should call each of its proposed calls at least once." `make` gives what the host hands to a call, and where it gives a context manager that is entered for the one call: a test opens a transaction there and rolls it back. A call that its action refuses has reached the function, which is what is asked; a blank such as `"<the book's id>"` is refused that way. Anything else is a problem with its place.
+- **A plugin on a host that hands over something else** answers its first call there with `[error:Unavailable] <path> was written for another server: it needs <name>, which a call here does not have`, and the log has the line. The host declares nothing.
+
+Asked by Reto and answered no: a check that each test says which call it tests, and a last test that every call of a skill was tested. It would hang on the order of the tests and fail a run of a part of them. Running each call of a skill once does the same without it. What neither proves is that the steps of a skill, one after the other, do the task: that takes a scenario written for the skill.
+
+The same rule may answer point 13: a parameter called `secrets` or `things` before the `*` could be handed that handle. Proposed, not built.
 
 ## Package names
 
