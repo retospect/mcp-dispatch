@@ -81,8 +81,9 @@ def test_the_type_hints_of_a_function_are_checked_as_those_of_a_method(
     with pytest.raises(DispatchError) as missing:
         registry.resolve("create", {"path": "shelf/lend", "book": "b12"})
     assert "`to` is missing" in missing.value.message
-    # the function itself checks nothing: a type checker reads a direct call
-    said = lend(Call("ada"), book="b", to="m", how="car")  # type: ignore[arg-type]
+    # the function itself checks nothing: in a direct call that is left to a
+    # type checker (this suite switches `arg-type` off for its tests)
+    said = lend(Call("ada"), book="b", to="m", how="car")
     assert "(car)" in said
 
 
