@@ -17,16 +17,12 @@ from mcp_dispatch import (
     DispatchError,
     Help,
     Plugin,
-    PluginError,
     Registry,
     Tool,
     action,
-    build_registry,
     searches,
 )
-from mcp_dispatch import registry as registry_module
-from mcp_dispatch.skills import index_text, scan
-from tests.helpers import Point, shipping, write_skill
+from tests.helpers import shipping, write_skill
 
 LEND = (
     "# Lend a book\n\n"
@@ -113,17 +109,9 @@ class Guides(Plugin):
         return f"guides for {q}"
 
 
-def write_index(directory: Path, tools: tuple[str, ...] | None = None) -> Path:
-    found, problems = scan("any", directory, tools or tuple(Registry().tools))
-    assert problems == []
-    index = directory / "index.json"
-    index.write_text(index_text(found), encoding="utf-8")
-    return index
-
-
 @pytest.fixture
 def skills_dir(tmp_path: Path) -> Path:
-    """Three skill files, and no index yet."""
+    """Three skill files."""
     directory = tmp_path / "skills"
     write_skill(
         directory,
@@ -152,8 +140,7 @@ def skills_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def registry(skills_dir: Path) -> Registry:
-    """A host as it runs: the shelf, its three skills, their index."""
-    write_index(skills_dir)
+    """A host as it runs: the shelf and its three skills."""
     found = Registry(skill_search="words")
     found.register("shelf", shipping(Shelf, skills_dir))
     return found
@@ -212,12 +199,8 @@ def test_a_class_that_no_file_defines_registers_without_skills(monkeypatch):
     assert registry.skills == {} and registry.skill_problems == []
 
 
-def test_a_running_host_reads_the_index_and_no_skill_file(skills_dir):
-    write_index(skills_dir)
-    for file in skills_dir.glob("*.md"):
-        file.write_text("no header any more", encoding="utf-8")
+def test_a_host_reads_the_headers_when_a_package_is_registered(skills_dir):
     registry = Registry()
-    assert registry.skills_from == "index"
     registry.register("shelf", shipping(Shelf, skills_dir))
     assert list(registry.skills) == ["count-the-shelf", "find-a-book", "lend-a-book"]
     skill = registry.skills["lend-a-book"]
@@ -233,104 +216,40 @@ def test_a_running_host_reads_the_index_and_no_skill_file(skills_dir):
     assert skill.uses == ("search", "shelf/show", "shelf/lend")
     assert skill.file == skills_dir / "lend-a-book.md"
     assert registry.skill_problems == []
+    # nothing is written beside the skill files
+    assert sorted(f.name for f in skills_dir.iterdir()) == [
+        "count-the-shelf.md",
+        "find-a-book.md",
+        "lend-a-book.md",
+    ]
 
 
-def test_skill_files_without_an_index_stop_the_registration(skills_dir):
+def test_the_text_of_a_skill_is_read_when_it_is_asked_for(skills_dir):
     registry = Registry()
-    with pytest.raises(ValueError) as caught:
-        registry.register("shelf", shipping(Shelf, skills_dir))
-    assert str(caught.value) == (
-        f"package 'shelf': {skills_dir / 'index.json'} is missing;"
-        " run `mcp-dispatch update`"
-    )
-    assert "shelf" not in registry.packages and registry.skills == {}
-
-
-def test_an_index_that_does_not_list_the_files_stops_the_registration(skills_dir):
-    index = write_index(skills_dir)
-    write_skill(skills_dir, "return-a-book")
-    (skills_dir / "find-a-book.md").unlink()
-    registry = Registry(skills_from="index")
-    with pytest.raises(ValueError) as caught:
-        registry.register("shelf", shipping(Shelf, skills_dir))
-    assert str(caught.value) == (
-        f"package 'shelf': {index} is out of date (not in it: return-a-book;"
-        " no such file: find-a-book); run `mcp-dispatch update`"
-    )
-    assert "shelf" not in registry.packages and registry.skills == {}
-
-
-def test_an_index_that_lists_a_name_that_is_no_skills_name_stops_the_registration(
-    skills_dir, monkeypatch
-):
-    # written by hand: the updater writes no such name
-    index = write_index(skills_dir)
-    index.write_text(
-        index.read_text(encoding="utf-8").replace("lend-a-book", "Lend-A-Book"),
-        encoding="utf-8",
-    )
-    (skills_dir / "lend-a-book.md").rename(skills_dir / "Lend-A-Book.md")
-    said = (
-        f"package 'shelf': {index} lists Lend-A-Book: a skill's name is its file's"
-        " name: lower case words with hyphens (a-z, 0-9, - and _), e.g."
-        " lend-a-book.md; rename the file and run `mcp-dispatch update`"
-    )
-    registry = Registry()
-    with pytest.raises(ValueError) as caught:
-        registry.register("shelf", shipping(Shelf, skills_dir))
-    assert str(caught.value) == said
-    assert "shelf" not in registry.packages and registry.skills == {}
-    # found as a plugin, it stops the start
-    points = [Point("shelf", shipping(Shelf, skills_dir))]
-    monkeypatch.setattr(registry_module, "entry_points", lambda group: points)
-    with pytest.raises(PluginError) as stopped:
-        Registry().load_entry_points()
-    assert str(stopped.value) == (
-        f"the plugin 'shelf' (shelf:Plugin) cannot be loaded: {said}"
-    )
-    # read from the files, the file is the problem and the others are skills
-    registry = Registry(skills_from="files")
     registry.register("shelf", shipping(Shelf, skills_dir))
-    assert sorted(registry.skills) == ["count-the-shelf", "find-a-book"]
-    assert registry.skill_problems == [f"shelf: skills/Lend-A-Book.md: {NAME}"]
+    write_skill(skills_dir, "count-the-shelf", body="Count them twice.")
+    assert registry.skills["count-the-shelf"].text == "Count them twice."
 
 
-def test_a_stale_index_stops_the_start_and_names_the_plugin(skills_dir, monkeypatch):
-    points = [Point("shelf", shipping(Shelf, skills_dir))]
-    monkeypatch.setattr(registry_module, "entry_points", lambda group: points)
-    with pytest.raises(PluginError) as caught:
-        Registry().load_entry_points()
-    assert str(caught.value) == (
-        "the plugin 'shelf' (shelf:Plugin) cannot be loaded: package 'shelf':"
-        f" {skills_dir / 'index.json'} is missing; run `mcp-dispatch update`"
-    )
-
-
-@pytest.mark.parametrize("source", ["index", "files"])
-def test_a_skills_directory_with_no_skill_file_needs_no_index(tmp_path, source):
+def test_a_skills_directory_with_no_skill_file_has_no_skills(tmp_path):
     (tmp_path / "skills").mkdir()
     (tmp_path / "skills" / "README.txt").write_text("to come", encoding="utf-8")
-    registry = Registry(skills_from=source)
+    registry = Registry()
     registry.register("shelf", shipping(Shelf, tmp_path / "skills"))
     assert registry.skills == {} and registry.skill_problems == []
     assert registry.packages["shelf"].skills_dir == tmp_path / "skills"
 
 
-def test_read_from_the_files_the_skills_need_no_index(skills_dir):
-    registry = Registry(skills_from="files")
-    assert registry.skills_from == "files"
-    registry.register("shelf", shipping(Shelf, skills_dir))
-    assert sorted(registry.skills) == ["count-the-shelf", "find-a-book", "lend-a-book"]
-    assert registry.skills["lend-a-book"].uses == ("search", "shelf/show", "shelf/lend")
-    assert registry.skill_problems == []
-
-
-def test_read_from_the_files_a_stale_index_is_not_obeyed(skills_dir):
-    write_index(skills_dir)
+def test_a_skill_that_is_added_changed_or_removed_is_what_the_next_host_reads(
+    skills_dir,
+):
+    first = Registry()
+    first.register("shelf", shipping(Shelf, skills_dir))
+    assert first.skills["lend-a-book"].title == "Lend a book"
     write_skill(skills_dir, "return-a-book", title="Return a book")
     write_skill(skills_dir, "lend-a-book", title="Lend two books")
     (skills_dir / "find-a-book.md").unlink()
-    registry = Registry(skills_from="files")
+    registry = Registry()
     registry.register("shelf", shipping(Shelf, skills_dir))
     assert sorted(registry.skills) == [
         "count-the-shelf",
@@ -340,12 +259,12 @@ def test_read_from_the_files_a_stale_index_is_not_obeyed(skills_dir):
     assert registry.skills["lend-a-book"].title == "Lend two books"
 
 
-def test_read_from_the_files_a_broken_skill_is_left_out_and_what_is_wrong_is_kept(
+def test_a_broken_skill_is_left_out_and_what_is_wrong_is_kept(
     skills_dir,
 ):
     (skills_dir / "broken.md").write_text("# no header\n", encoding="utf-8")
     write_skill(skills_dir, "half", body='get {"path": }')
-    registry = Registry(skills_from="files")
+    registry = Registry()
     registry.register("shelf", shipping(Shelf, skills_dir))
     assert sorted(registry.skills) == ["count-the-shelf", "find-a-book", "lend-a-book"]
     assert registry.skill_problems == [
@@ -363,18 +282,17 @@ def test_read_from_the_files_a_broken_skill_is_left_out_and_what_is_wrong_is_kep
     ]
 
 
-def test_read_from_the_files_a_skill_whose_file_is_not_named_in_lower_case_is_left_out(
+def test_a_skill_whose_file_is_not_named_in_lower_case_is_left_out(
     skills_dir,
 ):
     write_skill(skills_dir, "Keep-Stock")
-    registry = Registry(skills_from="files")
+    registry = Registry()
     registry.register("shelf", shipping(Shelf, skills_dir))
     assert sorted(registry.skills) == ["count-the-shelf", "find-a-book", "lend-a-book"]
     assert registry.skill_problems == [f"shelf: skills/Keep-Stock.md: {NAME}"]
 
 
-@pytest.mark.parametrize("source", ["index", "files"])
-def test_the_skills_come_by_their_names_wherever_they_are_read_from(tmp_path, source):
+def test_the_skills_come_by_their_names(tmp_path):
     directory = tmp_path / "skills"
     # as a file `lend-a-book.md` sorts before `lend.md`, as a name after `lend`
     for name in ("lend_twice", "lend2", "lend-a-book", "lend"):
@@ -383,8 +301,7 @@ def test_the_skills_come_by_their_names_wherever_they_are_read_from(tmp_path, so
         "lend-a-book.md",
         "lend.md",
     ]
-    write_index(directory)
-    registry = Registry(skills_from=source)
+    registry = Registry()
     registry.register("shelf", shipping(Shelf, directory))
     names = ["lend", "lend-a-book", "lend2", "lend_twice"]
     assert list(registry.skills) == names
@@ -402,28 +319,10 @@ def test_the_skills_come_by_their_names_wherever_they_are_read_from(tmp_path, so
     ]
 
 
-def test_a_registry_reads_skills_from_where_the_module_says_unless_it_is_told(
-    skills_dir, monkeypatch
-):
-    monkeypatch.setattr(registry_module, "entry_points", lambda group: ())
-    assert registry_module.default_skills_from == "index"
-    assert Registry().skills_from == "index"
-    assert build_registry().skills_from == "index"
-    monkeypatch.setattr(registry_module, "default_skills_from", "files")
-    registry = Registry()
-    assert registry.skills_from == "files"
-    registry.register("shelf", shipping(Shelf, skills_dir))  # there is no index
-    assert len(registry.skills) == 3
-    assert build_registry().skills_from == "files"
-    assert Registry(skills_from="index").skills_from == "index"
-    assert build_registry(skills_from="index").skills_from == "index"
-
-
 def test_two_plugins_cannot_ship_a_skill_of_the_same_name(registry, tmp_path):
     other = tmp_path / "other"
     write_skill(other, "lend-a-book", title="Lend a record")
     write_skill(other, "sell-a-book")
-    write_index(other)
     with pytest.raises(ValueError) as caught:
         registry.register("catalogue", shipping(Catalogue, other))
     assert str(caught.value) == (
@@ -614,7 +513,6 @@ def test_beside_other_answers_a_guide_is_named_only_when_it_fits_well(registry):
 def test_a_search_for_something_else_names_three_guides_at_most(skills_dir):
     for n in range(5):
         write_skill(skills_dir, f"mend-a-book-{n}")
-    write_index(skills_dir)
     registry = Registry(skill_search="words")
     registry.register("shelf", shipping(Shelf, skills_dir))
     registry.register("catalogue", Catalogue)
@@ -633,7 +531,7 @@ def test_with_a_skill_the_skill_package_is_shown(registry):
     assert "[skill] Find how-to guides for a task described in your own words." in (
         registry.help("search")
     )
-    assert list(registry.contract()["search"]) == ["skill"]
+    assert [found.package for found in registry.searchers()] == ["skill"]
     err = refused(registry, "get", {"path": "books/show"})
     assert err.hint == "installed: shelf, skill"
 
@@ -662,7 +560,6 @@ def test_without_a_skill_the_skill_package_is_not_shown_and_not_searched():
     assert [found.package for found in registry.searchers()] == ["catalogue"]
     assert registry.help("search").splitlines()[1] == "Kinds: book (catalogue)"
     assert "[skill]" not in registry.help("search")
-    assert list(registry.contract()["search"]) == ["catalogue"]
     # the kinds a refusal names are those that are searched
     err = refused(registry, "search", {"q": "lend a book", "t": "film"})
     assert err.render() == (
@@ -748,7 +645,7 @@ def test_without_a_skill_the_paths_of_the_skill_package_answer_all_the_same():
     assert registry.help("skill/get").startswith(
         "skill/get (tool: get): Read one how-to guide."
     )
-    assert sorted(registry.contract()) == ["search", "skill/get", "skill/list"]
+    assert sorted(a.path for a in registry.actions()) == ["skill/get", "skill/list"]
 
 
 def test_the_skill_package_names_the_hosts_own_reading_tool(tmp_path):
@@ -758,7 +655,6 @@ def test_the_skill_package_names_the_hosts_own_reading_tool(tmp_path):
     tools = [Tool("write", "Writes."), Tool("read", "Reads.", writes=False)]
     directory = tmp_path / "skills"
     write_skill(directory, "lend-a-book", body='First read {"path": "skill/list"}.')
-    write_index(directory, ("write", "read", "search"))
     registry = Registry(tools, skill_search="words")
     registry.register("guides", shipping(Guides, directory))
     assert registry.skills["lend-a-book"].uses == ("skill/list",)

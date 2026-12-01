@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import math
 import re
 import typing
@@ -63,6 +64,8 @@ from mcp_dispatch.tags import (
     standard_tools,
 )
 
+log = logging.getLogger("mcp_dispatch")
+
 #: the entry point group plugins are found under unless the host names its own
 GROUP = "mcp_dispatch.plugins"
 PATH_KEY = "path"
@@ -76,9 +79,6 @@ SKILL_PACKAGE = "skill"
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
-#: where a registry reads skills from when it is not told (see Registry). The
-#: command line switches it to "files" while it checks or updates.
-default_skills_from: Literal["index", "files"] = "index"
 _REQUIRED: Any = inspect.Parameter.empty
 
 
@@ -86,8 +86,8 @@ _REQUIRED: Any = inspect.Parameter.empty
 class Param:
     name: str
     adapter: TypeAdapter[Any]
-    #: as it is written in JSON, which is how help, a hint and the contract
-    #: show it; _REQUIRED when the parameter has none
+    #: as it is written in JSON, which is how help and a hint show it;
+    #: _REQUIRED when the parameter has none
     default: Any
     text: str  # its line of the docstring's Args section
 
@@ -358,12 +358,10 @@ class Registry:
     is registered at once, its two actions under the first tool that only
     reads.
 
-    ``skills_from`` says where a plugin's skills are read from: ``"index"``,
-    the generated ``skills/index.json``, which a running host uses and which
-    must be there and name the files that are there; or ``"files"``, the
-    headers of the skill files themselves, which the check and the updater
-    use. With ``"files"`` a skill that cannot be read is left out and what is
-    wrong with it is kept in ``skill_problems``.
+    A plugin's skills are read from the headers of its skill files when it
+    is registered. A skill that cannot be read is left out, with a line in
+    the log, and what is wrong with it is kept in ``skill_problems``, which
+    the check prints.
     Set ``skill_search="words"`` to match guides by shared words without loading the model.
     """
 
@@ -372,13 +370,9 @@ class Registry:
         tools: Sequence[Tool] | None = None,
         *,
         search: str | None = None,
-        skills_from: Literal["index", "files"] | None = None,
         skill_search: Literal["meaning", "words"] = "meaning",
     ) -> None:
-        if skills_from not in (None, "index", "files"):
-            raise ValueError(f'skills_from is "index" or "files", not {skills_from!r}')
         self._skill_search = skill_files._SkillSearch(skill_search)
-        self.skills_from = skills_from or default_skills_from
         self.skill_problems: list[str] = []
         self.tools: dict[str, Tool] = {}
         for tool in standard_tools() if tools is None else tools:
@@ -448,11 +442,11 @@ class Registry:
             name, plugin, parse(plugin_cls.__doc__), actions, search, directory
         )
         found: list[Skill] = []
-        if directory is not None and self.skills_from == "files":
+        if directory is not None:
             found, problems = skill_files.scan(name, directory, tuple(self.tools))
             self.skill_problems += problems
-        elif directory is not None:
-            found = skill_files.load_index(name, directory)
+            for problem in problems:
+                log.warning("a skill is left out: %s", problem)
         for skill in found:
             if skill.name in self.skills:
                 raise ValueError(
@@ -526,29 +520,6 @@ class Registry:
             and (p.name != SKILL_PACKAGE or self.skills)
         ]
         return sorted(found, key=lambda a: (bool(a.kinds), a.package))
-
-    def contract(self) -> dict[str, Any]:
-        """What a caller depends on, as plain data: every path with its tool
-        and, in order, its arguments with their JSON schema and default.
-        A host pins it in a file and regenerates that after a deliberate
-        change."""
-
-        def one(action: Action) -> dict[str, Any]:
-            return {
-                "tool": action.tool,
-                "kinds": list(action.kinds),
-                "arguments": {
-                    p.name: {
-                        "schema": p.adapter.json_schema(),
-                        **({} if p.required else {"default": p.default}),
-                    }
-                    for p in action.params
-                },
-            }
-
-        out = {a.path: one(a) for a in sorted(self.actions(), key=lambda a: a.path)}
-        out[SEARCH_PATH] = {a.package: one(a) for a in self.searchers()}
-        return out
 
     def used_by(self, path: str) -> list[str]:
         """The skills whose example calls name this path."""
@@ -1104,10 +1075,9 @@ def build_registry(
     *,
     search: str | None = None,
     group: str = GROUP,
-    skills_from: Literal["index", "files"] | None = None,
 ) -> Registry:
     """The registry of a running host: its tools and every plugin installed
     under its entry point group."""
-    registry = Registry(tools, search=search, skills_from=skills_from)
+    registry = Registry(tools, search=search)
     registry.load_entry_points(group)
     return registry

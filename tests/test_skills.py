@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -12,9 +11,7 @@ from mcp_dispatch.skills import (
     Skill,
     example_calls,
     files,
-    index_text,
     line,
-    load_index,
     rank,
     read,
     scan,
@@ -201,12 +198,6 @@ def test_a_skill_is_read_from_its_file(tmp_path):
         uses=(),
         file=file,
     )
-    assert skill.entry() == {
-        "title": "Lend a book",
-        "summary": "record who borrowed a book and get it back",
-        "answers": answers,
-        "uses": [],
-    }
     assert line(skill) == (
         "- lend-a-book (shelf): Lend a book: record who borrowed a book and get it back"
     )
@@ -618,7 +609,6 @@ def test_a_directory_is_scanned_for_its_skill_files(tmp_path):
     (tmp_path / "half.md").write_text("---\ntitle: Half\n---\n", encoding="utf-8")
     # what is no markdown file of this directory is no skill
     (tmp_path / "notes.txt").write_text(skill_text(), encoding="utf-8")
-    (tmp_path / "index.json").write_text("{}", encoding="utf-8")
     write_skill(tmp_path / "deeper", "hidden")
     assert [file.name for file in files(tmp_path)] == [
         "broken.md",
@@ -635,197 +625,6 @@ def test_a_directory_is_scanned_for_its_skill_files(tmp_path):
         "shelf: skills/broken.md: the file does not start with a header (a line `---`)",
         f"shelf: skills/half.md: {SUMMARY}",
         f"shelf: skills/half.md: {ANSWERS}",
-    ]
-
-
-# --- the index ------------------------------------------------------------------
-
-
-def shelf_of_skills(directory: Path) -> list[Skill]:
-    write_skill(
-        directory,
-        "return-a-book",
-        title="Return a book",
-        summary="zurück ins Regal",
-        answers=["how do I take a book back?", "is it back?"],
-        body='create {"path": "shelf/return", "book": "b1"}',
-    )
-    write_skill(directory, "lend-a-book", body='search {"q": "dune", "t": "book"}')
-    found, problems = scan("shelf", directory, STANDARD_NAMES)
-    assert problems == []
-    return found
-
-
-def test_the_index_is_the_headers_as_json_in_the_order_of_the_names(tmp_path):
-    found = shelf_of_skills(tmp_path)
-    text = index_text(reversed(found))
-    assert json.loads(text) == {
-        "skills": {
-            "lend-a-book": {
-                "title": "Lend a book",
-                "summary": "record who borrowed a book and get it back",
-                "answers": ["how do I lend a book to someone?"],
-                "uses": ["search"],
-            },
-            "return-a-book": {
-                "title": "Return a book",
-                "summary": "zurück ins Regal",
-                "answers": ["how do I take a book back?", "is it back?"],
-                "uses": ["shelf/return"],
-            },
-        }
-    }
-    assert list(json.loads(text)["skills"]) == ["lend-a-book", "return-a-book"]
-    # a file a person can read and a diff can show
-    assert text.startswith('{\n "skills": {\n  "lend-a-book": {\n')
-    assert "zurück" in text and text.endswith("}\n")
-    assert index_text([]) == '{\n "skills": {}\n}\n'
-
-
-def test_the_index_gives_the_skills_back_and_reads_no_skill_file(tmp_path):
-    found = shelf_of_skills(tmp_path)
-    (tmp_path / "index.json").write_text(index_text(found), encoding="utf-8")
-    for file in files(tmp_path):
-        file.write_text("no header any more", encoding="utf-8")
-    assert load_index("shelf", tmp_path) == found
-
-
-def test_a_skill_whose_name_begins_another_ones_keeps_the_index_current(tmp_path):
-    # `lend-a-book.md` sorts before `lend.md` as a file and after it as a name
-    for name in ("lend", "lend-a-book", "lend_twice", "lend2"):
-        write_skill(tmp_path, name)
-    found, _ = scan("shelf", tmp_path, STANDARD_NAMES)
-    (tmp_path / "index.json").write_text(index_text(found), encoding="utf-8")
-    loaded = load_index("shelf", tmp_path)
-    assert sorted(skill.name for skill in loaded) == [
-        "lend",
-        "lend-a-book",
-        "lend2",
-        "lend_twice",
-    ]
-
-
-def test_the_files_and_the_index_list_the_skills_in_the_order_of_their_names(tmp_path):
-    for name in ("lend_twice", "lend2", "lend-a-book", "lend"):
-        write_skill(tmp_path, name)
-    names = ["lend", "lend-a-book", "lend2", "lend_twice"]
-    # by the skills' names, which is not how the files' names sort
-    assert [file.name for file in files(tmp_path)] == [f"{name}.md" for name in names]
-    assert sorted(file.name for file in files(tmp_path))[:2] == [
-        "lend-a-book.md",
-        "lend.md",
-    ]
-    found, problems = scan("shelf", tmp_path, STANDARD_NAMES)
-    assert problems == [] and [skill.name for skill in found] == names
-    (tmp_path / "index.json").write_text(index_text(found), encoding="utf-8")
-    assert load_index("shelf", tmp_path) == found
-
-
-def test_a_directory_without_an_index_has_no_skills_unless_it_has_skill_files(tmp_path):
-    assert load_index("shelf", tmp_path) == []
-    (tmp_path / "notes.txt").write_text("not a skill", encoding="utf-8")
-    assert load_index("shelf", tmp_path) == []
-    write_skill(tmp_path, "lend-a-book")
-    with pytest.raises(ValueError) as caught:
-        load_index("shelf", tmp_path)
-    assert str(caught.value) == (
-        f"package 'shelf': {tmp_path / 'index.json'} is missing;"
-        " run `mcp-dispatch update`"
-    )
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "",
-        "{not json",
-        "[]",
-        "{}",
-        '{"skills": []}',
-        '{"skills": {"lend-a-book": "Lend a book"}}',
-        '{"skills": {"lend-a-book": {"title": "Lend a book", "summary": "s"}}}',
-        '{"skills": {"lend-a-book": {"title": "t", "summary": "s", "answers": 1,'
-        ' "uses": []}}}',
-    ],
-)
-def test_an_index_that_cannot_be_read_is_refused(tmp_path, text):
-    write_skill(tmp_path, "lend-a-book")
-    index = tmp_path / "index.json"
-    index.write_text(text, encoding="utf-8")
-    with pytest.raises(ValueError) as caught:
-        load_index("shelf", tmp_path)
-    message = str(caught.value)
-    assert message.startswith(f"package 'shelf': {index} cannot be read (")
-    assert message.endswith("); run `mcp-dispatch update`")
-
-
-def test_an_index_that_lists_other_files_than_there_are_is_refused(tmp_path):
-    found = shelf_of_skills(tmp_path)
-    index = tmp_path / "index.json"
-    index.write_text(index_text(found), encoding="utf-8")
-
-    def refusal() -> str:
-        with pytest.raises(ValueError) as caught:
-            load_index("shelf", tmp_path)
-        said = str(caught.value)
-        assert said.startswith(f"package 'shelf': {index} is out of date (")
-        assert said.endswith("); run `mcp-dispatch update`")
-        return said.split("(")[1].split(")")[0]
-
-    write_skill(tmp_path, "sell-a-book")
-    write_skill(tmp_path, "buy-a-book")
-    assert refusal() == "not in it: buy-a-book, sell-a-book"
-    (tmp_path / "lend-a-book.md").unlink()
-    assert refusal() == (
-        "not in it: buy-a-book, sell-a-book; no such file: lend-a-book"
-    )
-    (tmp_path / "sell-a-book.md").unlink()
-    (tmp_path / "buy-a-book.md").unlink()
-    assert refusal() == "no such file: lend-a-book"
-    # with the files it lists it is taken, whatever their headers say by now
-    write_skill(tmp_path, "lend-a-book", title="Lend two books")
-    assert [skill.title for skill in load_index("shelf", tmp_path)] == [
-        "Lend a book",
-        "Return a book",
-    ]
-
-
-def test_an_index_that_lists_a_name_that_is_no_skills_name_is_refused(tmp_path):
-    entry = {"title": "t", "summary": "s", "answers": ["how?"], "uses": []}
-    index = tmp_path / "index.json"
-    rule = (
-        "a skill's name is its file's name: lower case words with hyphens (a-z, 0-9,"
-        " - and _), e.g. lend-a-book.md; rename the file and run `mcp-dispatch"
-        " update`"
-    )
-
-    def refusal(*names: str) -> str:
-        entries = dict.fromkeys(names, entry)
-        index.write_text(json.dumps({"skills": entries}), encoding="utf-8")
-        with pytest.raises(ValueError) as caught:
-            load_index("shelf", tmp_path)
-        return str(caught.value)
-
-    # an index written by hand, or by a version that took any name: `skill/get`
-    # asks for a name in lower case and would never find this one
-    write_skill(tmp_path, "Keep-Stock")
-    write_skill(tmp_path, "lend-a-book")
-    assert refusal("Keep-Stock", "lend-a-book") == (
-        f"package 'shelf': {index} lists Keep-Stock: {rule}"
-    )
-    # every such name, as the index lists them; whether its file is there or not
-    assert refusal("lend a book", "lend-a-book", "Keep-Stock", "_keep") == (
-        f"package 'shelf': {index} lists lend a book, Keep-Stock, _keep: {rule}"
-    )
-    # with the file renamed and the index written again it is taken
-    (tmp_path / "Keep-Stock.md").unlink()
-    write_skill(tmp_path, "keep-stock")
-    found, problems = scan("shelf", tmp_path, STANDARD_NAMES)
-    assert problems == []
-    index.write_text(index_text(found), encoding="utf-8")
-    assert [skill.name for skill in load_index("shelf", tmp_path)] == [
-        "keep-stock",
-        "lend-a-book",
     ]
 
 

@@ -24,7 +24,7 @@ from mcp_dispatch import (
     standard_tools,
 )
 from mcp_dispatch import registry as registry_module
-from mcp_dispatch.check import problems, update
+from mcp_dispatch.check import problems
 from mcp_dispatch.tags import SEARCH_DESCRIPTION
 from tests.helpers import Point, shipping, write_skill
 
@@ -72,7 +72,6 @@ def test_a_host_has_the_standard_tools_and_nothing_to_say_unless_it_is_told():
     # nothing is installed but the package that reads the skills, and no skill
     assert list(dispatch.registry.packages) == ["skill"]
     assert dispatch.registry.skills == {}
-    assert dispatch.registry.skills_from == "index"
 
 
 def test_a_host_names_its_own_tools_and_says_the_search_in_its_own_words():
@@ -231,55 +230,45 @@ def test_the_limit_of_the_initial_message_is_the_hosts_to_set_or_to_lift():
 # --- the skills -----------------------------------------------------------------
 
 
-def test_a_host_reads_its_skills_from_the_index_unless_it_is_told_the_files(tmp_path):
+def test_a_host_reads_its_skills_from_their_files_and_nothing_is_generated(tmp_path):
     directory = tmp_path / "skills"
-    index = directory / "index.json"
     write_skill(directory, "lend-a-book")
-    # a running host stops at the start when the index is missing
-    for running in (Dispatch(), Dispatch(skills_from="index")):
-        assert running.registry.skills_from == "index"
-        with pytest.raises(ValueError) as caught:
-            running.add("attic", shipping(Attic, directory))
-        assert str(caught.value) == (
-            f"package 'attic': {index} is missing; run `mcp-dispatch update`"
-        )
-    # one that reads the files starts, and the check has the line
-    dispatch = Dispatch(skills_from="files")
-    assert dispatch.registry.skills_from == "files"
+    dispatch = Dispatch()
     dispatch.add("attic", shipping(Attic, directory))
     assert list(dispatch.registry.skills) == ["lend-a-book"]
-    assert problems(dispatch) == [
-        "attic: skills/index.json is missing; run `mcp-dispatch update`"
-    ]
-    assert update(dispatch) == [f"wrote {index}"]
     assert problems(dispatch) == []
+    # a file that is added is a skill of the next host: there is nothing to
+    # write beside it and nothing that can be out of date
+    write_skill(directory, "return-a-book")
+    later = Dispatch()
+    later.add("attic", shipping(Attic, directory))
+    assert list(later.registry.skills) == ["lend-a-book", "return-a-book"]
+    assert problems(later) == []
+    assert sorted(f.name for f in directory.iterdir()) == [
+        "lend-a-book.md",
+        "return-a-book.md",
+    ]
 
 
-@pytest.mark.parametrize("source", ["file", "Index", "skills/", ""])
-def test_a_host_reads_its_skills_from_the_index_or_the_files_and_nowhere_else(source):
-    # a slip in the word would otherwise read the index and say nothing
-    with pytest.raises(ValueError) as caught:
-        Dispatch(skills_from=source)
-    assert str(caught.value) == f'skills_from is "index" or "files", not {source!r}'
-
-
-def test_a_host_that_reads_the_skill_files_starts_with_a_stale_index(tmp_path):
+def test_a_skill_file_that_cannot_be_read_is_left_out_logged_and_named_by_the_check(
+    tmp_path, caplog
+):
     directory = tmp_path / "skills"
     write_skill(directory, "lend-a-book")
-    first = Dispatch(skills_from="files")
-    first.add("attic", shipping(Attic, directory))
-    update(first)
-    write_skill(directory, "return-a-book")
-    with pytest.raises(
-        ValueError, match=r"is out of date \(not in it: return-a-book\)"
-    ):
-        Dispatch().add("attic", shipping(Attic, directory))
-    dispatch = Dispatch(skills_from="files")
-    dispatch.add("attic", shipping(Attic, directory))
-    assert list(dispatch.registry.skills) == ["lend-a-book", "return-a-book"]
-    assert problems(dispatch) == [
-        "attic: skills/index.json is out of date; run `mcp-dispatch update`"
-    ]
+    (directory / "broken.md").write_text("no header\n", encoding="utf-8")
+    dispatch = Dispatch()
+    with caplog.at_level("WARNING", logger="mcp_dispatch"):
+        dispatch.add("attic", shipping(Attic, directory))
+    # the host runs with the skills that can be read
+    assert list(dispatch.registry.skills) == ["lend-a-book"]
+    line = (
+        "attic: skills/broken.md: the file does not start with a header (a line `---`)"
+    )
+    assert dispatch.registry.skill_problems == [line]
+    assert [r.getMessage() for r in caplog.records] == [f"a skill is left out: {line}"]
+    # and the check, run when the package is released and when the host is
+    # deployed, does not pass
+    assert line in problems(dispatch)
 
 
 def test_the_text_of_a_skill_can_be_a_part_of_the_initial_message(stock):

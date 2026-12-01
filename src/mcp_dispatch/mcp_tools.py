@@ -54,7 +54,7 @@ def tool_annotations(tool: Tool, *, open_world: bool = False) -> ToolAnnotations
 
 
 def hints(tool: Tool, *, open_world: bool = False) -> dict[str, Any]:
-    """A tool's annotations as plain data, for a pinned contract."""
+    """A tool's annotations as plain data, for a test to compare."""
     return tool_annotations(tool, open_world=open_world).model_dump(exclude_none=True)
 
 

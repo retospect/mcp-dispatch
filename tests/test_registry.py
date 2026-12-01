@@ -23,7 +23,6 @@ from mcp_dispatch import (
     Registry,
     Tool,
     action,
-    build_registry,
     errors,
     lenient,
     searches,
@@ -398,15 +397,6 @@ def test_a_default_is_shown_as_it_is_written_in_json():
         'mint/strike(side="heads", day="2026-01-02", sizes=[2, 3]); the path'
         ' "mint/strike?" explains them'
     )
-    # and in the contract, which is written to a file as JSON
-    contract = registry.contract()
-    arguments = contract["mint/strike"]["arguments"]
-    assert {name: said["default"] for name, said in arguments.items()} == {
-        "side": "heads",
-        "day": "2026-01-02",
-        "sizes": [2, 3],
-    }
-    assert json.loads(json.dumps(contract)) == contract
 
 
 def test_an_action_gets_a_default_as_python_has_it():
@@ -500,7 +490,6 @@ def test_a_default_of_a_number_that_json_has_is_taken():
     registry = Registry()
     registry.register("odd", type("Odd", (Plugin,), {"go": action(GET)(go)}))
     assert registry.action("odd", "go").signature() == "odd/go(ratio=1e+308, low=-0.0)"
-    json.dumps(registry.contract(), allow_nan=False)
 
 
 def test_an_action_that_returns_no_text_fails(registry):
@@ -1406,21 +1395,6 @@ def test_what_a_host_cannot_list():
         Registry([Tool("Get", "x", writes=False)])
     with pytest.raises(ValueError, match="one tool that only reads"):
         Registry([Tool("write", "x")])
-
-
-@pytest.mark.parametrize("source", ["file", "Files", "skills", "", 0, False])
-def test_skills_are_read_from_the_index_or_the_files_and_nowhere_else(
-    source, monkeypatch
-):
-    monkeypatch.setattr(registry_module, "entry_points", lambda group: ())
-    for make in (Registry, build_registry):
-        with pytest.raises(ValueError) as caught:
-            make(skills_from=source)
-        assert str(caught.value) == (
-            f'skills_from is "index" or "files", not {source!r}'
-        )
-    # left out, it is what the module says
-    assert Registry(skills_from=None).skills_from == "index"
 
 
 def test_a_plugin_that_cannot_be_loaded_stops_the_start(installed):

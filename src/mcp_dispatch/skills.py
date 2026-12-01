@@ -20,9 +20,9 @@ The file starts with a header, which is what the search matches::
 ``answers`` are the questions the skill answers, in the words of whoever
 would ask. Other keys are allowed and ignored.
 
-A running host reads ``skills/index.json``, which is generated from the
-headers (``mcp-dispatch update``) and compared with them in CI
-(``mcp-dispatch check``), and reads a skill's text only when it is asked for.
+A host reads the headers from the files themselves when a package is
+registered, and a skill's text only when it is asked for. Nothing is
+generated from them: ``mcp-dispatch check`` reads the same files.
 """
 
 from __future__ import annotations
@@ -61,8 +61,6 @@ if TYPE_CHECKING:
 #: the tools whose calls are looked for in a text unless a registry says
 #: which it has (``Registry.example_calls``)
 STANDARD_NAMES = (GET, CREATE, DESTROY, SHARE, SEARCH)
-INDEX = "index.json"
-UPDATE = "run `mcp-dispatch update`"
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _KEY_RE = re.compile(r"^([A-Za-z][\w-]*):(.*)$")
 #: a skill's name, which is its file's: it is asked for in lower case
@@ -127,15 +125,6 @@ class Skill:
     def text(self) -> str:
         """The guide itself, without its header; read when asked for."""
         return split(self.file.read_text(encoding="utf-8"))[1]
-
-    def entry(self) -> dict[str, Any]:
-        """Its entry in the index."""
-        return {
-            "title": self.title,
-            "summary": self.summary,
-            "answers": list(self.answers),
-            "uses": list(self.uses),
-        }
 
 
 # ------------------------------------------------------------------ the header
@@ -248,61 +237,6 @@ def scan(
         if skill is not None:
             skills.append(skill)
     return skills, problems
-
-
-# ------------------------------------------------------------------- the index
-
-
-def index_text(skills: Iterable[Skill]) -> str:
-    """The index of a directory's skills, as the text of ``index.json``."""
-    entries = {s.name: s.entry() for s in sorted(skills, key=lambda s: s.name)}
-    return json.dumps({"skills": entries}, indent=1, ensure_ascii=False) + "\n"
-
-
-def load_index(package: str, directory: Path) -> list[Skill]:
-    """The skills of a directory as its index lists them; no skill file is
-    read. An index that is missing, unreadable or lists other files than
-    there are raises ``ValueError`` and says what to run."""
-    index = directory / INDEX
-    names = [f.stem for f in files(directory)]
-    where = f"package {package!r}: {index}"
-    if not index.is_file():
-        if not names:
-            return []
-        raise ValueError(f"{where} is missing; {UPDATE}")
-    try:
-        entries = json.loads(index.read_text(encoding="utf-8"))["skills"]
-        skills = [
-            Skill(
-                name,
-                package,
-                entry["title"],
-                entry["summary"],
-                tuple(entry["answers"]),
-                tuple(entry["uses"]),
-                directory / f"{name}.md",
-            )
-            for name, entry in entries.items()
-        ]
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise ValueError(f"{where} cannot be read ({exc!r}); {UPDATE}") from exc
-    unreadable = [name for name in entries if not _NAME_RE.match(name)]
-    if unreadable:
-        # an index written by hand: the updater refuses such a name
-        raise ValueError(
-            f"{where} lists {', '.join(unreadable)}: {NAME_RULE}; rename the"
-            f" file and {UPDATE}"
-        )
-    if sorted(entries) != names:
-        missing = sorted(set(names) - set(entries))
-        gone = sorted(set(entries) - set(names))
-        said = [
-            f"{word}: {', '.join(found)}"
-            for word, found in (("not in it", missing), ("no such file", gone))
-            if found
-        ]
-        raise ValueError(f"{where} is out of date ({'; '.join(said)}); {UPDATE}")
-    return skills
 
 
 # ------------------------------------------------------------- calls in a text

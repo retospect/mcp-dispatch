@@ -25,7 +25,7 @@ if __name__ == "__main__":
 dependencies = ["mcp-dispatch[mcp]"]
 
 [tool.mcp-dispatch]
-host = "my_package.host:dispatch"      # so that check, update and help look at this host
+host = "my_package.host:dispatch"      # so that check and help look at this host
 ```
 
 A project that has no host of its own and lists its plugins under another entry point group says so in the same table: `group = "my_host.plugins"`.
@@ -102,4 +102,4 @@ A value is passed as its text and read by the action's type hints. What the acti
 uv run mcp-dispatch check
 ```
 
-With `[tool.mcp-dispatch] host = ...` it checks this host: every plugin's docstrings, skills and index, and the size of the initial message. `contract = "tests/contract.json"` in the same table pins the paths and their arguments in a file: the check fails when they differ, and `uv run mcp-dispatch update` writes the file again after a change that is meant.
+With `[tool.mcp-dispatch] host = ...` it checks this host: every plugin's docstrings and skills, and the size of the initial message. Nothing is pinned in a file: the paths and their arguments are what the functions say, and the tests that call them say what holds.

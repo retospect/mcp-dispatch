@@ -40,7 +40,6 @@ def test_the_sdist_holds_what_the_tests_load_and_nothing_a_trial_run_left(tmp_pa
         "src/mcp_dispatch/agent_instructions/plugin.md",
         "tests/conftest.py",
         "tests/helpers.py",
-        "trials/guide/reference/skills/index.json",
         "trials/guide/reference/skills/keep-stock.md",
         "trials/guide/reference/stock.py",
         "trials/guide/template/pyproject.toml",

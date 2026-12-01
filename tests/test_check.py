@@ -1,11 +1,8 @@
-"""The check, message by message, and the updater that writes what is
-generated."""
+"""The check, message by message."""
 
 from __future__ import annotations
 
 import inspect
-import json
-import shlex
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -17,12 +14,10 @@ from mcp_dispatch import (
     GET,
     Dispatch,
     Plugin,
-    Registry,
     Tool,
     action,
     searches,
 )
-from mcp_dispatch import registry as registry_module
 from mcp_dispatch.check import (
     MAX_DOC,
     MAX_SUMMARY,
@@ -30,7 +25,6 @@ from mcp_dispatch.check import (
     plugins,
     problems,
     summary,
-    update,
 )
 from tests.helpers import shipping, write_skill
 
@@ -64,7 +58,6 @@ ARGS = (
     "toy/go: `Args:` has {has}; the signature has {signature}. One entry per"
     " argument, in the signature's order, and none for the call context"
 )
-UPDATE = "run `mcp-dispatch update`"
 NAME = (
     "a skill's name is its file's name: lower case words with hyphens (a-z, 0-9,"
     " - and _), e.g. lend-a-book.md; rename the file"
@@ -73,12 +66,6 @@ UNPRINTED = (
     "toy/go: the docstring has a section `{name}:`, which help does not print; say"
     " it in the text above `Args:` or under `Returns:`"
 )
-
-
-def write(pinned: Path) -> str:
-    """The command that writes this pinned contract, as the check names it:
-    the file as a shell takes it, in quotes where it needs them."""
-    return f"run `mcp-dispatch update --contract {shlex.quote(str(pinned))}`"
 
 
 def look(doc: str | None) -> Callable[..., str]:
@@ -117,12 +104,6 @@ def wrong(doc: str | None) -> list[str]:
 def wrong_search(doc: str | None, kinds: Sequence[str] = ("thing",)) -> list[str]:
     """What the check says of the toy's search `find(q)` with this docstring."""
     return problems(toy(find=searches(kinds=list(kinds))(find(doc))))
-
-
-@pytest.fixture
-def from_files(monkeypatch: pytest.MonkeyPatch) -> None:
-    """As the command line does it: skills are read from their files."""
-    monkeypatch.setattr(registry_module, "default_skills_from", "files")
 
 
 # --- nothing wrong ---------------------------------------------------------------
@@ -713,14 +694,13 @@ def with_skill(tmp_path: Path, body: str = f"Look twice: {EXAMPLE}") -> Dispatch
     return toy(skills=tmp_path / "skills", go=action(GET)(look(GOOD)))
 
 
-def test_a_skill_whose_header_cannot_be_read_is_a_problem(tmp_path, from_files):
+def test_a_skill_whose_header_cannot_be_read_is_a_problem(tmp_path):
     skills = tmp_path / "skills"
     skills.mkdir()
     (skills / "look-twice.md").write_text(
         "---\ntitle: Look twice\n---\n", encoding="utf-8"
     )
     (skills / "torn.md").write_text("---\ntitle: Torn\n", encoding="utf-8")
-    # an index is not asked for while a skill is wrong
     assert problems(toy(skills=skills, go=action(GET)(look(GOOD)))) == [
         "toy: skills/look-twice.md: the header needs `summary: <one line>`",
         "toy: skills/look-twice.md: the header needs `answers:` with one or more"
@@ -729,11 +709,8 @@ def test_a_skill_whose_header_cannot_be_read_is_a_problem(tmp_path, from_files):
     ]
 
 
-def test_a_skill_whose_file_is_not_named_in_lower_case_is_a_problem(
-    tmp_path, from_files
-):
+def test_a_skill_whose_file_is_not_named_in_lower_case_is_a_problem(tmp_path):
     dispatch = with_skill(tmp_path)
-    update(dispatch)
     assert problems(dispatch) == []
     skills = tmp_path / "skills"
     loud = write_skill(skills, "Keep-Stock", title="Keep the stock")
@@ -741,12 +718,10 @@ def test_a_skill_whose_file_is_not_named_in_lower_case_is_a_problem(
     assert problems(dispatch) == [f"toy: skills/Keep-Stock.md: {NAME}"]
     loud.unlink()
     write_skill(skills, "keep-stock", title="Keep the stock")
-    assert problems(dispatch) == [f"toy: skills/index.json is out of date; {UPDATE}"]
-    assert update(dispatch) == [f"wrote {skills / 'index.json'}"]
     assert problems(dispatch) == []
 
 
-def test_a_skill_with_an_example_that_is_not_a_call_is_a_problem(tmp_path, from_files):
+def test_a_skill_with_an_example_that_is_not_a_call_is_a_problem(tmp_path):
     example = 'get {"path": "toy/go", "thing": coin}'
     assert problems(with_skill(tmp_path, f"Look: {example}\nThen look again.")) == [
         f"toy: skills/look-twice.md: the example `{example}` is not JSON: Expecting"
@@ -788,11 +763,8 @@ def test_a_skill_with_an_example_that_is_not_a_call_is_a_problem(tmp_path, from_
         ('get {"path": "search", "q": "coin"}', "the search is a tool of its own"),
     ],
 )
-def test_a_skill_with_an_example_that_is_refused_is_a_problem(
-    tmp_path, from_files, call, refusal
-):
+def test_a_skill_with_an_example_that_is_refused_is_a_problem(tmp_path, call, refusal):
     dispatch = with_skill(tmp_path, f"First {EXAMPLE}, then {call}.")
-    update(dispatch)
     found = problems(dispatch)
     assert len(found) == 1
     assert found[0].startswith(
@@ -801,7 +773,7 @@ def test_a_skill_with_an_example_that_is_refused_is_a_problem(
     assert refusal in found[0]
 
 
-def test_every_refused_example_of_a_skill_is_a_problem_of_its_own(tmp_path, from_files):
+def test_every_refused_example_of_a_skill_is_a_problem_of_its_own(tmp_path):
     body = (
         '1. get {"path": "toy/went"}\n'
         '2. get {"path": "toy/go", "thing": "<the thing\'s name>"}\n'
@@ -817,9 +789,7 @@ def test_every_refused_example_of_a_skill_is_a_problem_of_its_own(tmp_path, from
 
 
 @pytest.mark.parametrize("path", ["toy/go?", "toy/?", "?", "search?", "toy/go/thing?"])
-def test_a_skill_with_an_example_that_asks_for_help_is_a_problem(
-    tmp_path, from_files, path
-):
+def test_a_skill_with_an_example_that_asks_for_help_is_a_problem(tmp_path, path):
     dispatch = with_skill(tmp_path, f'Read get {{"path": "{path}"}} first.')
     assert problems(dispatch) == [
         f'toy: skills/look-twice.md: get {{"path": "{path}"}} asks for help; an'
@@ -827,54 +797,15 @@ def test_a_skill_with_an_example_that_asks_for_help_is_a_problem(
     ]
 
 
-def test_skills_without_an_index_are_a_problem(tmp_path, from_files):
-    dispatch = with_skill(tmp_path)
-    assert problems(dispatch) == [f"toy: skills/index.json is missing; {UPDATE}"]
-    # a directory with no skill in it needs none
-    (tmp_path / "skills" / "look-twice.md").unlink()
-    assert problems(dispatch) == []
-
-
-def test_an_index_that_does_not_say_what_the_headers_say_is_a_problem(
-    tmp_path, from_files
-):
-    stale = [f"toy: skills/index.json is out of date; {UPDATE}"]
-    skills = tmp_path / "skills"
-    index = skills / "index.json"
-    dispatch = with_skill(tmp_path)
-    update(dispatch)
-    current = index.read_text(encoding="utf-8")
-    assert problems(dispatch) == []
-    # a header changed
-    write_skill(skills, "look-twice", title="Look again", body=f"Look: {EXAMPLE}")
-    assert problems(dispatch) == stale
-    # the text names another call
-    look_twice(tmp_path, 'Find it: search {"q": "look", "t": "skill"}')
-    assert problems(dispatch) == stale
-    look_twice(tmp_path)
-    assert problems(dispatch) == []
-    # a skill more, a skill less
-    write_skill(skills, "look-once")
-    assert problems(dispatch) == stale
-    (skills / "look-once.md").unlink()
-    (skills / "look-twice.md").unlink()
-    assert problems(dispatch) == stale
-    # the file is compared as it is written
-    look_twice(tmp_path)
-    index.write_text(json.dumps(json.loads(current)), encoding="utf-8")
-    assert problems(dispatch) == stale
-    index.write_text(current, encoding="utf-8")
-    assert problems(dispatch) == []
-
-
-def test_a_host_that_runs_on_the_index_is_checked_against_the_files(tmp_path, stock):
+def test_the_check_reads_the_skill_files_as_they_are_when_it_runs(tmp_path, stock):
     dispatch = Dispatch()
     dispatch.add("stock", stock)
-    assert dispatch.registry.skills_from == "index"
+    assert problems(dispatch) == []
     skill = tmp_path / "reference" / "skills" / "keep-stock.md"
     text = skill.read_text(encoding="utf-8")
+    # a header that changed is no problem: nothing was generated from it
     skill.write_text(text.replace("Keep the stock", "Hold the stock"), encoding="utf-8")
-    assert problems(dispatch) == [f"stock: skills/index.json is out of date; {UPDATE}"]
+    assert problems(dispatch) == []
     skill.write_text(text.replace("stock/show", "stock/look"), encoding="utf-8")
     assert problems(dispatch) == [
         'stock: skills/keep-stock.md: get {"path": "stock/look", "item": "<the'
@@ -887,7 +818,7 @@ def test_a_host_that_runs_on_the_index_is_checked_against_the_files(tmp_path, st
     ]
 
 
-# --- the initial message, the contract ------------------------------------------
+# --- the initial message --------------------------------------------------------
 
 
 def test_an_initial_message_over_its_limit_is_a_problem():
@@ -906,168 +837,7 @@ def test_an_initial_message_over_its_limit_is_a_problem():
     assert problems(unlimited) == []
 
 
-def test_a_pinned_contract_that_is_missing_is_a_problem(tmp_path):
-    pinned = tmp_path / "tests" / "contract.json"
-    dispatch = toy(go=action(GET)(look(GOOD)))
-    assert problems(dispatch, contract=pinned) == [
-        f"the pinned contract {pinned} is missing; {write(pinned)}"
-    ]
-    assert problems(dispatch) == []
-
-
-def test_what_is_said_of_a_pinned_contract_names_the_command_that_writes_it(
-    tmp_path, monkeypatch
-):
-    # as a project names it, and as the command line passes it on
-    monkeypatch.chdir(tmp_path)
-    pinned = Path("tests/contract.json")
-    command = "run `mcp-dispatch update --contract tests/contract.json`"
-    dispatch = toy(go=action(GET)(look(GOOD)))
-    assert problems(dispatch, contract=pinned) == [
-        f"the pinned contract tests/contract.json is missing; {command}"
-    ]
-    pinned.parent.mkdir()
-    pinned.write_text("{", encoding="utf-8")
-    (said,) = problems(dispatch, contract=pinned)
-    assert said.startswith(
-        "the pinned contract tests/contract.json cannot be read (JSONDecodeError("
-    )
-    assert said.endswith(f"); {command}")
-    pinned.write_text("{}", encoding="utf-8")
-    assert problems(dispatch, contract=pinned) == [
-        "the paths or their arguments differ from the pinned contract"
-        f" tests/contract.json. If the change is meant, {command}; callers will"
-        " have to follow it"
-    ]
-    assert update(dispatch, contract=pinned) == ["wrote tests/contract.json"]
-    assert problems(dispatch, contract=pinned) == []
-
-
-@pytest.mark.parametrize(
-    ("file", "quoted"),
-    [
-        ("my dir/contract.json", "'my dir/contract.json'"),
-        ("tests/contract (1).json", "'tests/contract (1).json'"),
-        ("lab's/contract.json", "'lab'\"'\"'s/contract.json'"),
-        ("$HOME/contract.json", "'$HOME/contract.json'"),
-        # what a shell takes as it is, is written as it is
-        ("tests/pinned-contract_v2.json", "tests/pinned-contract_v2.json"),
-    ],
-)
-def test_the_command_names_the_contract_as_a_shell_takes_it(
-    tmp_path, monkeypatch, file, quoted
-):
-    monkeypatch.chdir(tmp_path)
-    pinned = Path(file)
-    command = f"run `mcp-dispatch update --contract {quoted}`"
-    assert shlex.split(command.split("`")[1])[-1] == file
-    dispatch = toy(go=action(GET)(look(GOOD)))
-    # the file is named as it is, the command with it in quotes
-    assert problems(dispatch, contract=pinned) == [
-        f"the pinned contract {file} is missing; {command}"
-    ]
-    pinned.parent.mkdir(parents=True, exist_ok=True)
-    pinned.write_text("{", encoding="utf-8")
-    (said,) = problems(dispatch, contract=pinned)
-    assert said.startswith(f"the pinned contract {file} cannot be read (")
-    assert said.endswith(f"); {command}")
-    pinned.write_text("{}", encoding="utf-8")
-    assert problems(dispatch, contract=pinned) == [
-        f"the paths or their arguments differ from the pinned contract {file}. If"
-        f" the change is meant, {command}; callers will have to follow it"
-    ]
-
-
-def test_a_pinned_contract_that_says_what_the_host_has_is_no_problem(tmp_path):
-    pinned = tmp_path / "contract.json"
-    dispatch = toy(go=action(GET)(look(GOOD)), find=searches(["thing"])(find(FOUND)))
-    assert update(dispatch, contract=pinned) == [f"wrote {pinned}"]
-    assert problems(dispatch, contract=pinned) == []
-    said = json.loads(pinned.read_text(encoding="utf-8"))
-    assert said["toy/go"] == {
-        "tool": "get",
-        "kinds": [],
-        "arguments": {"thing": {"schema": {"type": "string"}}},
-    }
-    assert said["search"] == {
-        "toy": {
-            "tool": "search",
-            "kinds": ["thing"],
-            "arguments": {"q": {"schema": {"type": "string"}}},
-        }
-    }
-    assert sorted(said) == ["search", "skill/get", "skill/list", "toy/go"]
-    # what it says counts, not how it is written
-    pinned.write_text(json.dumps(said, indent=4, sort_keys=True), encoding="utf-8")
-    assert problems(dispatch, contract=pinned) == []
-
-
-def changed_toys() -> dict[str, dict[str, Any]]:
-    def more(self: Any, call: Any, *, thing: str, times: int = 1) -> str:
-        return thing
-
-    def other_default(self: Any, call: Any, *, thing: str = "coin") -> str:
-        return thing
-
-    def other_type(self: Any, call: Any, *, thing: int) -> str:
-        return str(thing)
-
-    return {
-        "an argument more": {"go": action(GET)(more)},
-        "a default": {"go": action(GET)(other_default)},
-        "another type": {"go": action(GET)(other_type)},
-        "another tool": {"go": action(CREATE)(look(GOOD))},
-        "another name": {"went": action(GET)(look(GOOD))},
-        "a kind": {"go": action(GET, kinds=["coin"])(look(GOOD))},
-        "an action more": {"go": action(GET)(look(GOOD)), "to": action(GET)(look(""))},
-        "a search": {
-            "go": action(GET)(look(GOOD)),
-            "find": searches(["thing"])(find(FOUND)),
-        },
-        "no action": {},
-    }
-
-
-@pytest.mark.parametrize("change", list(changed_toys()))
-def test_a_pinned_contract_that_differs_from_the_host_is_a_problem(tmp_path, change):
-    pinned = tmp_path / "contract.json"
-    update(toy(go=action(GET)(look(GOOD))), contract=pinned)
-    changed = toy(**changed_toys()[change])
-    differs = (
-        f"the paths or their arguments differ from the pinned contract {pinned}."
-        f" If the change is meant, {write(pinned)}; callers will have to follow it"
-    )
-    assert problems(changed, contract=pinned)[-1] == differs
-    assert differs not in problems(changed)
-    # a deliberate change is written, and the check is content
-    assert update(changed, contract=pinned) == [f"wrote {pinned}"]
-    assert differs not in problems(changed, contract=pinned)
-
-
-@pytest.mark.parametrize("text", ["", "<<<<<<< HEAD\n{}\n", '{"toy/go": '])
-def test_a_pinned_contract_that_cannot_be_read_is_a_problem(tmp_path, text):
-    pinned = tmp_path / "contract.json"
-    pinned.write_text(text, encoding="utf-8")
-    dispatch = toy(go=action(GET)(look(GOOD)))
-    found = problems(dispatch, contract=pinned)
-    assert len(found) == 1
-    assert found[0].startswith(f"the pinned contract {pinned} cannot be read (")
-    assert found[0].endswith(f"); {write(pinned)}")
-    assert update(dispatch, contract=pinned) == [f"wrote {pinned}"]
-    assert problems(dispatch, contract=pinned) == []
-
-
-@pytest.mark.parametrize("text", ["null", "[]", "{}", '"contract"', "0"])
-def test_a_pinned_contract_that_holds_something_else_differs(tmp_path, text):
-    pinned = tmp_path / "contract.json"
-    pinned.write_text(text, encoding="utf-8")
-    assert problems(toy(go=action(GET)(look(GOOD))), contract=pinned) == [
-        f"the paths or their arguments differ from the pinned contract {pinned}."
-        f" If the change is meant, {write(pinned)}; callers will have to follow it"
-    ]
-
-
-def test_the_problems_come_package_by_package_then_the_host(tmp_path, from_files):
+def test_the_problems_come_package_by_package_then_the_host(tmp_path):
     methods = {
         "show": action(GET)(look(GOOD.replace("toy/go", "toy/show"))),
         "go": action(GET)(look(GOOD.replace("Returns:\n    What was seen.\n", ""))),
@@ -1077,13 +847,12 @@ def test_the_problems_come_package_by_package_then_the_host(tmp_path, from_files
     dispatch = toy(None, tmp_path / "skills", **methods)
     dispatch.add("more", type("More", (Plugin,), {}))
     dispatch.add_initial_message("x" * 2001)
-    pinned = tmp_path / "contract.json"
     no_docstring = (
         ": the plugin class needs a docstring whose first line says what the"
         " package is for"
     )
     # a package's class, its methods by their names, its skills; then the host's
-    assert problems(dispatch, contract=pinned) == [
+    assert problems(dispatch) == [
         f"toy{no_docstring}",
         "toy: the search (find): the docstring needs a first line that says what"
         " the action does",
@@ -1094,7 +863,6 @@ def test_the_problems_come_package_by_package_then_the_host(tmp_path, from_files
         "the initial message is 2001 characters; the limit is 2000. An assistant"
         " reads it in every conversation: move what is not needed at once into a"
         " skill, or raise the limit with Dispatch(initial_limit=...)",
-        f"the pinned contract {pinned} is missing; {write(pinned)}",
     ]
 
 
@@ -1159,116 +927,3 @@ def test_a_host_without_plugins_is_told_where_a_plugin_is_listed():
     # the check itself finds nothing wrong with such a host: the command line
     # says this in place of `ok`
     assert problems(Dispatch()) == problems(Dispatch(group="lab.plugins")) == []
-
-
-# --- the updater ----------------------------------------------------------------
-
-
-def test_update_writes_the_index_and_says_what_it_did(tmp_path, from_files):
-    dispatch = with_skill(tmp_path)
-    index = tmp_path / "skills" / "index.json"
-    assert update(dispatch) == [f"wrote {index}"]
-    assert json.loads(index.read_text(encoding="utf-8")) == {
-        "skills": {
-            "look-twice": {
-                "title": "Look twice",
-                "summary": "record who borrowed a book and get it back",
-                "answers": ["how do I lend a book to someone?"],
-                "uses": ["toy/go"],
-            }
-        }
-    }
-    assert problems(dispatch) == []
-    assert update(dispatch) == [f"unchanged {index}"]
-    # a host that runs takes the plugin with it
-    running = Registry(skills_from="index")
-    running.register("toy", dispatch.registry.packages["toy"].plugin.__class__)
-    assert list(running.skills) == ["look-twice"]
-    # after a change it is written again
-    write_skill(tmp_path / "skills", "look-once", title="Look once")
-    assert update(dispatch) == [f"wrote {index}"]
-    assert list(json.loads(index.read_text(encoding="utf-8"))["skills"]) == [
-        "look-once",
-        "look-twice",
-    ]
-    assert problems(dispatch) == []
-
-
-def test_update_leaves_a_current_index_alone(stock, tmp_path):
-    dispatch = Dispatch()
-    dispatch.add("stock", stock)
-    index = tmp_path / "reference" / "skills" / "index.json"
-    before = index.stat().st_mtime_ns
-    assert update(dispatch) == [f"unchanged {index}"]
-    assert index.stat().st_mtime_ns == before
-    assert problems(dispatch) == []
-
-
-def test_update_writes_nothing_when_a_skill_cannot_be_read(tmp_path, from_files):
-    dispatch = with_skill(tmp_path)
-    update(dispatch)
-    index = tmp_path / "skills" / "index.json"
-    before = index.read_text(encoding="utf-8")
-    write_skill(tmp_path / "skills", "look-once")
-    for name, text in (
-        ("torn", "---\ntitle: Torn\n"),
-        ("half", "---\ntitle: H\n---\n"),
-    ):
-        (tmp_path / "skills" / f"{name}.md").write_text(text, encoding="utf-8")
-    other = tmp_path / "other"
-    write_skill(other, "count-twice")
-    dispatch.add("more", shipping(type("More", (Plugin,), {"__doc__": "M."}), other))
-    pinned = tmp_path / "contract.json"
-    with pytest.raises(ValueError) as caught:
-        update(dispatch, contract=pinned)
-    assert str(caught.value).splitlines() == [
-        "toy: skills/half.md: the header needs `summary: <one line>`",
-        "toy: skills/half.md: the header needs `answers:` with one or more"
-        " `- <question>` lines, the questions this skill answers",
-        "toy: skills/torn.md: the header is not closed (a second line `---`)",
-    ]
-    assert index.read_text(encoding="utf-8") == before
-    assert not (other / "index.json").exists() and not pinned.exists()
-    # nor when a skill's file is not named in lower case
-    (tmp_path / "skills" / "torn.md").unlink()
-    (tmp_path / "skills" / "half.md").unlink()
-    loud = write_skill(tmp_path / "skills", "Look-Thrice")
-    with pytest.raises(ValueError) as caught:
-        update(dispatch, contract=pinned)
-    assert str(caught.value) == f"toy: skills/Look-Thrice.md: {NAME}"
-    assert index.read_text(encoding="utf-8") == before
-    assert not (other / "index.json").exists() and not pinned.exists()
-    loud.unlink()
-    # with the skills in order all of it is written
-    assert update(dispatch, contract=pinned) == [
-        f"wrote {index}",
-        f"wrote {other / 'index.json'}",
-        f"wrote {pinned}",
-    ]
-    assert problems(dispatch, contract=pinned) == []
-
-
-def test_update_writes_the_contract_when_it_is_asked_to(tmp_path):
-    dispatch = toy(go=action(GET)(look(GOOD)))
-    assert update(dispatch) == []
-    pinned = tmp_path / "tests" / "pinned" / "contract.json"
-    assert update(dispatch, contract=pinned) == [f"wrote {pinned}"]
-    text = pinned.read_text(encoding="utf-8")
-    assert json.loads(text) == dispatch.registry.contract()
-    assert text.startswith('{\n "skill/get": {\n') and text.endswith("}\n")
-    assert update(dispatch, contract=pinned) == [f"unchanged {pinned}"]
-    assert problems(dispatch, contract=pinned) == []
-
-
-def test_update_empties_the_index_when_the_last_skill_is_gone(tmp_path, from_files):
-    dispatch = with_skill(tmp_path)
-    index = tmp_path / "skills" / "index.json"
-    update(dispatch)
-    (tmp_path / "skills" / "look-twice.md").unlink()
-    assert problems(dispatch) == [f"toy: skills/index.json is out of date; {UPDATE}"]
-    assert update(dispatch) == [f"wrote {index}"]
-    assert index.read_text(encoding="utf-8") == '{\n "skills": {}\n}\n'
-    assert problems(dispatch) == []
-    # and where there never was a skill, none is written
-    index.unlink()
-    assert update(dispatch) == [] and not index.exists()

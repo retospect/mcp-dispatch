@@ -7,15 +7,7 @@ from typing import Any
 import pytest
 
 from mcp_dispatch import Plugin
-from mcp_dispatch import registry as registry_module
 from tests.helpers import TRIALS, copy_reference, load
-
-
-@pytest.fixture(autouse=True)
-def skills_from_the_index(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The command line switches the process to reading skill files; every
-    test starts as a running host does, and leaves it so."""
-    monkeypatch.setattr(registry_module, "default_skills_from", "index")
 
 
 @pytest.fixture

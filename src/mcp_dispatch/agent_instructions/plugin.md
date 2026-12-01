@@ -171,15 +171,14 @@ answers:
 - The header has `title` and `summary`, one line each, and `answers`: the questions the skill answers, at least one and better three to six, in the words of someone who does not know the answer yet. The search matches a question against these three, so they decide whether the skill is found.
 - No argument lists: the help has them. Say which calls, in which order, and why.
 - Write every example call as `<tool> {json}`, the JSON exactly as it is sent: each is read as JSON and checked against the signatures. A blank for the assistant to fill is a string, quotes included: `"book": "<the book's id>"`. A number or a yes/no has no blank: write a real value, `"count": 5`, and say in the sentence what it stands for. `"count": <how many>` is not JSON and fails the check.
-- After adding or changing a skill, run `uv run mcp-dispatch update`. It writes `skills/index.json`, which a running host reads in place of the files. Commit it. A host refuses to start when the index does not list the files that are there.
+- Nothing is generated from a skill file and nothing is written beside it. A host reads the headers when it starts. A file it cannot read is left out there, and the check names it: run the check after adding or changing a skill.
 
 An assistant finds a skill with `search {"q": "lend a book", "t": "skill"}` and reads it with `get {"path": "skill/get", "name": "lend-a-book"}`.
 
-## 5. Check, update, read it as the assistant will
+## 5. Check, read it as the assistant will
 
 ```
-uv run mcp-dispatch update            # writes skills/index.json, then checks
-uv run mcp-dispatch check             # checks only; run it in CI
+uv run mcp-dispatch check             # run it in CI too
 uv run mcp-dispatch help --exact shelf/    # what "shelf/?" answers: the actions
 uv run mcp-dispatch help --exact shelf/add # what "shelf/add?" answers
 ```
@@ -199,7 +198,7 @@ class Books:  # stands in for what the host hands to every call
         return "b12"
 
 
-registry = Registry(skills_from="files")
+registry = Registry()
 registry.register("shelf", Shelf)
 found = registry.resolve("create", {"path": "shelf/add", "title": "Dune"})
 assert isinstance(found, Bound)
@@ -214,7 +213,7 @@ from mcp_dispatch.check import problems
 
 
 def test_everything_an_assistant_reads_is_in_order():
-    dispatch = Dispatch(skills_from="files")  # the skill files, as the check reads them
+    dispatch = Dispatch()
     assert dispatch.find_plugins(), "no plugin was found: is its entry point listed?"
     assert problems(dispatch) == []
 ```

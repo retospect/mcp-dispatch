@@ -31,7 +31,7 @@ from mcp_dispatch import (
 )
 from mcp_dispatch import command as commands
 from mcp_dispatch import registry as registry_module
-from mcp_dispatch.check import MAX_DOC, MAX_SUMMARY, problems, summary, update
+from mcp_dispatch.check import MAX_DOC, MAX_SUMMARY, problems, summary
 from mcp_dispatch.skills import STANDARD_NAMES, example_calls, split
 
 README = Path(__file__).parent.parent / "README.md"
@@ -47,7 +47,6 @@ FENCE = re.compile(r"^```(\w*)\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 #: the plugin guide: what builds the plugin, the skill, the tests it suggests
 THE_PLUGIN, _, FROM_THE_SKILLS = TEXTS["plugin"].partition("\n## 4. Skills\n")
 THE_SKILL, _, THE_CHECK = FROM_THE_SKILLS.partition("\n## 5. ")
-INDEX_MISSING = "{package}: skills/index.json is missing; run `mcp-dispatch update`"
 
 
 def fenced(text: str, language: str) -> list[str]:
@@ -103,7 +102,7 @@ def test_every_command_a_guide_names_is_a_command(name):
         if command == "guide":
             assert cli.guide(which or "plugin").startswith("# ")
         else:
-            assert command in ("check", "update", "help", "call")
+            assert command in ("check", "help", "call")
 
 
 def test_the_limits_and_the_names_the_guides_give_are_the_librarys():
@@ -129,13 +128,9 @@ class Built:
     plugin: type[Plugin]
     skill: Path
 
-    @property
-    def index(self) -> Path:
-        return self.skill.parent / "index.json"
-
     def checked(self) -> Dispatch:
         """A host that reads the skill files, with the plugin under its name."""
-        dispatch = Dispatch(skills_from="files", skill_search="words")
+        dispatch = Dispatch(skill_search="words")
         dispatch.add(self.package, self.plugin)
         return dispatch
 
@@ -214,23 +209,19 @@ def test_the_blocks_of_the_plugin_guide_make_the_plugin_its_entry_point_names(bu
     # listed under the group a host looks in unless it names its own
     (listed,) = fenced(THE_PLUGIN, "toml")
     assert list(tomllib.loads(listed)["project"]["entry-points"]) == [GROUP]
-    assert Dispatch(skills_from="files").find_plugins() == [built.package]
+    assert Dispatch().find_plugins() == [built.package]
     # the skill is beside the module, where a plugin's skills are looked for
     assert built.plugin.skills_dir() == built.skill.parent
     assert built.skill.read_text(encoding="utf-8").startswith("---\n")
 
 
-def test_the_plugin_of_the_plugin_guide_passes_the_check_once_its_index_is_written(
-    built,
-):
+def test_the_plugin_of_the_plugin_guide_passes_the_check_as_it_is_written(built):
     dispatch = built.checked()
     # nothing is wrong with what the guide shows: its docstrings, its examples,
-    # its skill. What is missing is what the guide says to run `update` for
-    assert problems(dispatch) == [INDEX_MISSING.format(package=built.package)]
-    assert update(dispatch) == [f"wrote {built.index}"]
+    # its skill; and nothing is to be written beside them
     assert problems(dispatch) == []
-    assert update(dispatch) == [f"unchanged {built.index}"]
-    # a running host reads that index and has the skill
+    assert [f.name for f in built.skill.parent.iterdir()] == [built.skill.name]
+    # a running host reads the skill file and has the skill
     running = Dispatch()
     running.add(built.package, built.plugin)
     assert list(running.registry.skills) == [built.skill.stem]
@@ -313,8 +304,6 @@ def test_the_skill_of_the_plugin_guide_can_be_followed_call_by_call(built):
 
 def test_the_test_the_plugin_guide_suggests_for_an_action_runs_as_it_is_written(built):
     calls, _ = fenced(THE_CHECK, "python")
-    # no index is written: it reads the skill files, as it says
-    assert not (built.skill.parent / "index.json").exists()
     names: dict[str, Any] = {}
     exec(compile(calls, "plugin.md", "exec"), names)
     # it imported the guide's plugin, resolved the call and ran it
@@ -333,14 +322,13 @@ def test_the_test_the_plugin_guide_suggests_for_the_check_keeps_it_in_the_suite(
     names: dict[str, Any] = {}
     exec(compile(keeps, "plugin.md", "exec"), names)
     (test,) = (found for name, found in names.items() if name.startswith("test_"))
-    # it reads the skill files: an index that is not written fails it
-    with pytest.raises(AssertionError):
-        test()
-    update(built.checked())
     assert test() is None
-    # as does a change to a skill that `update` was not run for
+    # it reads the skill files as they are: a change to a header is no problem,
+    # an example call that no action accepts is one
     text = built.skill.read_text(encoding="utf-8")
     built.skill.write_text(text.replace("title: ", "title: How to: "), encoding="utf-8")
+    assert test() is None
+    built.skill.write_text(text.replace("shelf/lend", "shelf/loan"), encoding="utf-8")
     with pytest.raises(AssertionError):
         test()
     built.skill.write_text(text, encoding="utf-8")
@@ -356,8 +344,8 @@ def test_the_commands_the_plugin_guide_shows_run_on_its_plugin(built, capsys):
     (shown,) = fenced(THE_CHECK, "")
     commands = [shlex.split(line, comments=True) for line in shown.splitlines()]
     assert all(command[:3] == ["uv", "run", "mcp-dispatch"] for command in commands)
-    update_it, check, package, action = (command[3:] for command in commands)
-    assert (update_it, check) == (["update"], ["check"])
+    check, package, action = (command[3:] for command in commands)
+    assert check == ["check"]
     dispatch = built.checked()
 
     def said(arguments: list[str]) -> list[str]:
@@ -366,8 +354,6 @@ def test_the_commands_the_plugin_guide_shows_run_on_its_plugin(built, capsys):
         assert err == ""
         return out.splitlines()
 
-    # `update` writes the index, then checks; `check` only checks: both print ok
-    assert said(update_it) == [f"wrote {built.index}", summary(dispatch)]
     assert said(check) == [summary(dispatch)]
     assert summary(dispatch).startswith("ok: 1 package, ")
     # `help --exact` prints what the path with a question mark answers
@@ -388,15 +374,10 @@ def test_the_host_of_the_host_guide_is_the_one_the_command_line_looks_at(built, 
     importlib.invalidate_caches()
     named = cli.settings()["host"]
     assert said.group(1).endswith(f"{named.partition(':')[0].replace('.', '/')}.py")
-    # check, update and help look at this host, which finds the plugin itself
+    # check and help look at this host, which finds the plugin itself
     dispatch = cli.load(named, GROUP)
     assert sorted(dispatch.registry.packages) == [built.package, "skill"]
     assert dispatch.initial_message.endswith(SKILL_SEARCH)
-    assert cli.main(["update"]) == 0
-    assert capsys.readouterr().out.splitlines() == [
-        f"wrote {built.index}",
-        summary(dispatch),
-    ]
     assert f"(the initial message {len(dispatch.initial_message)}, " in summary(
         dispatch
     )

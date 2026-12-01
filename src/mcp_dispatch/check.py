@@ -1,5 +1,5 @@
-"""The check and the updater: what an assistant will read about a host's
-plugins is checked, not reviewed.
+"""The check: what an assistant will read about a host's plugins is checked,
+not reviewed.
 
 ``problems(dispatch)`` returns one line per thing that is wrong, each saying
 what to change; an empty list means the plugins are fit to ship. Run it in CI
@@ -10,16 +10,14 @@ what to change; an empty list means the plugins are fit to ship. Run it in CI
     def test_the_plugins_are_documented():
         assert problems(my_dispatch) == []
 
-``update(dispatch)`` writes what is generated: each plugin's
-``skills/index.json`` and, when asked, the pinned contract.
+Nothing is generated and nothing is pinned in a file: the check reads the
+functions and the skill files that a running host reads.
 """
 
 from __future__ import annotations
 
 import inspect
 import json
-import shlex
-from pathlib import Path
 from typing import Any
 
 from mcp_dispatch import skills as skill_files
@@ -34,7 +32,7 @@ from mcp_dispatch.registry import (
     Param,
     Registry,
 )
-from mcp_dispatch.skills import INDEX, UPDATE, Skill
+from mcp_dispatch.skills import Skill
 
 MAX_SUMMARY = 100  # characters of a docstring's first line (its first paragraph)
 MAX_DOC = 2000  # characters of one action's docstring
@@ -166,8 +164,7 @@ def _scanned(registry: Registry, package: Package) -> tuple[list[Skill], list[st
 
 
 def skill_problems(registry: Registry, package: Package) -> list[str]:
-    """What is wrong with a package's skills: a header, an example call, or
-    an index that does not say what the headers say."""
+    """What is wrong with a package's skills: a header or an example call."""
     if package.skills_dir is None:
         return []
     skills, out = _scanned(registry, package)
@@ -187,17 +184,10 @@ def skill_problems(registry: Registry, package: Package) -> list[str]:
                     f"{where}: {_shown(tool, arguments)} asks for help; an"
                     " example in a skill is a call that does something"
                 )
-    index = package.skills_dir / INDEX
-    if not out:
-        if not index.is_file():
-            if skills:
-                out.append(f"{package.name}: skills/{INDEX} is missing; {UPDATE}")
-        elif index.read_text(encoding="utf-8") != skill_files.index_text(skills):
-            out.append(f"{package.name}: skills/{INDEX} is out of date; {UPDATE}")
     return out
 
 
-def problems(dispatch: Dispatch, *, contract: Path | None = None) -> list[str]:
+def problems(dispatch: Dispatch) -> list[str]:
     """Everything that is wrong with what a host's plugins show an assistant,
     one line each; empty when nothing is."""
     registry = dispatch.registry
@@ -218,26 +208,6 @@ def problems(dispatch: Dispatch, *, contract: Path | None = None) -> list[str]:
         dispatch.initial_message  # noqa: B018  (raises when it is too long)
     except ValueError as exc:
         out.append(str(exc))
-    if contract is not None:
-        # the command that writes this file, whether it was named by the
-        # project's settings or by --contract
-        write = f"run `mcp-dispatch update --contract {shlex.quote(str(contract))}`"
-        if not contract.is_file():
-            out.append(f"the pinned contract {contract} is missing; {write}")
-        else:
-            try:
-                pinned = json.loads(contract.read_text(encoding="utf-8"))
-            except ValueError as exc:
-                out.append(
-                    f"the pinned contract {contract} cannot be read ({exc!r}); {write}"
-                )
-            else:
-                if pinned != _plain(registry.contract()):
-                    out.append(
-                        f"the paths or their arguments differ from the pinned contract"
-                        f" {contract}. If the change is meant, {write}; callers will"
-                        " have to follow it"
-                    )
     return out
 
 
@@ -255,10 +225,6 @@ def nothing_found(dispatch: Dispatch) -> str:
         f' pyproject.toml under [project.entry-points."{dispatch.group}"] and'
         " install the project again (`uv run` does that by itself)"
     )
-
-
-def _plain(value: Any) -> Any:
-    return json.loads(json.dumps(value))
 
 
 def summary(dispatch: Dispatch) -> str:
@@ -280,31 +246,3 @@ def summary(dispatch: Dispatch) -> str:
 
 def _count(n: int, what: str) -> str:
     return f"{n} {what}" if n == 1 else f"{n} {what}s"
-
-
-def update(dispatch: Dispatch, *, contract: Path | None = None) -> list[str]:
-    """Write what is generated and say what was written. A skill that cannot
-    be read stops it: ``ValueError`` with what is wrong."""
-    registry = dispatch.registry
-    wrong, done = [], []
-    todo: list[tuple[Path, str]] = []
-    for package in registry.packages.values():
-        if package.skills_dir is None:
-            continue
-        skills, bad = _scanned(registry, package)
-        wrong += bad
-        if skills or (package.skills_dir / INDEX).exists():
-            todo.append((package.skills_dir / INDEX, skill_files.index_text(skills)))
-    if wrong:
-        raise ValueError("\n".join(wrong))
-    if contract is not None:
-        text = json.dumps(registry.contract(), indent=1, ensure_ascii=False) + "\n"
-        todo.append((contract, text))
-    for file, text in todo:
-        if file.is_file() and file.read_text(encoding="utf-8") == text:
-            done.append(f"unchanged {file}")
-        else:
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(text, encoding="utf-8")
-            done.append(f"wrote {file}")
-    return done

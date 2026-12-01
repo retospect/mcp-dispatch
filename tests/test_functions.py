@@ -30,7 +30,7 @@ class Shelf(Plugin):
 
 @pytest.fixture
 def registry() -> Registry:
-    found = Registry(skills_from="files")
+    found = Registry()
     found.register("shelf", Shelf)
     return found
 
@@ -141,7 +141,7 @@ def test_methods_and_functions_can_stand_in_one_package():
             """
             return str(len(call.books))
 
-    registry = Registry(skills_from="files")
+    registry = Registry()
     registry.register("both", Both)
     assert sorted(registry.packages["both"].actions) == ["count", "lend", "who_has"]
     found = registry.resolve("get", {"path": "both/count"})
@@ -178,7 +178,7 @@ def test_a_function_a_module_only_imports_is_not_its_action():
 
         modules = (ours,)
 
-    registry = Registry(skills_from="files")
+    registry = Registry()
     registry.register("ours", Ours)
     assert registry.packages["ours"].actions == {}
 
@@ -193,7 +193,7 @@ def test_a_function_with_a_second_name_stops_the_start():
         modules = (module,)
 
     with pytest.raises(TypeError, match="has a second name, 'also'"):
-        Registry(skills_from="files").register("twice", Twice)
+        Registry().register("twice", Twice)
 
 
 def test_a_name_that_two_modules_define_stops_the_start():
@@ -206,7 +206,7 @@ def test_a_name_that_two_modules_define_stops_the_start():
         modules = (first, second)
 
     with pytest.raises(TypeError, match="two/add is defined twice: second has it"):
-        Registry(skills_from="files").register("two", Two)
+        Registry().register("two", Two)
 
 
 def test_a_name_of_the_class_and_of_a_module_stops_the_start():
@@ -223,7 +223,7 @@ def test_a_name_of_the_class_and_of_a_module_stops_the_start():
             return title
 
     with pytest.raises(TypeError, match="clash/add is defined twice"):
-        Registry(skills_from="files").register("clash", Clash)
+        Registry().register("clash", Clash)
 
 
 def test_what_modules_lists_must_be_modules():
@@ -233,7 +233,7 @@ def test_what_modules_lists_must_be_modules():
         modules = (lend,)  # type: ignore[assignment]
 
     with pytest.raises(TypeError, match="`modules` lists modules"):
-        Registry(skills_from="files").register("wrong", Wrong)
+        Registry().register("wrong", Wrong)
 
 
 def test_a_function_without_a_call_context_stops_the_start():
@@ -250,4 +250,4 @@ def test_a_function_without_a_call_context_stops_the_start():
         modules = (module,)
 
     with pytest.raises(TypeError, match=r"def nothing\(call, \.\.\.\)"):
-        Registry(skills_from="files").register("bare", Bare)
+        Registry().register("bare", Bare)

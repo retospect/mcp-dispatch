@@ -76,8 +76,7 @@ QUESTIONS = {
 PROBE = """
 import json, sys, tempfile
 from pathlib import Path
-from mcp_dispatch import Bound, registry as registry_module
-registry_module.default_skills_from = "files"
+from mcp_dispatch import Bound
 from labkit.host import dispatch
 from labkit.store import Store
 

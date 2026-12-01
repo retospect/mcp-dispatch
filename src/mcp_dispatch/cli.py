@@ -1,20 +1,18 @@
-"""The command line: the guide, the check, the updater, help and calls.
+"""The command line: the guide, the check, help and calls.
 
     mcp-dispatch guide            how to write a plugin (for the assistant that does)
     mcp-dispatch guide host       how to set up a host
     mcp-dispatch check            is everything an assistant will read in order?
-    mcp-dispatch update           write the generated files (skills/index.json)
     mcp-dispatch help notes/add   help in terminal tables
     mcp-dispatch help --exact notes/add   what "notes/add?" answers
     mcp-dispatch call create notes/add text="buy milk"     make the call
 
-``check``, ``update``, ``help`` and ``call`` look at the plugins installed
+``check``, ``help`` and ``call`` look at the plugins installed
 under the entry point group, with the standard tools. A project that is a
 host of its own says where its ``Dispatch`` is, in ``pyproject.toml``::
 
     [tool.mcp-dispatch]
     host = "my_package.host:dispatch"     # a Dispatch, or a function returning one
-    contract = "tests/contract.json"      # optional: the pinned paths and arguments
     group = "my_host.plugins"             # without a host: another entry point group
     call = "my_package.host:store"        # optional: what an action gets as `call`
 
@@ -29,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import logging
 import shutil
 import sys
 import tomllib
@@ -40,7 +39,6 @@ from typing import Any
 
 from mcp_dispatch import check as checks
 from mcp_dispatch import command
-from mcp_dispatch import registry as registry_module
 from mcp_dispatch.dispatch import Dispatch
 from mcp_dispatch.errors import DispatchError, PluginError
 from mcp_dispatch.registry import GROUP, Bound
@@ -67,56 +65,71 @@ class HostError(Exception):
     """The host a project names cannot be had: the message says why."""
 
 
+#: settings of ``[tool.mcp-dispatch]`` that were read once and are refused
+#: now, each with what to do: one that was ignored would look as if it held
+GONE = {
+    "contract": "the paths and their arguments are no longer pinned in a file:"
+    " the tests that call the actions say what holds. Take the line out, and"
+    " delete the file it names",
+}
+
+
+def gone(found: dict[str, Any]) -> list[str]:
+    """What to say of the settings that are no longer read."""
+    return [
+        f"`{key}` under [tool.mcp-dispatch] in pyproject.toml is not read any"
+        f" more: {why}"
+        for key, why in GONE.items()
+        if key in found
+    ]
+
+
 @contextmanager
-def _skills_from_files() -> Iterator[None]:
-    """While a host is loaded here its skills are read from their files, not
-    from the index, so that a stale index is found and not obeyed. A host
-    the project builds itself is told through the registry's default, which
-    is put back afterwards."""
-    before = registry_module.default_skills_from
-    registry_module.default_skills_from = "files"
+def _quiet(quiet: bool) -> Iterator[None]:
+    """While the check loads a host, what the library logs as a warning is not
+    printed: the check prints each as a problem."""
+    log = logging.getLogger("mcp_dispatch")
+    before = log.level
+    if quiet:
+        log.setLevel(logging.ERROR)
     try:
         yield
     finally:
-        registry_module.default_skills_from = before
+        log.setLevel(before)
 
 
 def load(host: str | None, group: str) -> Dispatch:
     """The host to look at: the one a project names, or the standard tools
     with every plugin installed under ``group``. ``PluginError`` for a plugin
     that cannot be loaded, ``HostError`` for a host that cannot be had."""
-    with _skills_from_files():
-        if host is None:
-            dispatch = Dispatch(group=group)
-            dispatch.find_plugins()
-            return dispatch
-        module, _, name = host.partition(":")
-        if not module or not name:
+    if host is None:
+        dispatch = Dispatch(group=group)
+        dispatch.find_plugins()
+        return dispatch
+    module, _, name = host.partition(":")
+    if not module or not name:
+        raise HostError(
+            f'host is "<module>:<name>", e.g. "my_package.host:dispatch"; got {host!r}'
+        )
+    try:
+        imported = importlib.import_module(module)
+        if not hasattr(imported, name):
             raise HostError(
-                'host is "<module>:<name>", e.g. "my_package.host:dispatch";'
-                f" got {host!r}"
+                f"the host {host} cannot be loaded: the module {module!r}"
+                f" has no {name!r}"
             )
-        try:
-            imported = importlib.import_module(module)
-            if not hasattr(imported, name):
-                raise HostError(
-                    f"the host {host} cannot be loaded: the module {module!r}"
-                    f" has no {name!r}"
-                )
-            found = getattr(imported, name)
-            if not isinstance(found, Dispatch) and callable(found):
-                found = found()
-        except (PluginError, HostError):
-            raise
-        except Exception as exc:
-            raise HostError(
-                f"the host {host} cannot be loaded: {type(exc).__name__}: {exc}"
-            ) from exc
-        if not isinstance(found, Dispatch):
-            raise HostError(
-                f"{host} is not a Dispatch, nor a function that returns one"
-            )
-        return found
+        found = getattr(imported, name)
+        if not isinstance(found, Dispatch) and callable(found):
+            found = found()
+    except (PluginError, HostError):
+        raise
+    except Exception as exc:
+        raise HostError(
+            f"the host {host} cannot be loaded: {type(exc).__name__}: {exc}"
+        ) from exc
+    if not isinstance(found, Dispatch):
+        raise HostError(f"{host} is not a Dispatch, nor a function that returns one")
+    return found
 
 
 def _named(spec: str, what: str) -> Any:
@@ -197,7 +210,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     one.add_argument("which", nargs="?", default="plugin", choices=GUIDES)
     for name, text in (
         ("check", "report everything that is wrong with what an assistant reads"),
-        ("update", "write the generated files: skills/index.json, the contract"),
         ("help", "show help for a path"),
     ):
         one = sub.add_parser(name, help=text)
@@ -210,8 +222,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 action="store_true",
                 help="print what a path ending in ? answers",
             )
-        else:
-            one.add_argument("--contract", help="the file that pins the contract")
     one = sub.add_parser(
         "call",
         help="make a call as an assistant would: <tool> [<path>] [<key>=<value> ...]",
@@ -233,10 +243,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     found = settings()
+    stale = gone(found)
+    if stale:
+        print("\n".join(stale), file=sys.stderr)
+        return 1
     try:
-        dispatch = load(
-            args.host or found.get("host"), args.group or found.get("group") or GROUP
-        )
+        with _quiet(args.command == "check"):
+            dispatch = load(
+                args.host or found.get("host"),
+                args.group or found.get("group") or GROUP,
+            )
     except (PluginError, HostError) as exc:
         # each says what cannot be loaded and why
         print(exc, file=sys.stderr)
@@ -259,21 +275,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         except HostError as exc:
             print(exc, file=sys.stderr)
             return 1
-    pinned = args.contract or found.get("contract")
-    contract = Path(pinned) if pinned else None
     if not checks.plugins(dispatch.registry):
-        # before anything is written or compared: a contract pinned here
-        # would be emptied, and its difference would hide what is wrong
         print(checks.nothing_found(dispatch))
         return 1
-    if args.command == "update":
-        try:
-            for line in checks.update(dispatch, contract=contract):
-                print(line)
-        except ValueError as exc:
-            print(f"nothing was written:\n{exc}", file=sys.stderr)
-            return 1
-    wrong = checks.problems(dispatch, contract=contract)
+    wrong = checks.problems(dispatch)
     for line in wrong:
         print(line)
     if wrong:
