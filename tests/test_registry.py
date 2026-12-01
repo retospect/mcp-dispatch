@@ -1412,25 +1412,101 @@ def test_what_a_host_cannot_list():
         Registry([Tool("write", "x")])
 
 
-def test_a_plugin_that_cannot_be_loaded_stops_the_start(installed):
-    installed(Point("flipper", Flipper))
+HINT = (
+    "no call repairs it, and you cannot: tell the person that the operator of this"
+    " server has to look at its log"
+)
+
+
+def test_a_plugin_is_loaded_when_it_is_first_used_and_no_other_is(installed):
+    flipper, coins = Point("flipper", Flipper), Point("coins", Coins)
+    installed(flipper, coins)
     registry = Registry()
     registry.load_entry_points("anything")
-    assert "flipper" in registry.packages
-    # one that cannot be imported, and one whose class is not a plugin
-    installed(Point("flipper", Flipper), Point("gone", ImportError("no module x")))
-    with pytest.raises(PluginError) as caught:
-        Registry().load_entry_points("anything")
-    assert str(caught.value) == (
-        "the plugin 'gone' (gone:Plugin) cannot be loaded: no module x"
+    # found, by the names of their entry points, and not loaded
+    assert registry.names() == ["coins", "flipper", "skill"]
+    assert (flipper.loads, coins.loads) == (0, 0)
+    # a call for a path loads the package of that path
+    assert run(registry.resolve("get", {"path": "flipper/look", "thing": "coin"})) == (
+        "saw coin x1"
     )
-    assert isinstance(caught.value.__cause__, ImportError)
-    installed(Point("odd", dict))
-    with pytest.raises(PluginError, match=r"the plugin 'odd' .* is not a Plugin"):
-        Registry().load_entry_points("anything")
+    assert (flipper.loads, coins.loads) == (1, 0)
+    # so does help for one of its paths, and a second use loads nothing
+    assert isinstance(registry.resolve("get", {"path": "flipper/look/thing?"}), Help)
+    run(registry.resolve("get", {"path": "flipper/look", "thing": "cup"}))
+    assert (flipper.loads, coins.loads) == (1, 0)
 
 
-def test_a_plugin_whose_method_cannot_be_an_action_stops_the_start(installed):
+@pytest.mark.parametrize(
+    "ask",
+    [
+        lambda registry: registry.resolve("get", {"path": "?"}),
+        lambda registry: registry.resolve("search", {"q": "x"}),
+        lambda registry: registry.resolve("get", {"path": "skill/list"}).run(None),
+        lambda registry: registry.packages,
+        lambda registry: registry.skills,
+        lambda registry: registry.actions(),
+    ],
+    ids=[
+        "help for everything",
+        "a search",
+        "the skills",
+        "packages",
+        "skills",
+        "actions",
+    ],
+)
+def test_what_asks_for_everything_installed_loads_every_plugin_once(installed, ask):
+    flipper, coins = Point("flipper", Flipper), Point("coins", Coins)
+    installed(flipper, coins)
+    registry = Registry()
+    registry.load_entry_points("anything")
+    ask(registry)
+    ask(registry)
+    assert (flipper.loads, coins.loads) == (1, 1)
+    assert sorted(registry.packages) == ["coins", "flipper", "skill"]
+
+
+def test_a_plugin_that_cannot_be_loaded_answers_unavailable_and_stops_nothing(
+    installed, caplog
+):
+    gone = Point("gone", ImportError("no module x"))
+    installed(Point("flipper", Flipper), gone, Point("odd", dict))
+    registry = Registry()
+    registry.load_entry_points("anything")
+    assert registry.unavailable == {}
+    # the plugin that is in order answers, and nothing else was looked at
+    assert run(registry.resolve("get", {"path": "flipper/look", "thing": "coin"})) == (
+        "saw coin x1"
+    )
+    assert registry.unavailable == {} and gone.loads == 0
+    CALLS.clear()
+    # the one that cannot be imported refuses its calls, and help for them
+    said = "the plugin 'gone' (gone:Plugin) cannot be loaded: no module x"
+    for arguments in ({"path": "gone/look", "thing": "coin"}, {"path": "gone/?"}):
+        err = refused(registry, "get", arguments)
+        assert (err.code, err.message, err.hint) == (
+            "Unavailable",
+            "gone cannot be loaded on this server",
+            HINT,
+        )
+    # what is wrong is kept and logged, once: it is not loaded a second time
+    assert registry.unavailable == {"gone": said}
+    assert caplog.messages == [said] and gone.loads == 1
+    # asked for everything, the class that is no plugin is found as well
+    assert sorted(registry.packages) == ["flipper", "skill"]
+    assert sorted(registry.unavailable) == ["gone", "odd"]
+    assert "is not a Plugin class" in registry.unavailable["odd"]
+    assert registry.names() == ["flipper", "gone", "odd", "skill"]
+    # help for everything lists what answers
+    listed = registry.help("")
+    assert "- flipper: " in listed and "gone" not in listed and "odd" not in listed
+    # a package that is not installed is another matter
+    err = refused(registry, "get", {"path": "nowhere/look"})
+    assert (err.code, err.hint) == ("NotFound", "installed: flipper")
+
+
+def test_a_plugin_whose_method_cannot_be_an_action_is_unavailable(installed):
     class Slow(Plugin):
         """Slow."""
 
@@ -1439,13 +1515,60 @@ def test_a_plugin_whose_method_cannot_be_an_action_stops_the_start(installed):
             """Go."""
             return ""
 
+    CALLS.clear()
     installed(Point("slow", Slow))
-    with pytest.raises(PluginError) as caught:
-        Registry().load_entry_points("anything")
-    assert str(caught.value) == (
-        "the plugin 'slow' (slow:Plugin) cannot be loaded: slow/go is `async def`;"
-        " an action is a plain `def` that returns text"
+    registry = Registry()
+    registry.load_entry_points("anything")
+    assert refused(registry, "get", {"path": "slow/go"}).code == "Unavailable"
+    assert registry.unavailable == {
+        "slow": "the plugin 'slow' (slow:Plugin) cannot be loaded: slow/go is `async"
+        " def`; an action is a plain `def` that returns text"
+    }
+
+
+def test_a_plugin_tagged_for_a_tool_the_host_does_not_have_is_unavailable(installed):
+    CALLS.clear()
+    installed(Point("flipper", Flipper))
+    registry = Registry([Tool("read", "Reads.", writes=False)])
+    registry.load_entry_points("anything")
+    assert refused(registry, "read", {"path": "flipper/look"}).code == "Unavailable"
+    assert registry.unavailable["flipper"].startswith(
+        "the plugin 'flipper' (flipper:Plugin) cannot be loaded: flipper/"
     )
+    assert (
+        "which this host does not have; its tools are read"
+        in (registry.unavailable["flipper"])
+    )
+    # a class that is added by hand is looked at there and then
+    with pytest.raises(ValueError, match="which this host does not have"):
+        Registry([Tool("read", "Reads.", writes=False)]).register("flipper", Flipper)
+
+
+def test_two_calls_at_once_load_a_plugin_once(installed):
+    import threading
+    import time
+
+    class Slow(Point):
+        def load(self) -> Any:
+            time.sleep(0.05)
+            return super().load()
+
+    slow = Slow("flipper", Flipper)
+    installed(slow)
+    registry = Registry()
+    registry.load_entry_points("anything")
+    answers: list[str] = []
+
+    def call() -> None:
+        found = registry.resolve("get", {"path": "flipper/look", "thing": "coin"})
+        answers.append(run(found))
+
+    threads = [threading.Thread(target=call) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert answers == ["saw coin x1"] * 8 and slow.loads == 1
 
 
 def test_a_plugin_error_is_a_runtime_error_that_the_package_exports():
@@ -1476,11 +1599,12 @@ def test_an_entry_point_whose_name_another_class_has_taken_stops_the_start(insta
     installed(Point("flipper", Flipper))
     registry = Registry()
     registry.load_entry_points("anything")
-    installed(Point("flipper", Coins))
+    # known from the entry points alone, with no plugin loaded: it stops the start
+    installed(Point("flipper", Coins, "mint:Coins"))
     with pytest.raises(PluginError) as caught:
         registry.load_entry_points("anything")
     assert str(caught.value) == (
-        "the plugin 'flipper' (flipper:Plugin) cannot be loaded: package 'flipper'"
+        "the plugin 'flipper' (mint:Coins) cannot be loaded: package 'flipper'"
         " is registered already"
     )
     assert isinstance(registry.packages["flipper"].plugin, Flipper)

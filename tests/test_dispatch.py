@@ -129,22 +129,25 @@ def test_find_plugins_looks_in_the_group_the_host_names(monkeypatch):
     assert asked == ["mcp_dispatch.plugins", "lab.plugins", "nobody.plugins"]
 
 
-def test_a_plugin_that_cannot_be_loaded_stops_find_plugins(monkeypatch):
+def test_a_plugin_that_cannot_be_loaded_does_not_stop_the_host(monkeypatch):
     missing = ImportError("No module named 'attic'")
     installed(monkeypatch, {GROUP: [Point("shelf", Shelf), Point("attic", missing)]})
-    with pytest.raises(PluginError) as caught:
-        Dispatch().find_plugins()
-    assert str(caught.value) == (
-        "the plugin 'attic' (attic:Plugin) cannot be loaded: No module named 'attic'"
-    )
-    # as does one tagged for a tool this host does not have
+    dispatch = Dispatch()
+    # found by their names; none is loaded, so none can stop the start
+    assert dispatch.find_plugins() == ["attic", "shelf"]
+    assert dispatch.registry.unavailable == {}
+    said = "the plugin 'attic' (attic:Plugin) cannot be loaded: No module named 'attic'"
+    # the check is where it is found: it loads every plugin
+    assert problems(dispatch)[0] == said
+    assert dispatch.registry.unavailable == {"attic": said}
+    # as is one tagged for a tool this host does not have
     installed(monkeypatch, {GROUP: [Point("shelf", Shelf)]})
-    with pytest.raises(PluginError) as caught:
-        Dispatch([Tool("read", "Reads.", writes=False)]).find_plugins()
-    assert str(caught.value) == (
+    narrow = Dispatch([Tool("read", "Reads.", writes=False)])
+    assert narrow.find_plugins() == ["shelf"]
+    assert problems(narrow) == [
         "the plugin 'shelf' (shelf:Plugin) cannot be loaded: shelf/show is tagged"
         " for the tool 'get', which this host does not have; its tools are read"
-    )
+    ]
 
 
 def test_looking_for_the_plugins_a_second_time_finds_nothing_new(monkeypatch):

@@ -43,7 +43,7 @@ The first guide search loads `BAAI/bge-base-en-v1.5` and embeds the installed he
 
 ## The plugins
 
-`find_plugins()` adds every plugin installed under the entry point group (`Dispatch(group="my_host.plugins")` for a group of your own). `add("shelf", Shelf)` adds one class by hand. A plugin that cannot be loaded, or that is tagged for a tool you do not have, stops the start: a host that came up without it would answer "not installed" to calls that worked the day before.
+`find_plugins()` takes note of every plugin installed under the entry point group (`Dispatch(group="my_host.plugins")` for a group of your own). `add("shelf", Shelf)` adds one class by hand. A plugin that was found is loaded when it is first used: at the first call or help for one of its paths, or when everything installed is asked for (`?`, a search, the skills). One that cannot be loaded then, or that is tagged for a tool you do not have, does not stop the host: calls for its paths are answered `[error:Unavailable]`, and the log has the reason. Run `uv run mcp-dispatch check` when you deploy the host: it loads every plugin and returns 1 when one cannot be loaded.
 
 ## What an assistant is told first
 

@@ -100,7 +100,7 @@ The tag names the tool the action is called through:
 | `DESTROY` | removes something for good |
 | `SHARE` | gives someone access, changes it or takes it away |
 
-The question for `DESTROY` and `SHARE` is "can it be undone?", not "does it delete?". A tag that names a tool the host does not have stops the host from starting.
+The question for `DESTROY` and `SHARE` is "can it be undone?", not "does it delete?". A tag that names a tool the host does not have makes the whole package unavailable on that host; the check says so.
 
 The shape:
 
@@ -171,7 +171,7 @@ answers:
 - The header has `title` and `summary`, one line each, and `answers`: the questions the skill answers, at least one and better three to six, in the words of someone who does not know the answer yet. The search matches a question against these three, so they decide whether the skill is found.
 - No argument lists: the help has them. Say which calls, in which order, and why.
 - Write every example call as `<tool> {json}`, the JSON exactly as it is sent: each is read as JSON and checked against the signatures. A blank for the assistant to fill is a string, quotes included: `"book": "<the book's id>"`. A number or a yes/no has no blank: write a real value, `"count": 5`, and say in the sentence what it stands for. `"count": <how many>` is not JSON and fails the check.
-- Nothing is generated from a skill file and nothing is written beside it. A host reads the headers when it starts. A file it cannot read is left out there, and the check names it: run the check after adding or changing a skill.
+- Nothing is generated from a skill file and nothing is written beside it. A host reads the headers when it loads the package. A file it cannot read is left out there, and the check names it: run the check after adding or changing a skill.
 
 An assistant finds a skill with `search {"q": "lend a book", "t": "skill"}` and reads it with `get {"path": "skill/get", "name": "lend-a-book"}`.
 

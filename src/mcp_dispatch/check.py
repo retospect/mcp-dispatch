@@ -271,8 +271,10 @@ def problems(
     one line each; empty when nothing is. ``texts`` are texts of the host's
     own that name calls (see :func:`text_problems`)."""
     registry = dispatch.registry
-    out = []
-    for package in registry.packages.values():
+    packages = registry.packages  # asking for them loads every one
+    # a plugin that cannot be loaded: nothing of it can be checked
+    out = [registry.unavailable[name] for name in sorted(registry.unavailable)]
+    for package in packages.values():
         if not package.doc.summary:
             out.append(
                 f"{package.name}: the plugin class needs a docstring whose first"

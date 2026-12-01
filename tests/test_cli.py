@@ -387,17 +387,45 @@ def test_there_is_no_command_that_writes_and_no_flag_that_pins(arguments, capsys
     assert capsys.readouterr().out == ""
 
 
-def test_a_plugin_that_cannot_be_loaded_makes_every_command_return_1(installed, capsys):
+def test_a_plugin_that_cannot_be_loaded_fails_the_check_and_no_other_command(
+    stock, installed, capsys, caplog
+):
+    installed(stock=stock, gone=ImportError("No module named 'gone'"))
+    said = "the plugin 'gone' (gone:Plugin) cannot be loaded: No module named 'gone'"
+    # the check loads every plugin: this is where a host that is deployed finds it
+    assert cli.main(["check"]) == 1
+    assert lines(capsys) == [said, f"1{TO_FIX}"]
+    assert caplog.messages == []
+    # help is printed for what is in order, and the log has the line: a page
+    # of help names the skills and the kinds of every package, so it loads all
+    assert cli.main(["help", "--exact", "stock/"]) == 0
+    assert lines(capsys)[0].startswith("stock: ")
+    assert caplog.messages == [said]
+    caplog.clear()
+    assert cli.main(["help", "--exact"]) == 0
+    listed = "\n".join(lines(capsys))
+    assert "- stock: " in listed and "gone" not in listed
+    assert caplog.messages == [said]
+    # a call for a path of the plugin is refused as an assistant's is
+    caplog.clear()
+    assert cli.main(["call", "get", "gone/look"]) == 1
+    assert capsys.readouterr().out == (
+        "[error:Unavailable] gone cannot be loaded on this server\n"
+        "hint: no call repairs it, and you cannot: tell the person that the operator"
+        " of this server has to look at its log\n"
+    )
+    assert caplog.messages == [said]
+
+
+def test_a_plugin_that_cannot_be_loaded_alone_is_not_told_that_none_was_found(
+    installed, capsys
+):
     installed(stock=ImportError("No module named 'stock'"))
-    for command in ("check", "help"):
-        assert cli.main([command]) == 1
-        out, err = capsys.readouterr()
-        assert out == ""
-        # the error's own message, and no traceback
-        assert err == (
-            "the plugin 'stock' (stock:Plugin) cannot be loaded: No module named"
-            " 'stock'\n"
-        )
+    assert cli.main(["check"]) == 1
+    assert lines(capsys) == [
+        "the plugin 'stock' (stock:Plugin) cannot be loaded: No module named 'stock'",
+        f"1{TO_FIX}",
+    ]
 
 
 def test_the_check_runs_where_the_mcp_extra_is_not_installed(project):
@@ -794,17 +822,17 @@ def test_load_gives_the_host_a_project_names_or_one_of_what_is_installed(
     assert asked == ["lab.plugins"]
 
 
-def test_a_plugin_the_projects_host_cannot_load_returns_1_with_the_plugins_message(
+def test_a_plugin_the_projects_host_cannot_load_fails_its_check(
     project, installed, capsys
 ):
     installed(gone=ImportError("No module named 'gone'"))
     said = "the plugin 'gone' (gone:Plugin) cannot be loaded: No module named 'gone'"
-    for command in ("check", "help"):
-        assert cli.main([command, "--host", "labhost:found"]) == 1
-        assert capsys.readouterr() == ("", f"{said}\n")
-    with pytest.raises(PluginError) as caught:
-        cli.load("labhost:found", GROUP)
-    assert str(caught.value) == said
+    # the host itself is had: its plugins are loaded when they are used
+    dispatch = cli.load("labhost:found", GROUP)
+    assert dispatch.registry.names() == ["gone", "skill"]
+    assert dispatch.registry.unavailable == {}
+    assert cli.main(["check", "--host", "labhost:found"]) == 1
+    assert lines(capsys) == [said, f"1{TO_FIX}"]
 
 
 def test_check_help_and_guide_never_import_fastembed(project):

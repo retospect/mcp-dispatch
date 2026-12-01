@@ -2,8 +2,14 @@
 reflection.
 
 The tools are the host's: it hands the registry its list (tags.py), and an
-action is tagged with the name of one of them. A tag that names a tool the
-host does not have stops the start, as does any plugin that cannot be loaded.
+action is tagged with the name of one of them.
+
+A plugin that is found through its entry point is loaded when it is first
+used: at the first call or help for one of its paths, or when everything
+installed is asked for (``?``, a search, the skills). One that cannot be
+loaded then, or is tagged for a tool the host does not have, does not stop
+the host: its paths answer ``Unavailable``, the log has the reason, and the
+check, run when the host is deployed, names it.
 
 ``resolve(tool, arguments)`` takes what arrived on one of the tools. The
 reserved key ``path`` says where the call goes; every other key is a flat
@@ -39,6 +45,7 @@ import json
 import logging
 import math
 import re
+import threading
 import typing
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -52,7 +59,13 @@ from pydantic import TypeAdapter, ValidationError
 from mcp_dispatch import lenient, tables
 from mcp_dispatch import skills as skill_files
 from mcp_dispatch.docs import Doc, parse
-from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError, PluginError
+from mcp_dispatch.errors import (
+    BAD_INPUT,
+    NOT_FOUND,
+    UNAVAILABLE,
+    DispatchError,
+    PluginError,
+)
 from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import (
     SEARCH,
@@ -404,9 +417,34 @@ class Registry:
         #: the first tool that only reads
         self.read_tool = reading[0]
         self.tools[SEARCH] = Tool(SEARCH, search or SEARCH_DESCRIPTION, writes=False)
-        self.packages: dict[str, Package] = {}
-        self.skills: dict[str, Skill] = {}
+        self._packages: dict[str, Package] = {}
+        self._skills: dict[str, Skill] = {}
+        #: plugins found through their entry points and not loaded yet
+        self._pending: dict[str, Any] = {}
+        #: the entry point each such package came from, as it is written
+        self._found: dict[str, str] = {}
+        #: the packages that could not be loaded, each with what is wrong
+        self.unavailable: dict[str, str] = {}
+        # calls come in on several threads: a package is loaded once
+        self._loading = threading.RLock()
         self.register(SKILL_PACKAGE, skill_files.skills_plugin(self.read_tool))
+
+    @property
+    def packages(self) -> dict[str, Package]:
+        """Every package, by name. Asking for them loads those that were not
+        used yet: a call for one path loads one package (:meth:`package`)."""
+        self._load_all()
+        return self._packages
+
+    @property
+    def skills(self) -> dict[str, Skill]:
+        """Every skill, by name, of every package: asking loads them all."""
+        self._load_all()
+        return self._skills
+
+    def names(self) -> list[str]:
+        """The names of the packages installed here, loaded or not."""
+        return sorted({*self._packages, *self._pending, *self.unavailable})
 
     @property
     def host_tools(self) -> list[Tool]:
@@ -423,7 +461,7 @@ class Registry:
         """Reflect a plugin class under ``name``, the first part of its paths."""
         if not _NAME_RE.match(name):
             raise ValueError(f"a package name is lower case, a-z 0-9 _ -: {name!r}")
-        if name in self.packages:
+        if name in self._packages or name in self._pending:
             raise ValueError(f"package {name!r} is registered already")
         if name == SEARCH_PATH:
             raise ValueError(f"{SEARCH_PATH!r} is the search, not a package")
@@ -457,30 +495,59 @@ class Registry:
             for problem in problems:
                 log.warning("a skill is left out: %s", problem)
         for skill in found:
-            if skill.name in self.skills:
+            if skill.name in self._skills:
                 raise ValueError(
                     f"package {name!r}: a skill called {skill.name!r} exists already"
-                    f" (from {self.skills[skill.name].package!r})"
+                    f" (from {self._skills[skill.name].package!r})"
                 )
-        self.packages[name] = package
-        self.skills.update({skill.name: skill for skill in found})
+        self._packages[name] = package
+        self._skills.update({skill.name: skill for skill in found})
         return package
 
     def load_entry_points(self, group: str = GROUP) -> None:
-        """Register every plugin installed under ``group``. One that cannot be
-        loaded stops the start: a host that came up without it would answer
-        "not installed here" to calls that worked the day before."""
+        """Take note of every plugin installed under ``group``. None is loaded
+        here: an entry point's name is the package, and its class is loaded
+        when the package is first used. What can be known without loading
+        stops the start: a name that is no package's name, and one name for
+        two plugins."""
         for ep in sorted(entry_points(group=group), key=lambda e: e.name):
-            try:
-                plugin_cls = ep.load()
-                known = self.packages.get(ep.name)
-                if known is not None and type(known.plugin) is plugin_cls:
-                    continue  # found before: looking twice adds nothing
-                self.register(ep.name, plugin_cls)
-            except Exception as exc:
+            name = ep.name
+            if self._found.get(name) == ep.value:
+                continue  # found before: looking twice adds nothing
+            wrong = None
+            if not _NAME_RE.match(name):
+                wrong = f"a package name is lower case, a-z 0-9 _ -: {name!r}"
+            elif name == SEARCH_PATH:
+                wrong = f"{SEARCH_PATH!r} is the search, not a package"
+            elif name in self._packages or name in self._found:
+                wrong = f"package {name!r} is registered already"
+            if wrong:
                 raise PluginError(
-                    f"the plugin {ep.name!r} ({ep.value}) cannot be loaded: {exc}"
-                ) from exc
+                    f"the plugin {name!r} ({ep.value}) cannot be loaded: {wrong}"
+                )
+            self._pending[name] = ep
+            self._found[name] = ep.value
+
+    def _load(self, name: str) -> None:
+        """Load one package that was found and not used yet. One that cannot
+        be loaded is kept in ``unavailable`` with what is wrong, and logged."""
+        with self._loading:
+            ep = self._pending.pop(name, None)
+            if ep is None:
+                return  # loaded meanwhile, by another call
+            try:
+                self.register(name, ep.load())
+            except Exception as exc:
+                said = f"the plugin {name!r} ({ep.value}) cannot be loaded: {exc}"
+                self.unavailable[name] = said
+                log.error("%s", said)
+
+    def _load_all(self) -> None:
+        # always through the lock: a package another call is loading right now
+        # is no longer pending and not yet there
+        with self._loading:
+            for name in sorted(self._pending):
+                self._load(name)
 
     # ------------------------------------------------------------------ lookup
 
@@ -494,7 +561,17 @@ class Registry:
         ]
 
     def package(self, name: str) -> Package:
-        found = self.packages.get(name)
+        """One package, loaded if this is its first use; no other is."""
+        if name in self._found and name not in self._packages:
+            self._load(name)  # waits where another call is loading it
+        found = self._packages.get(name)
+        if found is None and name in self.unavailable:
+            raise DispatchError(
+                UNAVAILABLE,
+                f"{name} cannot be loaded on this server",
+                hint="no call repairs it, and you cannot: tell the person that the"
+                " operator of this server has to look at its log",
+            )
         if found is None:
             shown = ", ".join(p.name for p in self.shown())
             raise DispatchError(

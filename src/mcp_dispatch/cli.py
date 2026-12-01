@@ -85,13 +85,13 @@ def gone(found: dict[str, Any]) -> list[str]:
 
 
 @contextmanager
-def _quiet(quiet: bool) -> Iterator[None]:
-    """While the check loads a host, what the library logs as a warning is not
-    printed: the check prints each as a problem."""
+def _quiet() -> Iterator[None]:
+    """While the check runs, what the library would log is not printed: a
+    skill that is left out, a plugin that cannot be loaded. The check prints
+    each as a problem."""
     log = logging.getLogger("mcp_dispatch")
     before = log.level
-    if quiet:
-        log.setLevel(logging.ERROR)
+    log.setLevel(logging.CRITICAL)
     try:
         yield
     finally:
@@ -100,8 +100,9 @@ def _quiet(quiet: bool) -> Iterator[None]:
 
 def load(host: str | None, group: str) -> Dispatch:
     """The host to look at: the one a project names, or the standard tools
-    with every plugin installed under ``group``. ``PluginError`` for a plugin
-    that cannot be loaded, ``HostError`` for a host that cannot be had."""
+    with every plugin installed under ``group``. No plugin is loaded here: it
+    is when it is first used. ``PluginError`` for an entry point that cannot
+    be taken, ``HostError`` for a host that cannot be had."""
     if host is None:
         dispatch = Dispatch(group=group)
         dispatch.find_plugins()
@@ -248,11 +249,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("\n".join(stale), file=sys.stderr)
         return 1
     try:
-        with _quiet(args.command == "check"):
-            dispatch = load(
-                args.host or found.get("host"),
-                args.group or found.get("group") or GROUP,
-            )
+        dispatch = load(
+            args.host or found.get("host"), args.group or found.get("group") or GROUP
+        )
     except (PluginError, HostError) as exc:
         # each says what cannot be loaded and why
         print(exc, file=sys.stderr)
@@ -275,10 +274,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         except HostError as exc:
             print(exc, file=sys.stderr)
             return 1
-    if not checks.plugins(dispatch.registry):
-        print(checks.nothing_found(dispatch))
-        return 1
-    wrong = checks.problems(dispatch)
+    with _quiet():
+        # the check is where every plugin is loaded, whatever was used so far
+        registry = dispatch.registry
+        if not checks.plugins(registry) and not registry.unavailable:
+            print(checks.nothing_found(dispatch))
+            return 1
+        wrong = checks.problems(dispatch)
     for line in wrong:
         print(line)
     if wrong:

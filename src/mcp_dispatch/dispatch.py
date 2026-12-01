@@ -72,11 +72,14 @@ class Dispatch:
     # ------------------------------------------------------------- the plugins
 
     def find_plugins(self) -> list[str]:
-        """Add every plugin installed under the entry point group and return
-        their names. One that cannot be loaded stops the start."""
-        before = set(self.registry.packages)
+        """Take note of every plugin installed under the entry point group
+        and return their names. None is loaded yet: a package is loaded when
+        it is first used, and one that cannot be loaded then answers
+        ``Unavailable`` (``mcp-dispatch check`` finds it when the host is
+        deployed)."""
+        before = set(self.registry.names())
         self.registry.load_entry_points(self.group)
-        return sorted(set(self.registry.packages) - before)
+        return sorted(set(self.registry.names()) - before)
 
     def add(self, name: str, plugin: type[Plugin]) -> None:
         """Add one plugin class by hand, under ``name``, the first part of

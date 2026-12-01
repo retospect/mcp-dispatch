@@ -1,10 +1,12 @@
 """The exception the dispatcher raises for a call it refuses, and how it reads
-to the caller; and the one for a plugin that cannot be loaded."""
+to the caller; and the one for a plugin that cannot be installed."""
 
 from __future__ import annotations
 
 BAD_INPUT = "BadInput"
 NOT_FOUND = "NotFound"
+#: a package that is installed and cannot be used on this server
+UNAVAILABLE = "Unavailable"
 
 
 class DispatchError(Exception):
@@ -28,5 +30,8 @@ class DispatchError(Exception):
 
 
 class PluginError(RuntimeError):
-    """A plugin that cannot be loaded. It stops the host from starting; the
-    message names the plugin and what is wrong with it."""
+    """A plugin whose entry point cannot be taken: its name is no package's
+    name, or two plugins have one name. That is known without loading it and
+    stops the host from starting; the message names the plugin and what is
+    wrong. A plugin that cannot be loaded does not raise this: it is found
+    when it is first used, and by the check (``Registry.unavailable``)."""

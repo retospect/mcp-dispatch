@@ -72,10 +72,14 @@ class Point:
     """An entry point, as far as the registry looks at one: what it loads is a
     plugin class, or the error that loading it raises."""
 
-    def __init__(self, name: str, loaded: Any) -> None:
-        self.name, self.value, self.loaded = name, f"{name}:Plugin", loaded
+    def __init__(self, name: str, loaded: Any, value: str | None = None) -> None:
+        self.name, self.loaded = name, loaded
+        #: as the entry point is written: two plugins never have the same
+        self.value = value or f"{name}:Plugin"
+        self.loads = 0  # how often its class was asked for
 
     def load(self) -> Any:
+        self.loads += 1
         if isinstance(self.loaded, Exception):
             raise self.loaded
         return self.loaded
