@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0 (not released; the branch `one-source`)
+
+One source for each fact (`docs/services.md`, part 8). This release breaks what 0.2 published.
+
+- **An action can be a plain function.** A plugin class names modules, `modules = (handlers,)`, and every tagged function those modules define is an action: `def name(call, *, ...)`. The registry holds the function itself, so a test that calls it runs what the dispatcher runs. Methods of the class are actions as before.
+- **Nothing is generated.** A host reads a plugin's skills from the skill files. Gone: `skills/index.json`, `mcp-dispatch update`, `skills_from` of `Registry`, `Dispatch` and `build_registry`, `check.update`. Delete the `index.json` files; nothing reads them.
+- **Nothing is pinned.** Gone: `Registry.contract()`, `--contract`, and `contract` under `[tool.mcp-dispatch]`, which the command line refuses with what to do. What is lost: a default or a type that changes and that no test asserts.
+- **A plugin is loaded when it is first used.** `find_plugins()` takes note of the entry points and loads nothing. A call or help for a path loads that package; `?`, a search, the skills and any page of help load them all, once.
+- **A plugin that cannot be loaded no longer stops the host.** Calls for its paths answer `[error:Unavailable]`, the log has the reason, `Registry.unavailable` keeps it, and `mcp-dispatch check` returns 1 for it. Run the check when a host is deployed. `PluginError` is now raised only for what the entry points alone show: a name that is no package's name, one name for two plugins.
+- **A skill file that cannot be read** is left out by a running host with a line in the log, and is a problem of the check.
+- **The check walks as an assistant does**: `?`, the search, each package, each action, each argument, with every page of help made. `check.integrity({"shelf": Shelf})` is the same check for a package's own tests, with no host and nothing installed. `problems(dispatch, texts=...)` also checks the calls a host names in texts of its own.
+- **Fixed:** an argument whose type has no JSON schema (a `Callable`) registered, and help for its action then raised. It now stops the registration and is named.
+- Not tried with assistants yet: the `Unavailable` refusal and the sentences of both guides that changed (`AGENTS.md`, "Known and open").
+
 ## 0.2.0 (29 Nov 2026)
 
 How-to guides are found by meaning, and `help` prints tables for a person.

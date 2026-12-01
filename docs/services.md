@@ -1,6 +1,6 @@
 # Services for plugins
 
-One specification for what was discussed with Reto on 29 Nov 2026: what a plugin may need beyond its own code, how a host provides it, and what changes in Reticula. Nothing of it is built. It replaces `docs/secret-store.md` of the same day, whose content is part 3 here, changed where Reto ruled. Part 8 and the first half of part 5 were added on 1 Dec 2026, after a review of how Reticula uses the library; what was tried and measured for them was run that day on Reto's laptop against 0.2.0, with scripts that were not kept.
+One specification for what was discussed with Reto on 29 Nov 2026: what a plugin may need beyond its own code, how a host provides it, and what changes in Reticula. Of it, part 8 is built in this library, on the branch `one-source` (see the end of part 8); nothing else is. It replaces `docs/secret-store.md` of the same day, whose content is part 3 here, changed where Reto ruled. Part 8 and the first half of part 5 were added on 1 Dec 2026, after a review of how Reticula uses the library; what was tried and measured for them was run that day on Reto's laptop against 0.2.0, with scripts that were not kept.
 
 Read for it, as source: this library; Reticula (`db/pool.py`, `db/migrate.py`, `keystore.py`, `host.py`, the search lane, migrations 0002, 0003, 0302, `docs/format.md`); precis-mcp (`secrets.py`, `secret_status.py`, `users.py`, `kind_gate.py`, `cli/secret.py`, migrations 0059, 0111, 0239, 0248, 0285, `docs/reference/schema.md`); precis-static (`README.md`, "What stayed"). Nothing was run against a live precis. What is marked "tried" or "measured" was run on 29 Nov 2026 in a throwaway Postgres 17.12 (the image `pgvector/pgvector:pg17`) on Reto's laptop; `docs/services-tried.sql` is what was run, with what each step gave, and runs again in about two minutes.
 
@@ -364,8 +364,8 @@ Tried on 1 Dec 2026 against 0.2.0, with scripts that were thrown away:
 
 - What the registry reads from a function it holds for the life of the process. The function cannot change while the process runs, so nothing can go stale, and nothing is written. Reto: "I feel we can cache the tools for reticula/? when we ask for it but it is not necessary."
 - An entry point's name is the package. Its class is loaded, and its functions read, at the first call or help for a path of that package. "For a system like precis, we only use a tiny set of the functionality at one point, so, lazy loading seems fine."
-- `?` loads every package: it prints a line for each.
-- A search loads none. The store answers it (part 5), and a hit names its package, which is loaded when the hit is opened.
+- `?` loads every package: it prints a line for each. So does any other page of help, as it was built: a page names the skills that use an action and the kinds each package finds, and both are known only with every package loaded. A call for a path is what loads one package alone.
+- A search will load none once the store answers it (part 5): a hit names its package, which is loaded when the hit is opened. Until then a search asks each package's own search and so loads them all.
 - A package that cannot be loaded answers its first call with a refusal that says so. It no longer stops the host. This changes the rule "Fail loudly at the start" of `AGENTS.md`, and in part 1 the first point of "What the registry does": `bind` runs at the first use of a package, and `mcp-dispatch status` runs it for all of them when the host is deployed.
 
 Measured on 1 Dec 2026 on Reto's laptop, Reticula's plugin on 0.2.0:
@@ -388,6 +388,18 @@ So what loading later saves is the import of a package, not the reading of its f
 **What a plugin's tests are.** They call its functions and say what those do. How a call is resolved, repaired, answered with help or refused is tested in this library and not again in a plugin or a host. So is whether skills are found by the questions they answer: "the baseclass will validate recall in general, we don't need to do embedding tests in the children." One thing is then tested nowhere: two skills of one package that answer the same question. If it is wanted it is one more line of the check.
 
 What a host still tests is its own: the transaction of a call, what is committed and rolled back, its record of calls, who may read.
+
+**Built** on the branch `one-source` of this library on 1 Dec 2026, each step with its tests and the check clean (614 tests; 645 before, of which about 75 tested the index, the updater and the contract):
+
+- the function as the action (`Plugin.modules`); methods of the class are actions as before, since point 13 is open;
+- skills read from their files; the index, `mcp-dispatch update` and `skills_from` gone;
+- the pinned contract gone; a `contract` that is still named under `[tool.mcp-dispatch]` is refused with what to do, since a setting that was ignored would look as if it still pinned something;
+- the walk, `check.integrity(plugins)` for a package's own tests, and `problems(dispatch, texts=...)` for the calls a host names in texts of its own;
+- a plugin loaded at its first use; one that cannot be loaded answers `[error:Unavailable] <package> cannot be loaded on this server`, is logged, and fails the check.
+
+Found on the way: an argument whose type has no JSON schema (a `Callable`) registered in 0.2.0, and help for its action then raised; the check stopped with a traceback. Such a type now stops the registration and is named.
+
+Not done there: the plugin guide does not say that an action can be a function (point 13 first); the `Unavailable` refusal and the changed sentences of both guides are not tried with assistants (`AGENTS.md`, "Known and open"); over MCP a call is resolved on the event loop, so the first use of a plugin that is slow to import holds the other calls for that long, once.
 
 **What changes in Reticula**, beside part 6:
 

@@ -18,17 +18,17 @@ uv run mcp-dispatch guide host     # the guide for a host
 
 ```
 src/mcp_dispatch/
-  tags.py        Plugin, @action, @searches, Tool, standard_tools: what a plugin author imports; no dependencies
-  errors.py      DispatchError and how it reads to the caller; PluginError, a plugin that cannot be loaded
-  registry.py    Registry: the tools, the packages, resolve(tool, arguments) -> Help | Bound, argument checks from type hints, the search, help, contract()
-  skills.py      skill files (header, body), the generated index, the search over skills, the built-in package `skill`
+  tags.py        Plugin (and its `modules`), @action, @searches, Tool, standard_tools: what a plugin author imports; no dependencies
+  errors.py      DispatchError and how it reads to the caller; PluginError, an entry point that cannot be taken
+  registry.py    Registry: the tools, the packages, resolve(tool, arguments) -> Help | Bound, argument checks from type hints, the search, help; a plugin found through its entry point is loaded at its first use
+  skills.py      skill files (header, body), read when a package is registered; the search over skills, the built-in package `skill`
   docs.py        Google docstrings read into their parts
   lenient.py     JSON sent as text, read with repairs
   dispatch.py    Dispatch: a host in a few lines (tools, plugins, the initial message, the server)
   mcp_tools.py   the tools as an MCP server shows them (`register` and the annotations need the extra `mcp`; the schemas do not)
-  check.py       problems(dispatch), update(dispatch): what `mcp-dispatch check` and `update` do
+  check.py       problems(dispatch), what `mcp-dispatch check` does: every action and skill, and a walk through every page of help; integrity(plugins), the same for a package's own tests
   command.py     a call made without a client: the words of a command line as arguments, `answer(registry, tool, arguments, run)`
-  cli.py         the command line: guide, check, update, help, call
+  cli.py         the command line: guide, check, help, call
   trials.py      run_session: one headless assistant session with the tools it is given, its transcript read into calls and counts; what a project's trial kit builds on
   agent_instructions/   plugin.md, host.md: the guides, shipped in the wheel and printed by `mcp-dispatch guide`
 tests/
@@ -38,7 +38,8 @@ trials/          the library's own kit: trials of its guides with assistants tha
 ## Rules
 
 - **One way to do a thing.** No aliases for arguments, no second form of a call. A wrong form is refused with the right one in the hint.
-- **Fail loudly at the start.** A plugin that cannot be loaded, a tag for a tool the host does not have, a skill index that does not list the files that are there: each stops the host. Nothing is logged and skipped.
+- **One source for each fact.** What an assistant is told about an action is read from the function: its tag, signature, type hints and docstring. Nothing is generated from them and nothing is pinned in a file; a copy would need a test that keeps it in step (`docs/services.md`, part 8).
+- **Found when the host is deployed, not when it is loaded.** A plugin is loaded when it is first used. One that cannot be loaded, or is tagged for a tool the host does not have, answers `Unavailable` and is logged; a skill file that cannot be read is left out and logged. Neither stops the host. `mcp-dispatch check` loads every plugin and returns 1 for each: a host runs it when it is deployed, and a package's own tests run `check.integrity`. What is known without loading a plugin still stops the start: a name that is no package's name, one name for two plugins, a host without a tool that only reads.
 - **The texts are the interface.** The guides, the tools' default descriptions, the help that `registry.py` prints, every error message and hint are read by an assistant that acts on them. A change to one is tried with fresh assistants before it is merged (`trials/README.md`), and judged against the text it replaces in the same batch.
 - **An error says what to do.** Every problem the check prints names the place and the change. Every `DispatchError` that can name the right call does.
 - **Core has two dependencies**, pydantic and fastembed. Import fastembed inside the model loader. `mcp` is an extra; import it inside the functions that need it.
@@ -51,6 +52,8 @@ trials/          the library's own kit: trials of its guides with assistants tha
 A result object (text, tables, hints, what to store); storing what an action returns; one ranked list across packages in a search without `t` (packages answer one after the other); plugin tables and migrations; a contract version a plugin states; in the trial runner, a mock server made from a registry (a session can be ended after its first answered call, against a real server) and clients other than Claude Code.
 
 Specified and not built (`docs/services.md`): needs and providers, so that a plugin says what it needs and a host provides it; and the services on top, each a package of its own (one Postgres database with a schema for each module, secrets and settings, things and links, the index). It would answer points 2 and 3 below, and "one ranked list across packages" above.
+
+Built from that specification on the branch `one-source` and not released: its part 8, one source for each fact (`CHANGELOG.md`, 0.3.0).
 
 ## What a host like precis needs that is not here
 
@@ -88,3 +91,6 @@ Found by the passes that wrote the tests (28 Nov 2026) and left as they are; non
 - A session of the trial runner leaves the client's own copy of the conversation under `~/.claude/projects/`, one directory per working directory of a run.
 - Tried by a host and not here: Reticula's trial kit (its `trials/`) ran 1,530 scenario runs over this library on 29 Nov 2026. What it found about the library's own texts: a tool called `search` draws the first call (the host guide now says so), and how-to guides are read far more often as skills than they were as notes of the host.
 - Not tried with assistants (`trials/README.md`): the host guide; the check's message for an example that is not JSON, which no run of round one came to see; every message added on 28 Nov 2026 by the two test passes; `mcp-dispatch call`.
+- Not tried with assistants, from the branch `one-source` (1 Dec 2026): the refusal `[error:Unavailable] <package> cannot be loaded on this server` and its hint; in the plugin guide, that nothing is generated from a skill file, the commands of section 5 without `update`, and what a tag for a missing tool does; in the host guide, when a plugin is loaded and what the check is for; the message for a `contract` that is still named in `[tool.mcp-dispatch]`. The plugin guide does not yet say that an action can be a plain function of a module (`Plugin.modules`): whether the method form stays beside it is open (`docs/services.md`, point 13).
+- Over MCP a call is resolved on the event loop, so the first use of a plugin that is slow to import holds the server's other calls for as long as the import takes, once.
+- A page of help names the skills that use an action and the kinds every package finds, so asking for any page loads every plugin. Only a call for a path loads one plugin alone. A search loads them all until there is a store that answers it (`docs/services.md`, part 5).
