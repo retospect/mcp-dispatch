@@ -13,18 +13,25 @@ from mcp_dispatch import (
     CREATE,
     GET,
     Dispatch,
+    Help,
     Plugin,
+    Registry,
     Tool,
     action,
     searches,
 )
+from mcp_dispatch import check as check_module
 from mcp_dispatch.check import (
     MAX_DOC,
     MAX_SUMMARY,
+    help_paths,
+    integrity,
     nothing_found,
     plugins,
     problems,
     summary,
+    text_problems,
+    walk,
 )
 from tests.helpers import shipping, write_skill
 
@@ -927,3 +934,161 @@ def test_a_host_without_plugins_is_told_where_a_plugin_is_listed():
     # the check itself finds nothing wrong with such a host: the command line
     # says this in place of `ok`
     assert problems(Dispatch()) == problems(Dispatch(group="lab.plugins")) == []
+
+
+# --- the walk: every page of help, asked for as an assistant asks --------------
+
+
+def walked() -> Dispatch:
+    """The toy with an action of two arguments and a search."""
+
+    def go(self: Any, call: Any, *, thing: str, times: int = 1) -> str:
+        return thing
+
+    go.__doc__ = GOOD.replace(
+        'e.g. "coin".\n', 'e.g. "coin".\n    times: How often, e.g. 2.\n'
+    )
+    return toy(go=action(GET)(go), find=searches(["thing"])(find(FOUND)))
+
+
+def test_the_check_asks_for_every_page_of_help_from_the_top_down():
+    registry = walked().registry
+    assert help_paths(registry) == [
+        "",
+        "search",
+        "skill/",
+        "skill/get",
+        "skill/get/name",
+        "skill/list",
+        "toy/",
+        "toy/go",
+        "toy/go/thing",
+        "toy/go/times",
+    ]
+    # each is a page a call for help is answered with
+    for path in help_paths(registry):
+        assert isinstance(registry.resolve("get", {"path": f"{path}?"}), Help)
+    assert walk(registry) == [] and problems(walked()) == []
+
+
+def test_a_host_with_nothing_to_search_is_not_asked_for_the_help_of_the_search():
+    registry = toy(go=action(GET)(look(GOOD))).registry
+    assert "search" not in help_paths(registry)
+    assert walk(registry) == []
+
+
+def test_the_walk_goes_through_the_hosts_own_tool_that_reads():
+    tools = [Tool("write", "Writes."), Tool("read", "Reads.", writes=False)]
+    dispatch = Dispatch(tools)
+    dispatch.add("toy", type("Toy", (Plugin,), {"go": action("read")(look(GOOD))}))
+    assert dispatch.registry.read_tool == "read"
+    assert walk(dispatch.registry) == []
+
+
+def test_a_page_of_help_that_cannot_be_made_is_a_problem(monkeypatch):
+    dispatch = walked()
+    lines = Registry._action_lines
+
+    def torn(self: Registry, page: Any, action: Any) -> None:
+        if action.path == "toy/go":
+            raise RuntimeError("the page tore")
+        lines(self, page, action)
+
+    monkeypatch.setattr(Registry, "_action_lines", torn)
+    said = 'get {"path": "toy/go?"} cannot be answered: RuntimeError: the page tore'
+    assert walk(dispatch.registry) == [said]
+    # the other pages were asked for all the same, and the check has the line
+    assert said in problems(dispatch)
+
+
+def test_a_page_of_help_that_is_refused_or_empty_is_a_problem(monkeypatch):
+    registry = walked().registry
+    monkeypatch.setattr(check_module, "help_paths", lambda registry: ["toy/went"])
+    assert walk(registry) == [
+        'get {"path": "toy/went?"} is refused: toy has no action \'went\''
+    ]
+    monkeypatch.setattr(check_module, "help_paths", lambda registry: ["toy/go"])
+    monkeypatch.setattr(Registry, "help", lambda self, path: " \n")
+    assert walk(registry) == ['get {"path": "toy/go?"} is answered with no help']
+
+
+# --- the texts of a host that name calls ----------------------------------------
+
+
+def test_the_calls_a_host_names_in_its_own_texts_are_checked():
+    dispatch = walked()
+    registry = dispatch.registry
+    good = {
+        "the starter": f"Begin with {EXAMPLE}. Then {SOUGHT}.",
+        # in a host's own text a call for help is a call to name
+        "the first message": 'To see what there is: get {"path": "?"}',
+    }
+    assert text_problems(registry, good) == []
+    assert problems(dispatch, texts=good) == []
+    wrong = {
+        "the starter": 'First get {"path": "toy/went"}, then get {"path": "toy/go"}.',
+        "the first message": 'Look: get {"path": "toy/go", "thing": coin}',
+    }
+    assert text_problems(registry, wrong) == [
+        'the starter: get {"path": "toy/went"} is not a call that is accepted: toy'
+        " has no action 'went'",
+        'the starter: get {"path": "toy/go"} is not a call that is accepted:'
+        " toy/go: `thing` is missing",
+        'the first message: the example `get {"path": "toy/go", "thing": coin}` is'
+        " not JSON: Expecting value at `coin}`",
+    ]
+    # they come last, after what is wrong with the packages
+    assert problems(dispatch, texts=wrong)[-3:] == text_problems(registry, wrong)
+    assert text_problems(registry, {}) == []
+
+
+# --- the check for a package's own tests ----------------------------------------
+
+
+def test_a_package_hands_its_plugin_classes_to_the_check_and_needs_no_host(stock):
+    assert integrity({"stock": stock}) == []
+    rough = type("Rough", (Plugin,), {"go": action(GET)(look("Look."))})
+    found = integrity({"stock": stock, "rough": rough})
+    assert found[0] == (
+        "rough: the plugin class needs a docstring whose first line says what the"
+        " package is for"
+    )
+    assert all(line.startswith("rough") for line in found) and len(found) > 1
+
+
+def test_the_check_of_a_package_is_never_passed_by_checking_nothing():
+    with pytest.raises(ValueError) as caught:
+        integrity({})
+    assert str(caught.value) == (
+        "no plugin was handed over, so nothing would be checked:"
+        ' integrity({"<package>": <the plugin class>})'
+    )
+
+
+def test_a_package_written_for_a_host_with_tools_of_its_own_names_them():
+    tools = [Tool("read", "Reads.", writes=False), Tool("write", "Writes.")]
+    doc = GOOD.replace("get {", "read {")
+    plugin = type(
+        "Toy", (Plugin,), {"__doc__": "A toy.", "go": action("read")(look(doc))}
+    )
+    assert integrity({"toy": plugin}, tools=tools) == []
+    # on the standard tools it is a plugin tagged for a tool that is not there
+    with pytest.raises(ValueError, match="tagged for the tool 'read'"):
+        integrity({"toy": plugin})
+
+
+def test_a_package_hands_over_the_texts_it_ships_that_name_calls(stock):
+    assert integrity({"stock": stock}, texts={"README": "No call."}) == []
+    assert integrity(
+        {"stock": stock}, texts={"README": 'Then get {"path": "stock/look"}.'}
+    ) == [
+        'README: get {"path": "stock/look"} is not a call that is accepted: stock'
+        " has no action 'look'"
+    ]
+
+
+def test_the_check_of_a_package_loads_no_model(stock, monkeypatch):
+    # the fixture of this suite fails any test that loads the real model; a
+    # search without a kind in a skill is resolved by words
+    text = 'Find it first: search {"q": "the last box of gloves"}'
+    assert integrity({"stock": stock}, texts={"README": text}) == []

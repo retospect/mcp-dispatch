@@ -482,6 +482,21 @@ def test_a_method_that_yields_is_refused_when_it_is_registered():
     assert "slow" not in registry.packages
 
 
+def test_a_type_that_cannot_be_written_as_json_stops_the_registration():
+    def go(self: Any, call: Any, *, then: Callable[[], int]) -> str:
+        """Go."""
+        return ""
+
+    with pytest.raises(TypeError) as caught:
+        Registry().register("odd", type("Odd", (Plugin,), {"go": action(GET)(go)}))
+    # found when the plugin is loaded, not when an assistant asks for help
+    assert str(caught.value) == (
+        "odd/go: the type of then, collections.abc.Callable[[], int], cannot be"
+        " written as a JSON schema; an argument is one JSON key of the call: a"
+        " str, int, float, bool, a list or dict of those, a Literal"
+    )
+
+
 def test_a_default_of_a_number_that_json_has_is_taken():
     def go(self: Any, call: Any, *, ratio: float = 1e308, low: float = -0.0) -> str:
         """Go."""

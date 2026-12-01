@@ -10,6 +10,18 @@ what to change; an empty list means the plugins are fit to ship. Run it in CI
     def test_the_plugins_are_documented():
         assert problems(my_dispatch) == []
 
+A package's own tests hand over its plugin classes and need no host::
+
+    from mcp_dispatch.check import integrity
+
+    def test_the_package_is_fit_to_ship():
+        assert integrity({"shelf": Shelf}) == []
+
+The check walks as an assistant does: it asks for ``?``, then the help of each
+package, each action and each argument, and has every page made. It runs when
+a package is released, as that test, and when a host is deployed, on what is
+installed there (``mcp-dispatch check``).
+
 Nothing is generated and nothing is pinned in a file: the check reads the
 functions and the skill files that a running host reads.
 """
@@ -18,6 +30,7 @@ from __future__ import annotations
 
 import inspect
 import json
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from mcp_dispatch import skills as skill_files
@@ -25,14 +38,19 @@ from mcp_dispatch.dispatch import Dispatch
 from mcp_dispatch.errors import DispatchError
 from mcp_dispatch.registry import (
     KIND_KEY,
+    PATH_KEY,
+    SEARCH_PATH,
     SKILL_PACKAGE,
     Action,
     Bound,
+    Help,
     Package,
     Param,
     Registry,
+    sorted_by_name,
 )
 from mcp_dispatch.skills import Skill
+from mcp_dispatch.tags import Plugin, Tool
 
 MAX_SUMMARY = 100  # characters of a docstring's first line (its first paragraph)
 MAX_DOC = 2000  # characters of one action's docstring
@@ -187,9 +205,71 @@ def skill_problems(registry: Registry, package: Package) -> list[str]:
     return out
 
 
-def problems(dispatch: Dispatch) -> list[str]:
+def help_paths(registry: Registry) -> list[str]:
+    """Every path an assistant can ask help for, without its question mark,
+    from the top down: everything installed, the search, each package, each
+    of its actions, each of their arguments."""
+    paths = [""]
+    if registry.searchers():
+        paths.append(SEARCH_PATH)
+    for package in sorted_by_name(registry.packages):
+        paths.append(f"{package.name}/")
+        for action in sorted_by_name(package.actions):
+            paths.append(action.path)
+            paths += [f"{action.path}/{p.name}" for p in action.params]
+    return paths
+
+
+def walk(registry: Registry) -> list[str]:
+    """Ask for help as an assistant does, page by page, and say which page is
+    not answered. Every page is made: one that cannot be would otherwise be
+    found by the assistant that asks for it."""
+    out = []
+    for path in help_paths(registry):
+        arguments = {PATH_KEY: f"{path}?"}
+        asked = _shown(registry.read_tool, arguments)
+        try:
+            found = registry.resolve(registry.read_tool, arguments)
+        except DispatchError as exc:
+            out.append(f"{asked} is refused: {exc.message}")
+            continue
+        except Exception as exc:
+            out.append(f"{asked} cannot be answered: {type(exc).__name__}: {exc}")
+            continue
+        if not isinstance(found, Help) or not found.text.strip():
+            out.append(f"{asked} is answered with no help")
+    return out
+
+
+def text_problems(registry: Registry, texts: Mapping[str, str]) -> list[str]:
+    """What is wrong with the calls a host names in texts of its own (what it
+    tells a client first, an instruction it ships): each ``<tool> {json}`` in
+    them is a call that is accepted, or help. ``texts`` is each text by what
+    it is called in a problem's line."""
+    out = []
+    for name, text in texts.items():
+        try:
+            calls = list(registry.example_calls(text))
+        except ValueError as exc:
+            out.append(f"{name}: {exc}")
+            continue
+        for tool, arguments in calls:
+            try:
+                registry.resolve(tool, arguments)
+            except DispatchError as exc:
+                out.append(
+                    f"{name}: {_shown(tool, arguments)} is not a call that is"
+                    f" accepted: {exc.message}"
+                )
+    return out
+
+
+def problems(
+    dispatch: Dispatch, *, texts: Mapping[str, str] | None = None
+) -> list[str]:
     """Everything that is wrong with what a host's plugins show an assistant,
-    one line each; empty when nothing is."""
+    one line each; empty when nothing is. ``texts`` are texts of the host's
+    own that name calls (see :func:`text_problems`)."""
     registry = dispatch.registry
     out = []
     for package in registry.packages.values():
@@ -204,11 +284,34 @@ def problems(dispatch: Dispatch) -> list[str]:
         for action in sorted(published, key=lambda a: a.name):
             out += action_problems(registry, action)
         out += skill_problems(registry, package)
+    out += walk(registry)
     try:
         dispatch.initial_message  # noqa: B018  (raises when it is too long)
     except ValueError as exc:
         out.append(str(exc))
+    out += text_problems(registry, texts or {})
     return out
+
+
+def integrity(
+    plugins: Mapping[str, type[Plugin]],
+    *,
+    tools: Sequence[Tool] | None = None,
+    texts: Mapping[str, str] | None = None,
+) -> list[str]:
+    """The check for a package's own tests: its plugin classes by the names
+    they are installed under, on a host with the standard tools, or with
+    ``tools`` where they are written for a host with tools of its own. No
+    entry point is looked up and nothing has to be installed."""
+    if not plugins:
+        raise ValueError(
+            "no plugin was handed over, so nothing would be checked:"
+            ' integrity({"<package>": <the plugin class>})'
+        )
+    dispatch = Dispatch(tools, skill_search="words")
+    for name, plugin in plugins.items():
+        dispatch.add(name, plugin)
+    return problems(dispatch, texts=texts)
 
 
 def plugins(registry: Registry) -> list[Package]:

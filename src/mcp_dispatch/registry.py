@@ -341,6 +341,15 @@ def _reflect(package: str, name: str, fn: Callable[..., Any], tag: Tag) -> Actio
         if p.name not in hints:
             raise TypeError(f"{where}: {p.name} needs a type hint")
         adapter = TypeAdapter(hints[p.name])
+        try:
+            adapter.json_schema()
+        except Exception as exc:
+            # found here, not when an assistant asks for help and gets none
+            raise TypeError(
+                f"{where}: the type of {p.name}, {hints[p.name]!r}, cannot be"
+                " written as a JSON schema; an argument is one JSON key of the"
+                " call: a str, int, float, bool, a list or dict of those, a Literal"
+            ) from exc
         default = _json_default(where, p, adapter)
         params.append(Param(p.name, adapter, default, doc.args.get(p.name, "")))
     return Action(
