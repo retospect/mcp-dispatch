@@ -21,13 +21,15 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "fastembed>=0.9.1",
     "pydantic>=2.7",
 ]
 
 [project.optional-dependencies]
 # What a host needs to serve the tools over MCP (Dispatch.server, Dispatch.mount).
 mcp = ["mcp>=1.30,<2"]
+# What guide search by meaning needs (skill_search="meaning", the default of
+# Dispatch and Registry). Without it a search matches by words and says so.
+meaning = ["fastembed>=0.9.1"]
 
 [project.scripts]
 mcp-dispatch = "mcp_dispatch.cli:main"
@@ -39,6 +41,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "mcp>=1.30,<2",
+    "fastembed>=0.9.1",
 ]
 
 [project.urls]

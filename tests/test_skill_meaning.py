@@ -1,5 +1,6 @@
 """Skill searches through the host and the search tool, with a private model fake."""
 
+import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -12,6 +13,7 @@ import pytest
 
 from mcp_dispatch import Dispatch, Registry
 from mcp_dispatch import _skill_meaning as meaning
+from mcp_dispatch._skill_meaning import _load as load_the_model
 from mcp_dispatch.command import answer
 from mcp_dispatch.skills import Skill
 from tests.test_registry_skills import Catalogue
@@ -223,6 +225,31 @@ def test_a_search_without_the_model_answers_by_words_and_says_so_once(monkeypatc
         assert ("- lend " in said) == found
         assert f"books for {q}" in said
     assert calls == ["load"]
+
+
+def test_a_search_without_the_extra_meaning_answers_by_words_and_says_so(
+    monkeypatch,
+):
+    # fastembed is not installed: the import in the loader raises ImportError
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    monkeypatch.setattr(meaning, "_load", load_the_model)
+    with pytest.raises(ImportError):
+        load_the_model()
+    registry = Registry()
+    registry.skills["lend"] = guide("lend", "Lend books")
+    note = "Guide search used shared words because the meaning model was unavailable."
+    said = search(registry, "lend", t="skill")
+    assert said.startswith("- lend ") and said.splitlines().count(note) == 1
+    assert search(registry, "borrow", t="skill").startswith("No skill matches")
+
+
+def test_a_search_for_words_never_looks_for_fastembed(monkeypatch):
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    monkeypatch.setattr(meaning, "_load", load_the_model)
+    registry = Registry(skill_search="words")
+    registry.skills["lend"] = guide("lend", "Lend books")
+    said = search(registry, "lend", t="skill")
+    assert said.startswith("- lend ") and "unavailable" not in said
 
 
 def test_other_hosts_share_a_failed_load_and_search_recovers_after_the_wait(

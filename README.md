@@ -20,7 +20,7 @@ What you get:
 
 - **A small first read.** Five tool descriptions and a short first message, however many actions are installed.
 - **One switch per risk.** A client that lets an assistant read without asking, and asks before it deletes or shares, needs four settings.
-- **Guide search.** Describe a task in your own words to find guides by meaning. By default, the first search over installed guides loads the model.
+- **Guide search.** Describe a task in your own words to find guides by meaning. With the extra `meaning`, the first search over installed guides loads the model.
 - **Plugins.** A package adds its actions by listing one class under an entry point. The host finds it when it starts.
 - **A command line that falls out of it.** `mcp-dispatch call create shelf/add title=Dune` makes the same call without a client, and `mcp-dispatch help --exact shelf/add` prints what an assistant would read about it.
 - **Interface text that is checked.** `mcp-dispatch check` fails when an action is not documented in full, when an example call is not one the action accepts, or when a how-to guide names a call that no longer exists.
@@ -53,7 +53,7 @@ dispatch.add_initial_message(SKILL_SEARCH)
 dispatch.server("bookshelf").run()
 ```
 
-Install with `pip install "mcp-dispatch[mcp]"` for a host, `pip install mcp-dispatch` for a plugin.
+Install with `pip install "mcp-dispatch[mcp]"` for a host, `pip install mcp-dispatch` for a plugin. Search for guides by meaning needs `pip install "mcp-dispatch[mcp,meaning]"`; without it, guides are found by shared words.
 
 ## State
 
