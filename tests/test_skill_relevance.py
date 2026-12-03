@@ -10,7 +10,8 @@ import pytest
 from mcp_dispatch import Registry
 from mcp_dispatch import _skill_meaning as meaning
 from mcp_dispatch.command import answer
-from mcp_dispatch.skills import UNASKED, Skill, _words
+from mcp_dispatch.index import MemoryIndex, words
+from mcp_dispatch.skills import KIND, UNASKED, Skill
 from tests.test_registry_skills import Catalogue
 
 DATA = Path(__file__).with_name("data")
@@ -112,15 +113,19 @@ def test_an_unrelated_search_for_guides_is_told_that_none_matches(cached_registr
 @pytest.mark.real_model
 def test_the_bars_hold_what_was_measured_when_they_were_set(cached_registry):
     """Run with -m real_model -s to print the calibration table."""
-    vectors = meaning.SkillVectors()
+    index = MemoryIndex()
     skills = tuple(cached_registry.skills.values())
+    for s in skills:
+        for piece, text in enumerate((s.title, s.summary, *s.answers)):
+            index.put(s.package, KIND, s.name, text, piece)
     right, wrong, unrelated, long_unrelated = [], [], [], []
     first = named = 0
     for name, qs in QUESTIONS.items():
         for q in qs:
-            scores = vectors.scores(skills, q)
-            assert scores is not None
-            enough_words = len(_words(q)) >= meaning.UNASKED_WORDS
+            close = index.closest(q)
+            assert close is not None
+            scores = [close[s.package, KIND, s.name][1] for s in skills]
+            enough_words = len(words(q)) >= meaning.UNASKED_WORDS
             if name == "unrelated":
                 unrelated.append(max(scores))
                 if enough_words:

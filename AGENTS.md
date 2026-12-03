@@ -21,7 +21,9 @@ src/mcp_dispatch/
   tags.py        Plugin (and its `modules`), @action, @searches, Tool, standard_tools: what a plugin author imports; no dependencies
   errors.py      DispatchError and how it reads to the caller; PluginError, an entry point that cannot be taken
   registry.py    Registry: the tools, the packages, resolve(tool, arguments) -> Help | Bound, argument checks from type hints, the search, help; a plugin found through its entry point is loaded at its first use
-  skills.py      skill files (header, body), read when a package is registered; the search over skills, the built-in package `skill`
+  skills.py      skill files (header, body), read when a package is registered; the guides as a kind of the store in memory and the bars a guide has to clear; the built-in package `skill`
+  index.py       the one search's store in memory: MemoryIndex with put, remove, search over things of any kind and their pieces, by meaning or by words; `Registry.index`
+  _skill_meaning.py   the model, which the process owns, and the bars measured for it
   docs.py        Google docstrings read into their parts
   lenient.py     JSON sent as text, read with repairs
   dispatch.py    Dispatch: a host in a few lines (tools, plugins, the initial message, the server)
@@ -53,7 +55,7 @@ A result object (text, tables, hints, what to store); storing what an action ret
 
 Specified and not built (`docs/services.md`): needs and providers, so that a plugin says what it needs and a host provides it; and the services on top, each a package of its own (one Postgres database with a schema for each module, secrets and settings, things and links, the index). It would answer points 2 and 3 below, and "one ranked list across packages" above.
 
-Built from that specification on the branch `one-source` and not released: its part 8, one source for each fact (`CHANGELOG.md`, 0.3.0).
+Built from that specification on the branch `one-source` and not released: its part 8, one source for each fact, and the first step of its part 5, the store in memory that the search for guides now goes through (`CHANGELOG.md`, 0.3.0). The store in Postgres, the handle a plugin gets and the one ranked list across packages are not built.
 
 ## What a host like precis needs that is not here
 
@@ -92,5 +94,6 @@ Found by the passes that wrote the tests (28 Nov 2026) and left as they are; non
 - Tried by a host and not here: Reticula's trial kit (its `trials/`) ran 1,530 scenario runs over this library on 29 Nov 2026. What it found about the library's own texts: a tool called `search` draws the first call (the host guide now says so), and how-to guides are read far more often as skills than they were as notes of the host.
 - Not tried with assistants (`trials/README.md`): the host guide; the check's message for an example that is not JSON, which no run of round one came to see; every message added on 28 Nov 2026 by the two test passes; `mcp-dispatch call`.
 - Not tried with assistants, from the branch `one-source` (1 Dec 2026): the refusal `[error:Unavailable] <package> cannot be loaded on this server` and its hint; the refusal `[error:Unavailable] <path> was written for another server: it needs <name>, which a call here does not have`; in the plugin guide, that nothing is generated from a skill file, the commands of section 5 without `update`, and what a tag for a missing tool does; in the host guide, when a plugin is loaded and what the check is for; the message for a `contract` that is still named in `[tool.mcp-dispatch]`. The plugin guide does not yet say that an action can be a plain function of a module (`Plugin.modules`), nor that what stands before its `*` is handed over by name, nor that a package's tests run every shown call once: whether the method form stays beside the function is open (`docs/services.md`, point 13).
+- The store in memory (`index.py`) is the registry's and no guide names it. Taken by the builder and not ruled (`docs/services.md`, part 5, "Built"): piece 0 of a thing is its title and piece 1 the line a hit shows; the bar below which a match is noise is the store's, the .47 measured on guides, for every kind; a plugin can reach the store as `self.registry.index`, and nothing stops it from putting a person's text there (point 17). A search holds the store's lock while the model works, so a second search of that host waits for it.
 - Over MCP a call is resolved on the event loop, so the first use of a plugin that is slow to import holds the server's other calls for as long as the import takes, once.
 - A page of help names the skills that use an action and the kinds every package finds, so asking for any page loads every plugin. Only a call for a path loads one plugin alone. A search loads them all until there is a store that answers it (`docs/services.md`, part 5).

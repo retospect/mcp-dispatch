@@ -1,6 +1,6 @@
 # Services for plugins
 
-One specification for what was discussed with Reto on 29 Nov 2026: what a plugin may need beyond its own code, how a host provides it, and what changes in Reticula. Of it, part 8 is built in this library, on the branch `one-source` (see the end of part 8); nothing else is. It replaces `docs/secret-store.md` of the same day, whose content is part 3 here, changed where Reto ruled. Part 8 and the first half of part 5 were added on 1 Dec 2026, after a review of how Reticula uses the library; what was tried and measured for them was run that day on Reto's laptop against 0.2.0, with scripts that were not kept.
+One specification for what was discussed with Reto on 29 Nov 2026: what a plugin may need beyond its own code, how a host provides it, and what changes in Reticula. Of it, part 8 and the first step of part 5, the store in memory, are built in this library, on the branch `one-source` (see the end of part 8, and "Built" in part 5); nothing else is. It replaces `docs/secret-store.md` of the same day, whose content is part 3 here, changed where Reto ruled. Part 8 and the first half of part 5 were added on 1 Dec 2026, after a review of how Reticula uses the library; what was tried and measured for them was run that day on Reto's laptop against 0.2.0, with scripts that were not kept.
 
 Read for it, as source: this library; Reticula (`db/pool.py`, `db/migrate.py`, `keystore.py`, `host.py`, the search lane, migrations 0002, 0003, 0302, `docs/format.md`); precis-mcp (`secrets.py`, `secret_status.py`, `users.py`, `kind_gate.py`, `cli/secret.py`, migrations 0059, 0111, 0239, 0248, 0285, `docs/reference/schema.md`); precis-static (`README.md`, "What stayed"). Nothing was run against a live precis. What is marked "tried" or "measured" was run on 29 Nov 2026 in a throwaway Postgres 17.12 (the image `pgvector/pgvector:pg17`) on Reto's laptop; `docs/services-tried.sql` is what was run, with what each step gave, and runs again in about two minutes.
 
@@ -266,6 +266,22 @@ So there is one interface, the one below (`put`, `remove`, `search`), and two st
 Measured on 1 Dec 2026 on Reto's laptop, with the model files on the machine: the model loads in 351 ms; the 37 texts of Reticula's six skills are embedded in 340 ms, 9 ms a text; one question in 8 ms; their vectors are 111 kB as 32-bit numbers. At that rate the 300 skills of a host like precis take about 17 s at the first search. That figure is reckoned, not measured. A host with the Postgres store can index what its packages ship when it is deployed, and pay it once.
 
 **The first step** needs no service and no decision: the skill search becomes the store in memory behind this interface, and every answer of a search stays as it is, to the character. So no text changes and nothing is to be tried with assistants; the library's tests of the skill search say whether it holds.
+
+**Built** on the branch `one-source` (1 Dec 2026), the first step and no more: `index.py`, the store in memory (`MemoryIndex`), which a registry has as `Registry.index`.
+
+- `put(package, kind, ref, text, piece=0)`, `remove(package, kind, ref)` and `search(q, package=None, kind=None, limit=10)`, which returns the hits as they are listed below. The store takes the package by name and no call: the handle that binds a package and takes the call is part 1, and the store has no "who may read".
+- A guide is a thing of its package, of the kind `skill`, with its file's name as `ref`; its pieces are its title, its summary and each line of `answers`. The guides are put when their package is registered and brought in step before each search for guides, since the registry holds them in a dict that a host or a test may add to. A piece is embedded at the first search that needs it, and again only when its text changes.
+- What is the guides' own stays with them (`skills.py`): the bar beside other packages (above .62, within .10 of the best, two words, three at most), the line that says the model could not be used, and what an answer looks like.
+- The store matches by meaning, or by words where it is set up for words or its model cannot be used, and a search says which (`Hits.by`). The rule for words is the one of the skill search, said for any thing: a word in the ref or the title counts three, in the line one, in the best matching of the other pieces two.
+
+Taken by the builder, not ruled:
+
+- **Piece 0 is the title and piece 1 the line a hit shows.** The store in Postgres reads what a thing is called from its stub (part 4); here there is none. It keeps `put` as it is specified, and the table above holds as it stands. The other way is a title and a line handed to `put`.
+- **The bar below which a match is noise is the store's**, as the cut of a model is in Reticula's search lane. It is the .47 that was measured on guides, and it now holds for any kind that is put.
+- **`closest(q, package=None, kind=None)`**: every thing with its closest piece and how close, with no bar applied. The test that measures the bars needs it, and so does a host that sets bars of its own.
+- **Nothing is exported from the package and no guide names the store.** A plugin can reach it as `self.registry.index`; what may be put into it is open (point 17).
+
+How it was proved: the tests of the skill search pass as they were, but for the one that measures the bars, which read the vectors through a class that is gone (`SkillVectors`). 4,480 answers were compared between the tree before and after, to the character: 280 searches (the 196 of `tests/data`, every title, summary and answer of its 13 guides, and a few of one word or none), each as a plain search, as a search for guides, with `limit` 2 and through `best_skills`, by meaning with the model and by words, alone and beside another package. None differs. Reticula's suite on this tree: 3,761 passed, 6 skipped, as before. The script that compared was not kept.
 
 What is not decided is under "Ruled, and open": tags (14), where skills live on a host that has both stores (15), a thing that is deleted (16), what may be put into the store in memory (17), the model (18).
 

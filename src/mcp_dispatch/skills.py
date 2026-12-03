@@ -29,20 +29,20 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from mcp_dispatch._skill_meaning import (
-    ASKED_SIMILARITY,
     UNASKED_SIMILARITY,
     UNASKED_WITHIN,
     UNASKED_WORDS,
-    SkillVectors,
 )
 from mcp_dispatch.errors import NOT_FOUND, DispatchError
+from mcp_dispatch.index import MemoryIndex, words
 from mcp_dispatch.tags import (
     CREATE,
     DESTROY,
@@ -61,52 +61,12 @@ if TYPE_CHECKING:
 #: the tools whose calls are looked for in a text unless a registry says
 #: which it has (``Registry.example_calls``)
 STANDARD_NAMES = (GET, CREATE, DESTROY, SHARE, SEARCH)
-_WORD_RE = re.compile(r"[a-z0-9]+")
 _KEY_RE = re.compile(r"^([A-Za-z][\w-]*):(.*)$")
 #: a skill's name, which is its file's: it is asked for in lower case
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 NAME_RULE = (
     "a skill's name is its file's name: lower case words with hyphens (a-z, 0-9,"
     " - and _), e.g. lend-a-book.md"
-)
-# words that say nothing about which skill is meant
-_STOP = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "can",
-        "do",
-        "does",
-        "for",
-        "from",
-        "how",
-        "i",
-        "in",
-        "is",
-        "it",
-        "my",
-        "of",
-        "on",
-        "or",
-        "the",
-        "this",
-        "to",
-        "what",
-        "when",
-        "where",
-        "which",
-        "who",
-        "why",
-        "with",
-        "you",
-        "your",
-    }
 )
 
 
@@ -332,64 +292,45 @@ def example_calls(
 # ------------------------------------------------------------------ the search
 
 
-def _words(text: str) -> set[str]:
-    return set(_WORD_RE.findall(text.lower())) - _STOP
-
-
-def _word_score(skill: Skill, asked: set[str]) -> int:
-    return (
-        3 * len(asked & _words(f"{skill.name} {skill.title}"))
-        + 2 * max((len(asked & _words(a)) for a in skill.answers), default=0)
-        + len(asked & _words(skill.summary))
-    )
-
-
-def rank(skills: Iterable[Skill], q: str) -> list[Skill]:
-    """The skills that match a task said in plain words, best first. A word in
-    the name or title counts three, in the best matching answer two, in the
-    summary one."""
-    asked = _words(q)
-    scored = []
-    for skill in skills:
-        score = _word_score(skill, asked)
-        if score:
-            scored.append((score, skill))
-    scored.sort(key=lambda pair: (-pair[0], pair[1].name))
-    return [skill for _, skill in scored]
-
-
 #: the kind a search names to ask for the guides alone
 KIND = "skill"
 #: how many guides a search for something else names at most
 UNASKED = 3
 
-
-def fits(skills: Iterable[Skill], q: str) -> list[Skill]:
-    """The skills that fit a task well enough to be named in a search that
-    did not ask for skills: those that share two words with it, best first.
-    One shared word is too little: a search for notes about a hub would
-    bring every guide that has "hub" in its name."""
-    asked = _words(q)
-    return [
-        skill
-        for skill in rank(skills, q)
-        if len(
-            asked
-            & _words(" ".join((skill.name, skill.title, skill.summary, *skill.answers)))
-        )
-        >= 2
-    ]
-
-
 _FALLBACK = "Guide search used shared words because the meaning model was unavailable."
 
 
 class _SkillSearch:
-    def __init__(self, mode: Literal["meaning", "words"]) -> None:
-        if mode not in ("meaning", "words"):
-            raise ValueError(f'skill_search must be "meaning" or "words", got {mode!r}')
-        self.words_only = mode == "words"
-        self._vectors = SkillVectors()
+    """The guides as a kind of the store in memory (index.py), and the bars a
+    guide has to clear to be named. A guide is a thing of its package, of the
+    kind ``skill``, with its file's name as ref; its pieces are its title, its
+    summary and each of its ``answers``."""
+
+    def __init__(self, index: MemoryIndex) -> None:
+        self.index = index
+        self.words_only = index.by == "words"
+        #: the guides as they were put into the store, by package and name
+        self._put: dict[tuple[str, str], Skill] = {}
+        self._lock = threading.Lock()
+
+    def keep(self, guides: Iterable[Skill]) -> dict[tuple[str, str], Skill]:
+        """Bring the store in step with the guides installed now. The
+        registry holds them, in a dict that a host or a test may add to: so
+        this is done when a package is registered and before each search for
+        guides, and the store is no second list to maintain."""
+        now = {(s.package, s.name): s for s in guides}
+        with self._lock:
+            for key in [k for k, s in self._put.items() if now.get(k) != s]:
+                self.index.remove(key[0], KIND, key[1])
+                del self._put[key]
+            for key, skill in now.items():
+                if key in self._put:
+                    continue
+                texts = (skill.title, skill.summary, *skill.answers)
+                for piece, text in enumerate(texts):
+                    self.index.put(skill.package, KIND, skill.name, text, piece)
+                self._put[key] = skill
+        return now
 
     def matches(
         self, skills: Iterable[Skill], q: str, *, beside: bool = False
@@ -400,34 +341,40 @@ class _SkillSearch:
         guides = tuple(skills)
         if not guides or not q.strip():
             return [], ""
-        if not self.words_only:
-            words = _words(q)
-            if beside and len(words) < UNASKED_WORDS:
-                # a word alone is close to every guide that has it: say
-                # nothing, and do not load the model for it
-                return [], ""
-            bar = UNASKED_SIMILARITY if beside else ASKED_SIMILARITY
-            scores = self._vectors.scores(guides, q)
-            if scores is not None:
-                if beside:
-                    bar = max(bar, max(scores) - UNASKED_WITHIN)
-                ranked = sorted(
-                    (
-                        (s, score)
-                        for s, score in zip(guides, scores, strict=True)
-                        if score > bar
-                    ),
-                    key=lambda pair: (
-                        -pair[1],
-                        -_word_score(pair[0], words),
-                        pair[0].name,
-                    ),
+        asked = words(q)
+        if beside and not self.words_only and len(asked) < UNASKED_WORDS:
+            # a word alone is close to every guide that has it: say
+            # nothing, and do not load the model for it
+            return [], ""
+        put = self.keep(guides)
+        hits = self.index.search(q, kind=KIND, limit=None)
+        found = [
+            (put[h.package, h.ref], h.score) for h in hits if (h.package, h.ref) in put
+        ]
+        if hits.by == "meaning":
+            if beside and found:
+                bar = max(UNASKED_SIMILARITY, found[0][1] - UNASKED_WITHIN)
+                found = [pair for pair in found if pair[1] > bar][:UNASKED]
+            return [skill for skill, _ in found], ""
+        if beside:
+            # one shared word is too little: a search for notes about a hub
+            # would bring every guide that has "hub" in its name
+            found = [
+                (s, score)
+                for s, score in found
+                if len(
+                    asked & words(" ".join((s.name, s.title, s.summary, *s.answers)))
                 )
-                if beside:
-                    ranked = ranked[:UNASKED]
-                return [s for s, _ in ranked], ""
-        found = fits(guides, q) if beside else rank(guides, q)
-        return found, "" if self.words_only else _FALLBACK
+                >= 2
+            ]
+        return [skill for skill, _ in found], "" if self.words_only else _FALLBACK
+
+
+def rank(skills: Iterable[Skill], q: str) -> list[Skill]:
+    """The skills that match a task said in plain words, best first. A word in
+    the name or title counts three, in the best matching answer two, in the
+    summary one."""
+    return _SkillSearch(MemoryIndex("words")).matches(skills, q)[0]
 
 
 def line(skill: Skill) -> str:

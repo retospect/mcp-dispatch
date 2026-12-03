@@ -66,6 +66,7 @@ from mcp_dispatch.errors import (
     DispatchError,
     PluginError,
 )
+from mcp_dispatch.index import MemoryIndex
 from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import (
     SEARCH,
@@ -470,7 +471,14 @@ class Registry:
         search: str | None = None,
         skill_search: Literal["meaning", "words"] = "meaning",
     ) -> None:
-        self._skill_search = skill_files._SkillSearch(skill_search)
+        if skill_search not in ("meaning", "words"):
+            raise ValueError(
+                f'skill_search must be "meaning" or "words", got {skill_search!r}'
+            )
+        #: the store in memory behind the one search (index.py): the how-to
+        #: guides are its first kind
+        self.index = MemoryIndex(skill_search)
+        self._skill_search = skill_files._SkillSearch(self.index)
         self.skill_problems: list[str] = []
         self.tools: dict[str, Tool] = {}
         for tool in standard_tools() if tools is None else tools:
@@ -578,6 +586,7 @@ class Registry:
                 )
         self._packages[name] = package
         self._skills.update({skill.name: skill for skill in found})
+        self._skill_search.keep(self._skills.values())
         return package
 
     def load_entry_points(self, group: str = GROUP) -> None:
@@ -907,9 +916,9 @@ class Registry:
             return bound
         if len(bound) == 1:
             skills[0].params[KIND_KEY] = skill_files.KIND
-        elif not skill_files.fits(
-            self.skills.values(), q if isinstance(q, str) else ""
-        ):
+        elif not self._skill_search.matches(
+            self.skills.values(), q if isinstance(q, str) else "", beside=True
+        )[0]:
             return [b for b in bound if b.action.package != SKILL_PACKAGE]
         return bound
 

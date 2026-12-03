@@ -1,18 +1,12 @@
-"""The process owns the model. Each registry owns its skill vectors."""
+"""The process owns the model. Each store in memory owns its vectors (index.py)."""
 
 from __future__ import annotations
 
 import os
 from collections.abc import Callable
-from itertools import islice
-from math import sumprod
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from mcp_dispatch.skills import Skill
 
 _MODEL = "BAAI/bge-base-en-v1.5"
 _QUERY = "Represent this sentence for searching relevant passages: "
@@ -72,29 +66,22 @@ class _Runtime:
 _runtime = _Runtime()
 
 
-class SkillVectors:
-    def __init__(self) -> None:
-        self._skills: tuple[Skill, ...] = ()
-        self._vectors: list[list[list[float]]] = []
-
-    def scores(self, skills: tuple[Skill, ...], q: str) -> list[float] | None:
-        with _runtime.lock:
-            if monotonic() < _runtime.retry_at:
-                return None
-            try:
-                if _runtime.embed is None:
-                    _runtime.embed = _load()
-                if skills != self._skills:
-                    headers = [(s.title, s.summary, *s.answers) for s in skills]
-                    vectors = iter(_runtime.embed([t for h in headers for t in h]))
-                    self._vectors = [list(islice(vectors, len(h))) for h in headers]
-                    self._skills = skills
-                (query,) = _runtime.embed([_QUERY + q])
-            except Exception:
-                # A missing file or an unusable ONNX session can first show
-                # up during inference. Other registries share the retry wait.
-                _runtime.embed = None
-                _runtime.retry_at = monotonic() + _RETRY_SECONDS
-                return None
-            vectors_by_skill = self._vectors
-        return [max(sumprod(query, v) for v in group) for group in vectors_by_skill]
+def embedded(texts: list[str], q: str) -> tuple[list[list[float]], list[float]] | None:
+    """The vectors of ``texts`` and of the question ``q``, one caller at a
+    time. None while the model cannot be used: it is tried again after
+    ``_RETRY_SECONDS``, by every store of the process."""
+    with _runtime.lock:
+        if monotonic() < _runtime.retry_at:
+            return None
+        try:
+            if _runtime.embed is None:
+                _runtime.embed = _load()
+            vectors = _runtime.embed(texts) if texts else []
+            (query,) = _runtime.embed([_QUERY + q])
+        except Exception:
+            # A missing file or an unusable ONNX session can first show
+            # up during inference. Other registries share the retry wait.
+            _runtime.embed = None
+            _runtime.retry_at = monotonic() + _RETRY_SECONDS
+            return None
+    return vectors, query
