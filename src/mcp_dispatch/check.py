@@ -48,7 +48,6 @@ from mcp_dispatch.registry import (
     KIND_KEY,
     PATH_KEY,
     SEARCH_PATH,
-    SKILL_PACKAGE,
     Action,
     Bound,
     Help,
@@ -176,9 +175,10 @@ def action_problems(registry: Registry, action: Action) -> list[str]:
         )
     out += _example(registry, action)
     size = len(inspect.getdoc(action.fn) or "")
-    if size > MAX_DOC:
+    limit = MAX_DOC if registry.doc_limit is None else registry.doc_limit
+    if size > limit:
         out.append(
-            f"{where}: the docstring is {size} characters; at most {MAX_DOC}."
+            f"{where}: the docstring is {size} characters; at most {limit}."
             " What an assistant needs only sometimes goes into a skill"
         )
     return out
@@ -396,6 +396,8 @@ def integrity(
     texts: Mapping[str, str] | None = None,
     call: Make = _NO_CALL,
     refusals: tuple[type[BaseException], ...] = (),
+    builtin_skills: bool = True,
+    doc_limit: int | None = None,
 ) -> list[str]:
     """The check for a package's own tests: its plugin classes by the names
     they are installed under, on a host with the standard tools, or with
@@ -404,13 +406,19 @@ def integrity(
 
     With ``call``, every call that is shown to an assistant is also run once
     (:func:`run_problems`): give a function that returns what the host hands
-    to a call, ``call=lambda: store``."""
+    to a call, ``call=lambda: store``. ``builtin_skills`` and ``doc_limit`` are
+    the host's (:class:`Dispatch`)."""
     if not plugins:
         raise ValueError(
             "no plugin was handed over, so nothing would be checked:"
             ' integrity({"<package>": <the plugin class>})'
         )
-    dispatch = Dispatch(tools, skill_search="words")
+    dispatch = Dispatch(
+        tools,
+        skill_search="words",
+        builtin_skills=builtin_skills,
+        doc_limit=doc_limit,
+    )
     for name, plugin in plugins.items():
         dispatch.add(name, plugin)
     out = problems(dispatch, texts=texts)
@@ -421,7 +429,9 @@ def integrity(
 
 def plugins(registry: Registry) -> list[Package]:
     """The packages that plugins brought: all but the built-in one."""
-    return [p for p in registry.packages.values() if p.name != SKILL_PACKAGE]
+    return [
+        p for p in registry.packages.values() if p.name != registry.builtin_skills
+    ]
 
 
 def nothing_found(dispatch: Dispatch) -> str:

@@ -53,6 +53,10 @@ class Dispatch:
     entry point group :meth:`find_plugins` looks in. ``initial_limit`` is how
     many characters the initial message may have; ``None`` for no limit.
     Set ``skill_search="words"`` to match guides by shared words without loading the model.
+    ``builtin_skills=False`` leaves out the library's own guide package, so a
+    plugin of yours can be called ``skill``. ``doc_limit`` is how many
+    characters the check lets an action's docstring have; left out,
+    ``check.MAX_DOC``.
     """
 
     def __init__(
@@ -63,8 +67,16 @@ class Dispatch:
         group: str = GROUP,
         initial_limit: int | None = INITIAL_LIMIT,
         skill_search: Literal["meaning", "words"] = "meaning",
+        builtin_skills: bool = True,
+        doc_limit: int | None = None,
     ) -> None:
-        self.registry = Registry(tools, search=search, skill_search=skill_search)
+        self.registry = Registry(
+            tools,
+            search=search,
+            skill_search=skill_search,
+            builtin_skills=builtin_skills,
+            doc_limit=doc_limit,
+        )
         self.group = group
         self.initial_limit = initial_limit
         self._initial: list[str] = []

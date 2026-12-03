@@ -234,7 +234,10 @@ class Bound:
             return self._answer(call)
         answers = []
         for one in (self, *self.others):
-            if one.action.package == SKILL_PACKAGE and one.params.get(KIND_KEY) is None:
+            if (
+                one.action.package == self.registry.builtin_skills
+                and one.params.get(KIND_KEY) is None
+            ):
                 # An unsolicited guide is optional. Score it only when the
                 # checked search actually runs (check also resolves examples).
                 said = skill_files._guide_answer(
@@ -455,7 +458,10 @@ class Registry:
     the standard set (``standard_tools()``). The ``search`` tool is added to
     it: ``search`` replaces what a client is told about it. The skill package
     is registered at once, its two actions under the first tool that only
-    reads.
+    reads. ``builtin_skills=False`` leaves it out, so that a host can register
+    a package of its own called ``skill``; ``skills`` then holds only what
+    plugins ship. ``doc_limit`` is how many characters the check lets an
+    action's docstring have; left out, ``check.MAX_DOC``.
 
     A plugin's skills are read from the headers of its skill files when it
     is registered. A skill that cannot be read is left out, with a line in
@@ -470,11 +476,21 @@ class Registry:
         *,
         search: str | None = None,
         skill_search: Literal["meaning", "words"] = "meaning",
+        builtin_skills: bool = True,
+        doc_limit: int | None = None,
     ) -> None:
         if skill_search not in ("meaning", "words"):
             raise ValueError(
                 f'skill_search must be "meaning" or "words", got {skill_search!r}'
             )
+        if doc_limit is not None and doc_limit < 1:
+            raise ValueError(f"doc_limit is a number of characters, got {doc_limit!r}")
+        #: characters one action's docstring may have in the check; None: the
+        #: library's own limit (``check.MAX_DOC``)
+        self.doc_limit = doc_limit
+        #: the name of the library's guide package, or None on a host that owns
+        #: the name ``skill`` itself
+        self.builtin_skills: str | None = SKILL_PACKAGE if builtin_skills else None
         #: the store in memory behind the one search (index.py): the how-to
         #: guides are its first kind
         self.index = MemoryIndex(skill_search)
@@ -511,7 +527,8 @@ class Registry:
         self.unavailable: dict[str, str] = {}
         # calls come in on several threads: a package is loaded once
         self._loading = threading.RLock()
-        self.register(SKILL_PACKAGE, skill_files.skills_plugin(self.read_tool))
+        if builtin_skills:
+            self.register(SKILL_PACKAGE, skill_files.skills_plugin(self.read_tool))
 
     @property
     def packages(self) -> dict[str, Package]:
@@ -642,7 +659,7 @@ class Registry:
         return [
             p
             for p in sorted_by_name(self.packages)
-            if p.name != SKILL_PACKAGE or self.skills
+            if p.name != self.builtin_skills or self.skills
         ]
 
     def package(self, name: str) -> Package:
@@ -687,7 +704,7 @@ class Registry:
             for p in self.packages.values()
             if p.search is not None
             # the skills are asked only where a plugin ships some
-            and (p.name != SKILL_PACKAGE or self.skills)
+            and (p.name != self.builtin_skills or self.skills)
         ]
         return sorted(found, key=lambda a: (bool(a.kinds), a.package))
 
@@ -890,7 +907,7 @@ class Registry:
             if len(named) > 1 and not self.skills:
                 # a plugin finds this kind itself: the built-in package has
                 # nothing to add where no skill file is installed
-                named = [a for a in named if a.package != SKILL_PACKAGE]
+                named = [a for a in named if a.package != self.builtin_skills]
             chosen = named or [a for a in searchers if not a.kinds]
             if not chosen:
                 kinds = [k for a in searchers for k in a.kinds]
@@ -911,7 +928,7 @@ class Registry:
     def _unasked_skills(self, bound: list[Bound], q: Any) -> list[Bound]:
         """Word-only hosts can choose the answering packages during binding.
         Matching by meaning waits until the bound search actually runs."""
-        skills = [b for b in bound if b.action.package == SKILL_PACKAGE]
+        skills = [b for b in bound if b.action.package == self.builtin_skills]
         if not skills or not self._skill_search.words_only:
             return bound
         if len(bound) == 1:
@@ -919,7 +936,7 @@ class Registry:
         elif not self._skill_search.matches(
             self.skills.values(), q if isinstance(q, str) else "", beside=True
         )[0]:
-            return [b for b in bound if b.action.package != SKILL_PACKAGE]
+            return [b for b in bound if b.action.package != self.builtin_skills]
         return bound
 
     def bind_search(self, action: Action, args: Mapping[str, Any]) -> Bound:
