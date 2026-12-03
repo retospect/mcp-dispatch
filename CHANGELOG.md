@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1 (3 Dec 2026)
+
+Two options for a host; nothing changes for a host that does not use them.
+
+- **A host can own the name `skill`.** `Registry(builtin_skills=False)` and `Dispatch(builtin_skills=False)` leave the library's own guide package out, so a plugin of the host's may be called `skill`. It is then listed in help, takes `t=skill` searches and is checked like every other package. `check.integrity` takes the same argument.
+- **A host can set its own limit for the length of a docstring** in the check: `doc_limit` on `Registry`, `Dispatch` and `check.integrity`. Left out, it is `check.MAX_DOC` as before.
+
 ## 0.3.0 (3 Dec 2026)
 
 One source for each fact (`docs/services.md`, part 8). This release breaks what 0.2 published.

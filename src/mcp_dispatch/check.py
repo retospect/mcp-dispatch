@@ -429,9 +429,7 @@ def integrity(
 
 def plugins(registry: Registry) -> list[Package]:
     """The packages that plugins brought: all but the built-in one."""
-    return [
-        p for p in registry.packages.values() if p.name != registry.builtin_skills
-    ]
+    return [p for p in registry.packages.values() if p.name != registry.builtin_skills]
 
 
 def nothing_found(dispatch: Dispatch) -> str:
