@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (not released; the branch `one-source`)
+## 0.3.0 (3 Dec 2026)
 
 One source for each fact (`docs/services.md`, part 8). This release breaks what 0.2 published.
 
