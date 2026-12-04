@@ -84,6 +84,22 @@ d.mount(mcp, run)
 
 `bound.action.path` names the call for a log; `bound.params` are its checked arguments. Let an action's `DispatchError` pass through `run`, so that your transaction rolls back: it reaches the assistant as `[error:Code] message` all the same. Any other exception is yours to log and to answer.
 
+## A call as text
+
+An assistant is taught a call as text: the tool, one space, one JSON object. When your host writes one into a hint, or reads one out of a text, use `mcp_dispatch.calltext` (standard library only) and keep no copy of the form:
+
+```python
+from mcp_dispatch import calltext
+
+text = calltext.render("create", {"path": "shelf/add", "title": "Dune"})
+# 'create {"path": "shelf/add", "title": "Dune"}'
+calltext.parse(text)                 # ("create", {"path": "shelf/add", "title": "Dune"})
+for found in calltext.find(note):    # every call in a longer text
+    note[found.start:found.end]      # the call as written; also found.tool, found.arguments
+```
+
+`render` writes the arguments in the order you give them, so put `path` first. `parse` takes a text that is exactly one call and refuses anything after it. `find` raises `ValueError` that names the place when a call's JSON is broken; `skip_broken=True` leaves such a call out instead. Both take `tools=` (default: the standard tools, `None` for any lower-case name). A tool's name counts only as a word of its own: the end of `forget` or of a path is not a call.
+
 ## From a command line
 
 Every action can be called without a client, with the same tool, path and arguments:

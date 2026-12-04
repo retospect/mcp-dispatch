@@ -713,3 +713,8 @@ def test_skills_that_match_alike_come_in_the_order_of_their_names():
     skills = [a_skill(name, "Lend a book") for name in ("c", "a", "b")]
     assert names(rank(skills, "lend")) == ["a", "b", "c"]
     assert names(rank(reversed(skills), "book")) == ["a", "b", "c"]
+
+
+def test_a_tool_name_that_ends_a_longer_word_or_path_is_not_an_example():
+    text = 'The path shelf/get {"q": 1} and forget {"q": 2} are not calls.'
+    assert list(example_calls(text)) == []

@@ -56,7 +56,7 @@ from typing import Any, Literal
 
 from pydantic import TypeAdapter, ValidationError
 
-from mcp_dispatch import lenient, tables
+from mcp_dispatch import calltext, lenient, tables
 from mcp_dispatch import skills as skill_files
 from mcp_dispatch.docs import Doc, parse
 from mcp_dispatch.errors import (
@@ -805,8 +805,7 @@ class Registry:
             raise DispatchError(
                 BAD_INPUT,
                 f"the search is a tool of its own, `{SEARCH}`, not a path of `{tool}`",
-                hint="nothing was done; send "
-                + f"{SEARCH} {json.dumps(args, ensure_ascii=False)}",
+                hint="nothing was done; send " + calltext.render(SEARCH, args),
             )
         parts = path.split("/")
         if len(parts) != 2 or not all(parts):
@@ -836,8 +835,7 @@ class Registry:
         raise DispatchError(
             BAD_INPUT,
             f"the `{SEARCH}` tool takes no path",
-            hint="nothing was done; send "
-            + f"{SEARCH} {json.dumps(send, ensure_ascii=False)}",
+            hint="nothing was done; send " + calltext.render(SEARCH, send),
         )
 
     def _through(self, tool: str, path: str, right: str) -> None:
@@ -881,8 +879,7 @@ class Registry:
                 raise DispatchError(
                     BAD_INPUT,
                     f"`{KIND_KEY}` names one kind; without it every kind is searched",
-                    hint="nothing was done; send "
-                    + f"{SEARCH} {json.dumps(rest, ensure_ascii=False)}",
+                    hint="nothing was done; send " + calltext.render(SEARCH, rest),
                 )
             if "," in key:
                 several = [
@@ -894,8 +891,7 @@ class Registry:
                     BAD_INPUT,
                     f"`{KIND_KEY}` names one kind, not several",
                     hint="nothing was done; send one call for each kind: "
-                    + f"{SEARCH} "
-                    + json.dumps({CALLS_KEY: several}, ensure_ascii=False),
+                    + calltext.render(SEARCH, {CALLS_KEY: several}),
                 )
             # a kind that a package names is that package's, also the skills'
             # where no plugin ships one: the answer is then that there are none
@@ -1128,7 +1124,7 @@ class Registry:
         kinds = [kind for a in searchers for kind in a.kinds][:2]
         kinds += ["<kind>", "<another kind>"][len(kinds) :]
         calls = [{"q": "<words>", KIND_KEY: kind} for kind in kinds]
-        return f"{SEARCH} " + json.dumps({CALLS_KEY: calls}, ensure_ascii=False)
+        return calltext.render(SEARCH, {CALLS_KEY: calls})
 
     def _action_lines(self, page: _HelpPage, action: Action) -> None:
         if action.doc.body:

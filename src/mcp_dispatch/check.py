@@ -41,6 +41,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 
+from mcp_dispatch import calltext
 from mcp_dispatch import skills as skill_files
 from mcp_dispatch.dispatch import Dispatch
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
@@ -67,10 +68,6 @@ def _where(action: Action) -> str:
     if action.search:
         return f"{action.package}: the search ({action.name})"
     return action.path
-
-
-def _shown(tool: str, arguments: dict[str, Any]) -> str:
-    return f"{tool} {json.dumps(arguments, ensure_ascii=False)}"
 
 
 def _needs_example(p: Param) -> bool:
@@ -201,13 +198,13 @@ def skill_problems(registry: Registry, package: Package) -> list[str]:
                 found = registry.resolve(tool, arguments)
             except DispatchError as exc:
                 out.append(
-                    f"{where}: {_shown(tool, arguments)} is not a call that is"
+                    f"{where}: {calltext.render(tool, arguments)} is not a call that is"
                     f" accepted: {exc.message}"
                 )
                 continue
             if not isinstance(found, Bound):
                 out.append(
-                    f"{where}: {_shown(tool, arguments)} asks for help; an"
+                    f"{where}: {calltext.render(tool, arguments)} asks for help; an"
                     " example in a skill is a call that does something"
                 )
     return out
@@ -235,7 +232,7 @@ def walk(registry: Registry) -> list[str]:
     out = []
     for path in help_paths(registry):
         arguments = {PATH_KEY: f"{path}?"}
-        asked = _shown(registry.read_tool, arguments)
+        asked = calltext.render(registry.read_tool, arguments)
         try:
             found = registry.resolve(registry.read_tool, arguments)
         except DispatchError as exc:
@@ -266,7 +263,7 @@ def text_problems(registry: Registry, texts: Mapping[str, str]) -> list[str]:
                 registry.resolve(tool, arguments)
             except DispatchError as exc:
                 out.append(
-                    f"{name}: {_shown(tool, arguments)} is not a call that is"
+                    f"{name}: {calltext.render(tool, arguments)} is not a call that is"
                     f" accepted: {exc.message}"
                 )
     return out
@@ -334,7 +331,7 @@ def shown_calls(registry: Registry) -> list[tuple[str, str, dict[str, Any]]]:
         except ValueError:
             return
         for tool, arguments in calls:
-            key = _shown(tool, arguments)
+            key = calltext.render(tool, arguments)
             if key not in seen:
                 seen.add(key)
                 found.append((where, tool, arguments))
@@ -369,7 +366,7 @@ def run_problems(
     registry = dispatch.registry
     out = []
     for where, tool, arguments in shown_calls(registry):
-        shown = _shown(tool, arguments)
+        shown = calltext.render(tool, arguments)
         try:
             found = registry.resolve(tool, arguments)
         except DispatchError:

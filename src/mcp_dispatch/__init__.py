@@ -1,10 +1,12 @@
 """A few tools, paths behind them, plugins that publish actions and skills.
 
 A plugin author needs :class:`Plugin`, :func:`action`, :func:`searches`, the
-names of the tools and :class:`DispatchError`. A host needs :class:`Dispatch`.
+names of the tools and :class:`DispatchError`. A host needs :class:`Dispatch`,
+and :mod:`calltext` to write a call into a text or to read one out of it.
 An assistant that builds on this starts with the guide: ``mcp-dispatch guide``.
 """
 
+from mcp_dispatch import calltext
 from mcp_dispatch.dispatch import INITIAL_LIMIT, SKILL_SEARCH, Dispatch
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError, PluginError
 from mcp_dispatch.registry import (
@@ -29,7 +31,7 @@ from mcp_dispatch.tags import (
     standard_tools,
 )
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 __all__ = [
     "BAD_INPUT",
@@ -54,6 +56,7 @@ __all__ = [
     "Tool",
     "action",
     "build_registry",
+    "calltext",
     "searches",
     "standard_tools",
 ]

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.2 (4 Dec 2026)
+
+A call as text, written and read in one place. No message or page of help changes.
+
+- **`mcp_dispatch.calltext`** (standard library only): `render(tool, arguments)` writes `<tool> <one JSON object>`; `parse(text, tools=...)` reads a text that is exactly one call and refuses anything after it; `find(text, tools=..., skip_broken=False)` yields every call in a longer text as `Found(tool, arguments, start, end)`, where `text[start:end]` is the call. A host that carried its own copies of this form can call them. `STANDARD_NAMES` is defined there and still importable from `mcp_dispatch.skills`.
+- The library writes every call it shows (hints, help, the check's messages) with `render`, and `skills.example_calls` reads with the same code. The text of every message is as it was.
+- **One narrowing.** A tool's name that ends a longer word or path (`shelf/get {`, `read-get {`, `a.get {`) was found as an example call and is not any more. Text inside the arguments of a call that was found (`"text": "get {...}"`) is no longer searched for an example of its own; it was taken for one.
+
 ## 0.3.1 (3 Dec 2026)
 
 Two options for a host; nothing changes for a host that does not use them.
