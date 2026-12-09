@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 (9 Dec 2026)
+
+fastembed becomes an extra. This release breaks the install of a host that searches guides by meaning. Nothing a plugin imports changed, and no message or page of help changes except one sentence of the host guide.
+
+- **fastembed is an extra, `mcp-dispatch[meaning]`.** Core has one dependency, pydantic. A plugin or a host that does not search guides by meaning no longer installs 27 packages and about 148 MB. Without the extra, a guide search on a host that keeps `skill_search="meaning"` (the default of `Dispatch` and `Registry`) matches by words and says so in the answer, as it does when the model files cannot be loaded. `skill_search="words"` needs nothing.
+- **Upgrade.** A host that wants search by meaning requires `mcp-dispatch[mcp,meaning]>=0.4,<0.5`. A plugin needs the extra only if its own tests or checks run a meaning search; otherwise it requires `mcp-dispatch>=0.4,<0.5` and stays small. A host that upgrades without the extra is not broken, but its guide search quietly becomes word matching.
+- The host guide says that search by meaning needs the extra; not tried with assistants. Not measured: what a host without the extra sees in its logs (only the answer says the search fell back).
+
 ## 0.3.2 (4 Dec 2026)
 
 A call as text, written and read in one place. No message or page of help changes.

@@ -739,10 +739,9 @@ wheels = [
 
 [[package]]
 name = "mcp-dispatch"
-version = "0.3.2"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
-    { name = "fastembed" },
     { name = "pydantic" },
 ]
 
@@ -750,9 +749,13 @@ dependencies = [
 mcp = [
     { name = "mcp" },
 ]
+meaning = [
+    { name = "fastembed" },
+]
 
 [package.dev-dependencies]
 dev = [
+    { name = "fastembed" },
     { name = "mcp" },
     { name = "mypy" },
     { name = "pytest" },
@@ -762,14 +765,15 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "fastembed", specifier = ">=0.9.1" },
+    { name = "fastembed", marker = "extra == 'meaning'", specifier = ">=0.9.1" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.30,<2" },
     { name = "pydantic", specifier = ">=2.7" },
 ]
-provides-extras = ["mcp"]
+provides-extras = ["mcp", "meaning"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "fastembed", specifier = ">=0.9.1" },
     { name = "mcp", specifier = ">=1.30,<2" },
     { name = "mypy", specifier = ">=1.13" },
     { name = "pytest", specifier = ">=8" },
