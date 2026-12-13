@@ -83,8 +83,8 @@ def _length(body: list[ast.stmt], counts: list[int], decorators: set[int]) -> in
     return counts[end] - counts[start - 1]
 
 
-def sizes(source: Source, public: frozenset[str]) -> list[Breach]:
-    """Public symbols use their local qualified name, including the class."""
+def sizes(source: Source, public: frozenset[ast.stmt]) -> list[Breach]:
+    """Only the exact exported definition is exempt from the forwarder rule."""
     counts, decorators = _counts(source.text)
     issues = []
     file, unit = source.file, source.unit
@@ -101,7 +101,7 @@ def sizes(source: Source, public: frozenset[str]) -> list[Breach]:
             continue
         body = node.body[1:] if ast.get_docstring(node) is not None else node.body
         excess("size.function", name, _length(body, counts, decorators), _FUNCTION)
-        if name not in public and (target := _target(node, body)):
+        if node not in public and (target := _target(node, body)):
             callee = ast.get_source_segment(source.text, target)
             issues.append(
                 Breach(

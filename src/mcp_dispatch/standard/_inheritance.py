@@ -2,6 +2,7 @@
 
 import ast
 from collections.abc import Mapping
+from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from importlib.util import resolve_name
 
@@ -11,7 +12,7 @@ from ._source import Source, statements
 _LIMIT = 2
 
 
-def _imports(node: ast.Import | ast.ImportFrom, package: str) -> dict[str, str]:
+def import_names(node: ast.Import | ast.ImportFrom, package: str) -> dict[str, str]:
     if isinstance(node, ast.Import):
         bindings = {}
         for item in node.names:
@@ -37,7 +38,7 @@ def _reference(expr: ast.expr, names: Mapping[str, str]) -> str:
     return ""
 
 
-type Classes = dict[str, tuple[str, set[str]]]
+type Classes = dict[str, tuple[ast.ClassDef, str, tuple[str, ...]]]
 
 
 def _assign(node: ast.Assign | ast.AnnAssign, names: dict[str, str]) -> None:
@@ -78,13 +79,17 @@ def _classes(module: str, source: Source, exports: dict[str, str]) -> Classes:
         outer = enclosing if isinstance(scope, ast.ClassDef) else names
         for node in statements(scope):
             if isinstance(node, ast.Import | ast.ImportFrom):
-                names.update(_imports(node, package))
+                names.update(import_names(node, package))
             elif isinstance(node, ast.Assign | ast.AnnAssign):
                 _assign(node, names)
             elif isinstance(node, ast.ClassDef):
                 name = prefix + node.name
                 key = f"{module}@{node.lineno}"
-                found[key] = (name, {_reference(b, names) for b in node.bases})
+                found[key] = (
+                    node,
+                    name,
+                    tuple(_reference(b, names) for b in node.bases),
+                )
                 members = visit(node, name + ".", outer)
                 for member, value in members.items():
                     if outer.get(member) != value:
@@ -113,9 +118,31 @@ def _resolve(path: str, aliases: Mapping[str, str]) -> str:
         path = aliases[key] + path[len(key) :]
 
 
-def _depths(parents: Mapping[str, set[str]]) -> dict[str, int]:
-    order = TopologicalSorter(parents)
-    depths: dict[str, int] = {}
+@dataclass(frozen=True)
+class LocalClass:
+    module: str
+    name: str
+    parents: tuple[ast.ClassDef, ...]
+
+
+def class_graph(sources: Mapping[str, Source]) -> dict[ast.ClassDef, LocalClass]:
+    """Keep local bases in declaration order for both depth and public members."""
+    classes = {}
+    aliases: dict[str, str] = {}
+    for module, source in sources.items():
+        for key, (node, name, bases) in _classes(module, source, aliases).items():
+            classes[key] = (node, module, name, bases)
+    graph = {}
+    for node, module, name, bases in classes.values():
+        resolved = (_resolve(base, aliases) for base in bases)
+        parents = tuple(classes[key][0] for key in resolved if key in classes)
+        graph[node] = LocalClass(module, name, parents)
+    return graph
+
+
+def _depths(graph: Mapping[ast.ClassDef, LocalClass]) -> dict[ast.ClassDef, int]:
+    order = TopologicalSorter({node: info.parents for node, info in graph.items()})
+    depths: dict[ast.ClassDef, int] = {}
     try:
         order.prepare()
     except CycleError:
@@ -123,29 +150,22 @@ def _depths(parents: Mapping[str, set[str]]) -> dict[str, int]:
         pass
     while order.is_active():
         batch = order.get_ready()
-        for name in batch:
-            depths[name] = max((depths[p] + 1 for p in parents[name]), default=0)
+        for node in batch:
+            depths[node] = max((depths[p] + 1 for p in graph[node].parents), default=0)
         order.done(*batch)
     return depths
 
 
 def inheritance(sources: Mapping[str, Source]) -> list[Breach]:
     """Report each class whose longest local base chain exceeds the limit."""
-    classes = {}
-    aliases: dict[str, str] = {}
-    for module, source in sources.items():
-        for key, (name, bases) in _classes(module, source, aliases).items():
-            classes[key] = (source, name, bases)
-    parents = {
-        key: {_resolve(base, aliases) for base in bases} & classes.keys()
-        for key, (_, _, bases) in classes.items()
-    }
-    depths = _depths(parents)
+    graph = class_graph(sources)
+    depths = _depths(graph)
     issues = []
-    for key, (source, name, _) in classes.items():
-        depth = depths.get(key)
+    for node, info in graph.items():
+        depth = depths.get(node)
         if depth is not None and depth <= _LIMIT:
             continue
+        source, name = sources[info.module], info.name
         change = (
             f"Reduce the {depth} local ancestors of {name} to {_LIMIT} or fewer."
             if depth is not None

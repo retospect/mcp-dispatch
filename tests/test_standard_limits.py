@@ -77,7 +77,12 @@ class Adapter:
     def get(self, key): return self.read(key)
 """
     )
-    issues = sizes(module, frozenset({"public", "Adapter.get"}))
+    exposed = frozenset(
+        node
+        for node in ast.walk(module.tree)
+        if isinstance(node, ast.FunctionDef) and node.name in {"public", "get"}
+    )
+    issues = sizes(module, exposed)
     assert {issue.symbol for issue in issues} == {
         "private",
         "Adapter.save",
