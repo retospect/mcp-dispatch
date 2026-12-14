@@ -37,8 +37,8 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, cast
 
+from mcp_dispatch import _review, command
 from mcp_dispatch import check as checks
-from mcp_dispatch import command
 from mcp_dispatch._execution import Host, local_host
 from mcp_dispatch._guides import GUIDES as GUIDES
 from mcp_dispatch._guides import guide as guide
@@ -234,6 +234,8 @@ def _parser() -> argparse.ArgumentParser:
         one = sub.add_parser(name, help=text)
         one.add_argument("--host", help='"<module>:<name>" of a Dispatch')
         one.add_argument("--group", help=f"the entry point group (default {GROUP})")
+        if name == "check":
+            _review.options(one)
         if name == "help":
             one.add_argument("path", nargs="?", default="")
             one.add_argument(
@@ -241,6 +243,11 @@ def _parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="print what a path ending in ? answers",
             )
+    _call_options(sub)
+    return parser
+
+
+def _call_options(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     one = sub.add_parser(
         "call",
         help="make a call as an assistant would: <tool> [<path>] [<key>=<value> ...]",
@@ -256,7 +263,6 @@ def _parser() -> argparse.ArgumentParser:
         nargs="*",
         help="the path and key=value arguments, or the call's JSON object",
     )
-    return parser
 
 
 def _check(dispatch: Dispatch) -> int:
@@ -295,6 +301,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "guide":
         return _guide(args)
 
+    if args.command == "check":
+        if args.mode:
+            return _review.check(args)
+        if any((args.base, args.root, args.wheel, args.initial_release)):
+            _parser().error("Choose check package or check release.")
+    return _configured(args)
+
+
+def _configured(args: argparse.Namespace) -> int:
     found = settings()
     stale = gone(found)
     if stale:
