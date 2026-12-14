@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (target 1.1.0)
+## 1.1.0 (14 Dec 2026)
 
 - Plugins can declare read-only defaults with `PackageFiles`. Browse and read them through `Registry.files` or the optional `package-file/get` action. The existing skill loader shares safe file access.
 - Hosts can publish selected text to their own index and return scoped `package-file` results through ordinary search. A Postgres example demonstrates version checks, stable link targets and withdrawal.
