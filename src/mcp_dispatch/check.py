@@ -23,25 +23,22 @@ the skill files directly.
 from __future__ import annotations
 
 import inspect
-import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Unpack
 
-from mcp_dispatch import calltext
+from mcp_dispatch import _action_checks, calltext
 from mcp_dispatch import skills as skill_files
 from mcp_dispatch._scenarios import check_scenarios as check_scenarios
 from mcp_dispatch.dispatch import Dispatch, PluginOptions, _check_keywords
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
 from mcp_dispatch.registry import (
-    KIND_KEY,
     PATH_KEY,
     SEARCH_PATH,
     Action,
     Bound,
     Help,
     Package,
-    Param,
     Registry,
     sorted_by_name,
 )
@@ -54,113 +51,10 @@ MAX_SUMMARY = 100  # characters of a docstring's first line (its first paragraph
 MAX_DOC = 2000  # characters of one action's docstring
 
 
-def _where(action: Action) -> str:
-    if action.search:
-        return f"{action.package}: the search ({action.name})"
-    return action.path
-
-
-def _needs_example(p: Param) -> bool:
-    """A fixed set of values is listed by the help itself and a yes/no
-    argument has two; every other argument shows an example."""
-    schema = p.adapter.json_schema()
-    options = [s for s in schema.get("anyOf", [schema]) if s.get("type") != "null"]
-    return not all(
-        "enum" in s or "const" in s or s.get("type") == "boolean" for s in options
-    )
-
-
-def _example(registry: Registry, action: Action) -> list[str]:
-    where = _where(action)
-    path = "" if action.search else f'"path": "{action.path}", '
-    form = f"{action.tool} {{{path}...}}"
-    try:
-        found = list(registry.example_calls(action.doc.example))
-    except ValueError as exc:
-        return [f"{where}: `Example:` {exc}"]
-    if len(found) != 1:
-        return [
-            f"{where}: `Example:` needs exactly one call, written as {form};"
-            f" found {len(found)}"
-        ]
-    tool, arguments = found[0]
-    if tool != action.tool:
-        return [
-            f"{where}: the example goes through `{tool}`; the action is tagged"
-            f" for `{action.tool}`: write it as {form}"
-        ]
-    if not action.search and arguments.get("path") != action.path:
-        return [
-            f'{where}: the example\'s "path" is {json.dumps(arguments.get("path"))};'
-            f" write it as {form}"
-        ]
-    if not action.search and next(iter(arguments)) != "path":
-        return [
-            f'{where}: the example has "path" after other keys; write it first: {form}'
-        ]
-    if action.search and "path" in arguments:
-        return [f"{where}: a search takes no path: write the example as {form}"]
-    try:
-        if action.search:
-            # this package's part of the search, whoever else takes part
-            registry.bind_search(action, arguments)
-        else:
-            registry.resolve(tool, arguments)
-    except DispatchError as exc:
-        return [f"{where}: the example is not a call it accepts: {exc.message}"]
-    return _search_kind(action, arguments.get(KIND_KEY)) if action.search else []
-
-
-def _search_kind(action: Action, kind: object) -> list[str]:
-    """The example must reach the search handler that supplied it."""
-    where = _where(action)
-    if kind is not None and not isinstance(kind, str):
-        return [
-            f'{where}: the example searches with "{KIND_KEY}": {json.dumps(kind)};'
-            f" `{KIND_KEY}` is one kind, written as text"
-        ]
-    if action.kinds and kind is not None:
-        if not isinstance(kind, str) or kind.strip().lower() not in action.kinds:
-            # at run time `t` chooses the package: this one would not be asked
-            return [
-                f'{where}: the example searches with "{KIND_KEY}": {json.dumps(kind)},'
-                f" which this method does not find; its kinds are"
-                f" {', '.join(action.kinds)}"
-            ]
-    return []
-
-
-def _argument_problems(action: Action) -> list[str]:
-    where, doc = _where(action), action.doc
-    out: list[str] = []
-    names = [p.name for p in action.params]
-    if any(p.typed for p in action.params):
-        return [
-            f"{where}: describe the field `{p.name}` on the request model"
-            for p in action.params
-            if not p.text
-        ]
-    if names != list(doc.args):
-        out.append(
-            f"{where}: `Args:` has {', '.join(doc.args) or 'no entry'}; the"
-            f" signature has {', '.join(names) or 'no argument'}. One entry per"
-            " argument, in the signature's order, and none for the call context"
-        )
-    for p in action.params:
-        if p.name in doc.args and not p.text:
-            out.append(f"{where}: the argument `{p.name}` needs a description")
-        elif p.name in doc.args and _needs_example(p) and "e.g." not in p.text:
-            out.append(
-                f"{where}: the argument `{p.name}` needs an example value in its"
-                ' description, written as: e.g. "..."'
-            )
-    return out
-
-
 def action_problems(registry: Registry, action: Action) -> list[str]:
     """What is wrong with one action's docstring, which is what an assistant
     reads about it."""
-    where, doc, out = _where(action), action.doc, []
+    where, doc, out = _action_checks.location(action), action.doc, []
     if not doc.summary:
         out.append(
             f"{where}: the docstring needs a first line that says what the action does"
@@ -170,7 +64,7 @@ def action_problems(registry: Registry, action: Action) -> list[str]:
             f"{where}: the docstring's first line, all the text before the first"
             f" empty line, is {len(doc.summary)} characters; at most {MAX_SUMMARY}"
         )
-    out.extend(_argument_problems(action))
+    out.extend(_action_checks.argument_problems(action))
     if not doc.returns:
         out.append(f"{where}: the docstring needs `Returns:`, what comes back")
     for name in doc.unprinted:
@@ -178,7 +72,7 @@ def action_problems(registry: Registry, action: Action) -> list[str]:
             f"{where}: the docstring has a section `{name}:`, which help does not"
             " print; say it in the text above `Args:` or under `Returns:`"
         )
-    out += _example(registry, action)
+    out += _action_checks.example(registry, action)
     size = len(inspect.getdoc(action.fn) or "")
     limit = MAX_DOC if registry.doc_limit is None else registry.doc_limit
     if size > limit:
@@ -349,7 +243,7 @@ def shown_calls(registry: Registry) -> list[tuple[str, str, dict[str, Any]]]:
         if package.search is not None:
             published.append(package.search)
         for action in published:
-            take(_where(action), action.doc.example)
+            take(_action_checks.location(action), action.doc.example)
     for skill in registry.skills.values():
         take(f"{skill.package}: skills/{skill.file.name}", skill.text)
     return found

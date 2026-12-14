@@ -132,7 +132,7 @@ layers = [
     ["__main__", "_workflows"],
     ["cli"],
     ["check", "tooling"],
-    ["_scenarios"],
+    ["_action_checks", "_scenarios"],
     ["dispatch"],
     ["command", "mcp_tools"],
     ["_render"],
@@ -159,6 +159,7 @@ layers = [
 sources = [
     "src/mcp_dispatch/__init__.py",
     "src/mcp_dispatch/__main__.py",
+    "src/mcp_dispatch/_action_checks.py",
     "src/mcp_dispatch/_batch.py",
     "src/mcp_dispatch/_binding.py",
     "src/mcp_dispatch/_execution.py",
