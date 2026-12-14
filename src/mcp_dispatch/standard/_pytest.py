@@ -301,6 +301,10 @@ def main(job: Mapping[str, Any]) -> int:
     coverage = Coverage(
         data_file=str(data), source=sources, branch=True, config_file=False
     )
+    plugins = list(job.get("plugins", ()))
+    if job.get("observations") and not job.get("exclude"):
+        os.environ["MCP_DISPATCH_OBSERVATIONS"] = job["observations"]
+        plugins.append("mcp_dispatch._workflows")
     coverage.clear_exclude()
     coverage.clear_exclude("partial")
     args = [*_options(), "--continue-on-collection-errors", "tests"]
@@ -310,7 +314,7 @@ def main(job: Mapping[str, Any]) -> int:
         )
         coverage.start()
         try:
-            code = pytest.main(args, plugins=[plugin, *job.get("plugins", ())])
+            code = pytest.main(args, plugins=[plugin, *plugins])
         finally:
             _save(coverage, sources)
         plugin.emit("finish", exit=int(code), origins=_origins(sources))

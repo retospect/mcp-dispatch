@@ -272,3 +272,28 @@ def identifier() -> str:
     from importlib.metadata import version
 
     return "mcp-dispatch==" + version("mcp-dispatch")
+
+
+def release_inputs(data: Comparison) -> Mapping[str, object]:
+    """Retain the actual predecessor separately from the development base."""
+    head = data.head
+    previous = data.previous
+    before = previous[1].snapshot.files if previous else {}
+    names = shipped(head) | (shipped(previous[1]) if previous else frozenset())
+    resources = tuple(
+        sorted(
+            path
+            for path in names
+            if not path.endswith(".py")
+            and before.get(path) != head.snapshot.files.get(path)
+        )
+    )
+    return MappingProxyType(
+        {
+            "name": head.form.project.get("name"),
+            "version": head.form.project.get("version"),
+            "tag": "v" + previous[0] if previous else None,
+            "revision": previous[1].snapshot.revision if previous else None,
+            "changed_resources": resources,
+        }
+    )

@@ -168,11 +168,13 @@ def stage(tree: Tree, scratch: Path, wheel: Path | None) -> Stage | tuple[Breach
         (site / "_dispatch_sources.pth").write_text(
             "".join(f"{p}\n" for p in paths[1:]), encoding="utf-8"
         )
-    job = {
+    job: dict[str, object] = {
         "owners": dict(tree.layout.tests),
         "sources": list(map(str, roots)),
         "paths": list(map(str, paths)),
     }
+    if target := os.environ.get("MCP_DISPATCH_OBSERVATIONS"):
+        job["observations"] = target
     return Stage(
         project, python, MappingProxyType(files), MappingProxyType(job), artifact, site
     )

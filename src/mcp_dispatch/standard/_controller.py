@@ -8,8 +8,7 @@ from types import MappingProxyType
 from . import _analysis, _measurement, _mutation, _stage, _watch
 from ._measurement import STATIC_ID, Case, Measurement, Result, Run
 from ._records import Breach
-from ._static import Comparison, Observations
-from ._tree import Tree
+from ._static import Comparison, Observations, release_inputs
 
 
 def _incomplete(issues: tuple[Breach, ...], reason: str) -> Observations:
@@ -32,12 +31,13 @@ def _with_static(run: Run, static: Result) -> Run:
 
 
 def _evidence(
-    tree: Tree,
+    data: Comparison,
     stage: _stage.Stage,
     result: _watch.Observed,
     measured: Measurement,
     mutation: _mutation.Evidence,
 ) -> Mapping[str, object]:
+    tree = data.head
     resources = (
         stage.artifact.resources
         if stage.artifact
@@ -51,6 +51,7 @@ def _evidence(
     elapsed = sum(s.seconds for s in result.run.suites if s.suite == "integration")
     return MappingProxyType(
         {
+            "release": release_inputs(data),
             "collected": tuple(sorted([STATIC_ID, *(c.id for c in result.run.cases)])),
             "origins": MappingProxyType(dict(result.origins)),
             "resources": MappingProxyType(dict(resources)),
@@ -122,5 +123,5 @@ def collect(data: Comparison, scratch: Path, wheel: Path | None) -> Observations
     else:
         mutation = _mutation.measure(data, coverage, observed, stage.python, scratch)
     measured = replace(measured, incomplete=measured.incomplete + mutation.incomplete)
-    evidence = _evidence(tree, stage, result, measured, mutation)
+    evidence = _evidence(data, stage, result, measured, mutation)
     return Observations(measured, evidence, mutation.findings)
