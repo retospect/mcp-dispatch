@@ -58,6 +58,14 @@ class RegistryOptions(PluginOptions, total=False):
     skill_search: Literal["meaning", "words"]
 
 
+def _check_keywords(
+    function: str, keys: Sequence[str], accepted: frozenset[str]
+) -> None:
+    for key in keys:
+        if key not in accepted:
+            raise TypeError(f"{function}() got an unexpected keyword argument {key!r}")
+
+
 class Dispatch:
     """One host: its tools, its plugins and what it tells an assistant first.
 
@@ -81,6 +89,9 @@ class Dispatch:
         initial_limit: int | None = INITIAL_LIMIT,
         **registry: Unpack[RegistryOptions],
     ) -> None:
+        _check_keywords(
+            "Dispatch.__init__", tuple(registry), RegistryOptions.__optional_keys__
+        )
         self.registry = Registry(tools, **registry)
         self.group = group
         self.initial_limit = initial_limit

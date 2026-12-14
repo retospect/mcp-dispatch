@@ -29,3 +29,13 @@ def test_integrity_rejects_dispatch_only_settings_and_unknown_keys():
             integrity({"demo": Plugin}, **{key: "unused"})
     with pytest.raises(TypeError, match="extra"):
         Dispatch(**dict(extra=42))
+
+
+def test_unknown_keywords_are_rejected_before_inspecting_the_plugin_map():
+    """Configuration mistakes get the original keyword diagnostic even with no plugins."""
+    with pytest.raises(TypeError) as error:
+        integrity({}, **dict(unsupported=True))
+    assert (
+        str(error.value)
+        == "integrity() got an unexpected keyword argument 'unsupported'"
+    )

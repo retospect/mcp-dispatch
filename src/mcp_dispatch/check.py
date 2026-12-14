@@ -33,7 +33,7 @@ from typing import Any, Unpack
 
 from mcp_dispatch import calltext
 from mcp_dispatch import skills as skill_files
-from mcp_dispatch.dispatch import Dispatch, PluginOptions
+from mcp_dispatch.dispatch import Dispatch, PluginOptions, _check_keywords
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
 from mcp_dispatch.registry import (
     KIND_KEY,
@@ -406,13 +406,12 @@ def integrity(
     (:func:`run_problems`): give a function that returns what the host hands
     to a call, ``call=lambda: store``. ``builtin_skills`` and ``doc_limit`` are
     the host's (:class:`Dispatch`)."""
+    _check_keywords("integrity", tuple(options), PluginOptions.__optional_keys__)
     if not plugins:
         raise ValueError(
             "no plugin was handed over, so nothing would be checked:"
             ' integrity({"<package>": <the plugin class>})'
         )
-    if unexpected := options.keys() - PluginOptions.__optional_keys__:
-        raise TypeError(f"Unknown integrity option {min(unexpected)!r}")
     dispatch = Dispatch(tools, skill_search="words", **options)
     for name, plugin in plugins.items():
         dispatch.add(name, plugin)
