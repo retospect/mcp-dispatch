@@ -5,8 +5,10 @@ from __future__ import annotations
 # Keep imports from this module working after moving the implementations.
 import inspect as inspect
 import json as json
+import logging as logging
 import math as math
 import re as re
+import threading as threading
 import typing as typing
 from collections.abc import Callable as Callable
 from collections.abc import Iterable as Iterable
@@ -54,6 +56,7 @@ from mcp_dispatch._reflection import SEARCH_PATH as SEARCH_PATH
 from mcp_dispatch._reflection import Action as Action
 from mcp_dispatch._reflection import Param as Param
 from mcp_dispatch._reflection import sorted_by_name as sorted_by_name
+from mcp_dispatch._registration import log as log
 from mcp_dispatch._tags import SEARCH, Tool
 from mcp_dispatch._tags import SEARCH_DESCRIPTION as SEARCH_DESCRIPTION
 from mcp_dispatch._tags import TAG_ATTR as TAG_ATTR
@@ -220,7 +223,7 @@ class Registry:
         self._skills: dict[str, Skill] = {}
         self._entries = _registration.EntryPoints()
         #: the packages that could not be loaded, each with what is wrong
-        self.unavailable = self._entries.unavailable
+        self.unavailable: dict[str, str] = {}
         if builtin_skills:
             self.register(SKILL_PACKAGE, skills_plugin(self.read_tool))
 
@@ -281,7 +284,7 @@ class Registry:
         self._entries.discover(entry_points(group=group), self._packages)
 
     def _load_all(self) -> None:
-        self._entries.load(self.register)
+        self._entries.load(self.register, self.unavailable)
 
     # ------------------------------------------------------------------ lookup
 
@@ -297,7 +300,7 @@ class Registry:
     def package(self, name: str) -> Package:
         """One package, loaded if this is its first use; no other is."""
         if name in self._entries.found and name not in self._packages:
-            self._entries.load(self.register, name)
+            self._entries.load(self.register, self.unavailable, name)
         found = self._packages.get(name)
         if found is None and name in self.unavailable:
             raise DispatchError(

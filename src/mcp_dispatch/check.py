@@ -23,6 +23,7 @@ the skill files directly.
 from __future__ import annotations
 
 import inspect
+import json as json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Unpack
@@ -32,6 +33,7 @@ from mcp_dispatch import skills as skill_files
 from mcp_dispatch._scenarios import check_scenarios as check_scenarios
 from mcp_dispatch.dispatch import Dispatch, PluginOptions, _check_keywords
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
+from mcp_dispatch.registry import KIND_KEY as KIND_KEY
 from mcp_dispatch.registry import (
     PATH_KEY,
     SEARCH_PATH,
@@ -42,6 +44,7 @@ from mcp_dispatch.registry import (
     Registry,
     sorted_by_name,
 )
+from mcp_dispatch.registry import Param as Param
 from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import Plugin, Tool
 

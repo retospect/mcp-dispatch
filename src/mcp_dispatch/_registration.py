@@ -67,7 +67,6 @@ class EntryPoints:
     def __init__(self) -> None:
         self.found: dict[str, str] = {}
         self.pending: dict[str, EntryPoint] = {}
-        self.unavailable: dict[str, str] = {}
         self._lock = threading.RLock()
 
     def discover(self, entries: Iterable[EntryPoint], packages: Container[str]) -> None:
@@ -85,7 +84,10 @@ class EntryPoints:
             self.found[name] = ep.value
 
     def load(
-        self, register: Callable[[str, Any], object], name: str | None = None
+        self,
+        register: Callable[[str, Any], object],
+        unavailable: dict[str, str],
+        name: str | None = None,
     ) -> None:
         """Wait for an in-flight plugin even after its pending entry was claimed."""
         with self._lock:
@@ -97,7 +99,7 @@ class EntryPoints:
                     register(key, ep.load())
                 except Exception as exc:
                     said = f"the plugin {key!r} ({ep.value}) cannot be loaded: {exc}"
-                    self.unavailable[key] = said
+                    unavailable[key] = said
                     log.error("%s", said)
 
 

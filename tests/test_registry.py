@@ -1483,6 +1483,20 @@ def test_what_asks_for_everything_installed_loads_every_plugin_once(installed, a
     assert sorted(registry.packages) == ["coins", "flipper", "skill"]
 
 
+def test_lazy_loads_report_failures_in_the_registry_current_mapping(installed):
+    """A host can replace its failure log before either form of lazy loading."""
+    installed(Point("one", ImportError("one")), Point("two", ImportError("two")))
+    registry = Registry()
+    registry.load_entry_points("anything")
+    previous = registry.unavailable
+    registry.unavailable = {}
+    with pytest.raises(DispatchError) as error:
+        registry.package("one")
+    assert error.value.code == "Unavailable" and set(registry.unavailable) == {"one"}
+    assert "two" not in registry.packages
+    assert set(registry.unavailable) == {"one", "two"} and not previous
+
+
 def test_a_plugin_that_cannot_be_loaded_answers_unavailable_and_stops_nothing(
     installed, caplog
 ):
