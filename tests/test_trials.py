@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import json
 import stat
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -54,6 +56,7 @@ TRANSCRIPT = [
 
 
 def test_a_transcript_is_read_into_its_calls_and_counts():
+    """The result supplies totals while individual calls retain their answers."""
     session = trials.read_transcript(TRANSCRIPT)
     assert (session.model, session.id, session.ended) == ("haiku-x", "s-1", "success")
     assert [(c.tool, c.input) for c in session.served()] == [
@@ -70,6 +73,7 @@ def test_a_transcript_is_read_into_its_calls_and_counts():
 
 
 def test_a_session_that_was_stopped_has_the_tokens_of_its_messages():
+    """A partial run can end before the client reports its usage."""
     session = trials.read_transcript([*TRANSCRIPT[:3], event("stopped", after=1)])
     assert session.ended == "stopped" and session.cost_usd == 0.0
     assert (session.tokens_in, session.tokens_out) == (100, 5)
@@ -77,7 +81,37 @@ def test_a_session_that_was_stopped_has_the_tokens_of_its_messages():
     assert trials.read_transcript(["", "not json", "[1]"]).calls == []
 
 
+def test_answers_are_matched_by_id_even_when_their_order_changes() -> None:
+    """Ignore unrelated messages and retain the original call order and usage."""
+    content = [
+        {"type": "text", "text": "Other message"},
+        {"type": "tool_result", "tool_use_id": "unknown", "content": "stale"},
+        {"type": "tool_result", "tool_use_id": "b", "content": "second"},
+        {"type": "tool_result", "tool_use_id": "c", "content": None},
+    ]
+    lines = [
+        asks("Bash", "a", command="pwd"),
+        asks("Read", "b"),
+        asks("Read", "c"),
+        event("assistant", message={"content": [{"type": "text", "text": "  "}]}),
+        event("user", message={"content": "ordinary text"}),
+        event("user", message={"content": content}),
+        answers("a", "permission denied", error=True),
+        event("result", subtype="success", usage={}),
+    ]
+    session = trials.read_transcript(lines)
+    assert session.said == []
+    assert [call.output for call in session.calls] == [
+        "permission denied",
+        "second",
+        "",
+    ]
+    assert session.commands() == session.denied() == [session.calls[0]]
+    assert (session.tokens_in, session.tokens_out) == (300, 15)
+
+
 def test_a_tools_own_name_is_without_the_clients_prefix():
+    """Only server tools have a prefix to strip."""
     assert trials.ToolCall("mcp__notes__get", {}).tool == "get"
     assert trials.ToolCall("mcp__my_notes__share", {}).tool == "share"
     assert trials.ToolCall("Bash", {"command": "ls"}).tool == "Bash"
@@ -85,6 +119,7 @@ def test_a_tools_own_name_is_without_the_clients_prefix():
 
 
 def test_a_coding_session_has_the_file_tools_and_the_listed_commands():
+    """The default client may run only the approved shell commands."""
     words = trials.command("add a plugin", model="haiku", told="AGENTS.md says ...")
     assert words[:3] == ["claude", "-p", "add a plugin"]
     assert words[words.index("--tools") + 1] == "Bash,Read,Write,Edit,Glob,Grep"
@@ -99,6 +134,7 @@ def test_a_coding_session_has_the_file_tools_and_the_listed_commands():
 
 
 def test_a_chat_session_has_the_tools_of_its_servers_and_nothing_else():
+    """Keep the server enabled while excluding the machine's settings."""
     words = trials.command(
         "remember this",
         model="haiku",
@@ -145,7 +181,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.mark.contract
 def test_a_run_keeps_its_transcript_and_hands_over_the_servers(client):
-    """A run keeps its transcript and hands over the servers."""
+    """A completed run preserves the stream verbatim and passes the server config."""
     kept = client / "runs" / "one.jsonl"
     server = {"type": "http", "url": "http://127.0.0.1:1/mcp"}
     session = trials.run_session(
@@ -161,7 +197,7 @@ def test_a_run_keeps_its_transcript_and_hands_over_the_servers(client):
 
 @pytest.mark.contract
 def test_a_run_can_be_ended_after_its_first_answered_call(client, monkeypatch):
-    """A run can be ended after its first answered call."""
+    """Keep the first answer and record where the runner stopped."""
     monkeypatch.setenv("SLOW", "0.2")
     kept = client / "one.jsonl"
     session = trials.run_session(
@@ -178,7 +214,7 @@ def test_a_run_can_be_ended_after_its_first_answered_call(client, monkeypatch):
 
 @pytest.mark.contract
 def test_a_run_that_takes_too_long_is_ended_and_says_so(client, monkeypatch):
-    """A run that takes too long is ended and says so."""
+    """An expired deadline produces a timeout record and a distinct exit code."""
     monkeypatch.setenv("SLOW", "5")
     session = trials.run_session(
         "remember this", client, client / "one.jsonl", model="haiku", timeout=1
@@ -186,7 +222,66 @@ def test_a_run_that_takes_too_long_is_ended_and_says_so(client, monkeypatch):
     assert (session.ended, session.exit_code) == ("timeout", -1)
 
 
+def test_a_failed_client_keeps_its_status_and_the_tail_of_stderr(
+    tmp_path: Path,
+) -> None:
+    """A client failure can still leave useful output and diagnostics."""
+    kept = tmp_path / "run.jsonl"
+    with patch("mcp_dispatch.trials.subprocess.Popen") as start:
+        process = start.return_value
+        process.stdout = StringIO("\n".join(TRANSCRIPT[:3]) + "\n")
+        process.stderr = StringIO("skip" + "x" * 4000)
+        process.wait.return_value = 7
+        session = trials.run_session("task", tmp_path, kept, model="test", stop_after=2)
+    assert session.id == "s-1"
+    assert session.exit_code == 7
+    *lines, last = kept.read_text(encoding="utf-8").splitlines()
+    assert lines == TRANSCRIPT[:3]
+    assert json.loads(last) == {"type": "stderr", "text": "x" * 4000}
+
+
+def test_the_server_file_is_removed_even_when_launch_fails(tmp_path: Path) -> None:
+    """Pass all options to the client and clean up its temporary file on error."""
+    kept = tmp_path / "run.jsonl"
+    with patch(
+        "mcp_dispatch.trials.subprocess.Popen", side_effect=FileNotFoundError
+    ) as start:
+        with pytest.raises(FileNotFoundError):
+            trials.run_session(
+                "task",
+                tmp_path,
+                kept,
+                model="test",
+                system="chat",
+                told="rules",
+                tools=("Bash",),
+                shell=("pwd",),
+                mcp={"notes": {}},
+                resume="s-2",
+                max_usd=1.5,
+            )
+    words = start.call_args.args[0]
+    config = Path(words[words.index("--mcp-config") + 1])
+    assert words == trials.command(
+        "task",
+        model="test",
+        system="chat",
+        told="rules",
+        tools=("Bash",),
+        shell=("pwd",),
+        mcp_config=config,
+        servers=("notes",),
+        resume="s-2",
+        max_usd=1.5,
+    )
+    assert start.call_args.kwargs["cwd"] == tmp_path
+    assert start.call_args.kwargs["start_new_session"] is True
+    assert not config.exists()
+    assert not kept.exists()
+
+
 def test_rows_are_added_to_a_file_and_texts_have_one_hash(tmp_path):
+    """Results accumulate in order and identical text hashes the same across inputs."""
     file = tmp_path / "results" / "kit.jsonl"
     trials.store(file, {"run": 1})
     trials.store(file, {"run": 2, "said": "é"})

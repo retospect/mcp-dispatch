@@ -27,7 +27,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -127,42 +127,62 @@ def _tokens(usage: Mapping[str, Any]) -> tuple[int, int]:
     return read, usage.get("output_tokens", 0)
 
 
-def read_transcript(lines: Sequence[str]) -> Session:
-    """A session from the lines of ``--output-format stream-json``."""
-    session = Session()
-    by_id: dict[str, ToolCall] = {}
-    seen = [0, 0]  # tokens by the assistant's messages, where no result came
+def _events(lines: Sequence[str]) -> Iterator[dict[str, Any]]:
+    """Skip client chatter and JSON values that aren't events."""
     for line in lines:
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if not isinstance(event, dict):
-            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _assistant_message(
+    message: Mapping[str, Any], session: Session, by_id: dict[str, ToolCall]
+) -> tuple[int, int]:
+    """Record calls in request order and keep usage in case no result arrives."""
+    usage = _tokens(message.get("usage") or {})
+    for part in message.get("content", []):
+        if part.get("type") == "text" and part.get("text", "").strip():
+            session.said.append(part["text"])
+        elif part.get("type") == "tool_use":
+            call = ToolCall(part.get("name", ""), part.get("input") or {})
+            by_id[part.get("id", "")] = call
+            session.calls.append(call)
+    return usage
+
+
+def _tool_results(message: Mapping[str, Any], by_id: Mapping[str, ToolCall]) -> None:
+    """Attach answers to their original calls even when they arrive out of order."""
+    content = message.get("content", [])
+    if not isinstance(content, list):
+        return
+    for part in content:
+        if part.get("type") == "tool_result":
+            found = by_id.get(part.get("tool_use_id", ""))
+            if found is not None:
+                found.output = _text(part.get("content"))
+                found.error = bool(part.get("is_error"))
+
+
+def read_transcript(lines: Sequence[str]) -> Session:
+    """A session from the lines of ``--output-format stream-json``."""
+    session = Session()
+    by_id: dict[str, ToolCall] = {}
+    seen_in = seen_out = 0
+    for event in _events(lines):
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
             session.model = event.get("model", "")
             session.client = event.get("claude_code_version", "")
             session.id = event.get("session_id", "")
         elif kind == "assistant":
-            message = event.get("message", {})
-            read, written = _tokens(message.get("usage") or {})
-            seen = [seen[0] + read, seen[1] + written]
-            for part in message.get("content", []):
-                if part.get("type") == "text" and part.get("text", "").strip():
-                    session.said.append(part["text"])
-                elif part.get("type") == "tool_use":
-                    call = ToolCall(part.get("name", ""), part.get("input") or {})
-                    by_id[part.get("id", "")] = call
-                    session.calls.append(call)
+            read, written = _assistant_message(event.get("message", {}), session, by_id)
+            seen_in += read
+            seen_out += written
         elif kind == "user":
-            content = event.get("message", {}).get("content", [])
-            for part in content if isinstance(content, list) else []:
-                if part.get("type") == "tool_result":
-                    found = by_id.get(part.get("tool_use_id", ""))
-                    if found is not None:
-                        found.output = _text(part.get("content"))
-                        found.error = bool(part.get("is_error"))
+            _tool_results(event.get("message", {}), by_id)
         elif kind == "result":
             session.result = event.get("result") or ""
             session.turns = event.get("num_turns", 0)
@@ -171,12 +191,10 @@ def read_transcript(lines: Sequence[str]) -> Session:
             session.tokens_in, session.tokens_out = _tokens(event.get("usage") or {})
             session.ended = event.get("subtype", "")
             session.id = event.get("session_id", "") or session.id
-        elif kind == "stopped":
-            session.ended = "stopped"
-        elif kind == "timeout":
-            session.ended = "timeout"
+        elif kind in ("stopped", "timeout"):
+            session.ended = kind
     if not session.tokens_in and not session.tokens_out:
-        session.tokens_in, session.tokens_out = seen
+        session.tokens_in, session.tokens_out = seen_in, seen_out
     return session
 
 
@@ -220,6 +238,64 @@ def command(
     if resume:
         words += ["--resume", resume]
     return words
+
+
+def _end(process: subprocess.Popen[str], how: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, how)
+
+
+def _capture(process: subprocess.Popen[str], stop_after: int | None) -> list[str]:
+    """Keep the original stream through the line containing the last answer."""
+    assert process.stdout is not None
+    lines: list[str] = []
+    answered = 0
+    for line in process.stdout:
+        lines.append(line.rstrip("\n"))
+        if stop_after is None or '"tool_result"' not in line:
+            continue
+        answered += line.count('"type":"tool_result"') or 1
+        if answered >= stop_after:
+            _end(process, signal.SIGTERM)
+            lines.append(json.dumps({"type": "stopped", "after": answered}))
+            break
+    return lines
+
+
+def _monitor(
+    words: list[str], cwd: Path, stop_after: int | None, timeout: int
+) -> tuple[list[str], int]:
+    """Drain stderr while reading stdout, with a deadline for the whole group."""
+    process = subprocess.Popen(
+        words,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=clean_env(),
+        start_new_session=True,
+    )
+    errors: list[str] = []
+    assert process.stderr is not None
+    stderr = process.stderr
+    reader = threading.Thread(target=lambda: errors.append(stderr.read()), daemon=True)
+    reader.start()
+    watchdog = threading.Timer(timeout, _end, (process, signal.SIGKILL))
+    watchdog.start()
+    try:
+        lines = _capture(process, stop_after)
+        code = process.wait()
+    finally:
+        late = not watchdog.is_alive() and watchdog.finished.is_set()
+        watchdog.cancel()
+    reader.join(timeout=5)
+    if errors and errors[0].strip():
+        lines.append(json.dumps({"type": "stderr", "text": errors[0][-4000:]}))
+    if late and code != 0 and not any('"type":"stopped"' in x for x in lines[-1:]):
+        lines.append(json.dumps({"type": "timeout", "seconds": timeout}))
+        code = -1
+    return lines, code
 
 
 def run_session(
@@ -273,55 +349,8 @@ def run_session(
         max_usd=max_usd,
     )
     started = time.monotonic()
-    lines: list[str] = []
-    late = False
     try:
-        process = subprocess.Popen(
-            words,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=clean_env(),
-            # a group of its own, so that ending it ends what it started too
-            start_new_session=True,
-        )
-
-        def end(how: int) -> None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(process.pid, how)
-
-        errors: list[str] = []
-        assert process.stdout is not None and process.stderr is not None
-        stderr = process.stderr
-        reader = threading.Thread(
-            target=lambda: errors.append(stderr.read()), daemon=True
-        )
-        reader.start()
-        watchdog = threading.Timer(timeout, end, (signal.SIGKILL,))
-        watchdog.start()
-        answered = 0
-        try:
-            for line in process.stdout:
-                lines.append(line.rstrip("\n"))
-                if stop_after is None or '"tool_result"' not in line:
-                    continue
-                answered += line.count('"type":"tool_result"') or 1
-                if answered >= stop_after:
-                    end(signal.SIGTERM)
-                    lines.append(json.dumps({"type": "stopped", "after": answered}))
-                    break
-            code = process.wait()
-        finally:
-            late = not watchdog.is_alive() and watchdog.finished.is_set()
-            watchdog.cancel()
-        reader.join(timeout=5)
-        if errors and errors[0].strip():
-            lines.append(json.dumps({"type": "stderr", "text": errors[0][-4000:]}))
-        if late and code != 0 and not any('"type":"stopped"' in x for x in lines[-1:]):
-            lines.append(json.dumps({"type": "timeout", "seconds": timeout}))
-            code = -1
+        lines, code = _monitor(words, cwd, stop_after, timeout)
     finally:
         if config is not None:
             config.unlink(missing_ok=True)
