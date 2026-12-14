@@ -101,23 +101,33 @@ def local_host(make: Callable[[], AbstractContextManager[Any]]) -> Host:
     return Host(lambda tool, path: True, lambda bound: None, run)
 
 
-def _prepare(
-    registry: Registry, tool: str, item: Mapping[str, Any], host: Host
-) -> Bound | Outcome:
+def _prepare(registry: Registry, tool: str, item: Mapping[str, Any]) -> Bound | Outcome:
     try:
         if tool not in registry.tools:
             raise DispatchError(NOT_FOUND, f"this host has no tool {tool!r}")
         bound = registry.resolve(tool, item)
         if isinstance(bound, Help):
             return Outcome("read", bound.text)
-        for target in (bound, *bound.others):
-            host.authorize(target)
         return bound
     except DispatchError as exc:
         return _refused(exc)
     except Exception:
         log.exception("Cannot prepare the call")
         return _refused(DispatchError("Unavailable", "cannot prepare this call"))
+
+
+def _authorize(item: Bound | Outcome, host: Host) -> Bound | Outcome:
+    if isinstance(item, Outcome):
+        return item
+    try:
+        for target in (item, *item.others):
+            host.authorize(target)
+    except DispatchError as exc:
+        return _refused(exc)
+    except Exception:
+        log.exception("Cannot authorize the call")
+        return _refused(DispatchError("Unavailable", "cannot authorize this call"))
+    return item
 
 
 def _run(host: Host, bound: Bound) -> Outcome:
@@ -170,12 +180,13 @@ def execute(
         count = len(items)
         view = scoped(registry, host.visible)
     except DispatchError as exc:
-        return [_refused(exc)]
+        return [_refused(exc)] * count
     except Exception:
         log.exception("Cannot prepare the request")
         failure = _refused(DispatchError("Unavailable", "cannot prepare this request"))
         return [failure] * count
-    plan = [_prepare(view, tool, item, host) for item in items]
+    prepared = [_prepare(view, tool, item) for item in items]
+    plan = [_authorize(item, host) for item in prepared]
     results = _execute(plan, host)
     if batch:
         results[0] = _note(results[0], batch.repairs)

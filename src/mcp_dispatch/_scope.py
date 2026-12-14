@@ -19,7 +19,7 @@ type Visible = Callable[[str, str], bool]
 _PATH = re.compile(r"(?<![\w/])([a-z][a-z0-9_-]*)/([a-z][a-z0-9_-]*)")
 
 
-class _Scope(Registry):
+class Scope(Registry):
     """Reuse the host's lazy loader, never its mutable guide search or name lists."""
 
     def __init__(self, source: Registry, visible: Visible) -> None:
@@ -146,6 +146,4 @@ class _Scope(Registry):
         return super().package(name)
 
 
-def scoped(registry: Registry, visible: Visible) -> Registry:
-    """Return a short-lived view for calls, discovery and terminal help."""
-    return _Scope(registry, visible)
+scoped = Scope
