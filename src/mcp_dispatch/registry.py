@@ -47,7 +47,6 @@ from collections.abc import Callable as Callable
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import entry_points
-from itertools import groupby
 from pathlib import Path as Path
 from typing import Any, Literal
 
@@ -701,104 +700,14 @@ class Registry:
     def help(self, path: str) -> str:
         """Help for a path without its question mark: everything installed,
         one package, one action, or one parameter of an action."""
-        return self._help(path, width=None)
+        return pages.render(self, path, width=None)
 
     def terminal_help(self, path: str, width: int) -> str:
         """Lay out the same help for a person reading it at a terminal."""
-        return self._help(path, width=width)
-
-    def _help(self, path: str, width: int | None) -> str:
-        page = pages.Page(width)
-        parts = [part for part in path.strip().split("/") if part]
-        if not parts:
-            self._help_root(page)
-        elif parts[0] == SEARCH_PATH and len(parts) <= 2:
-            pages.search(self, page, parts[1] if len(parts) == 2 else None)
-        elif len(parts) == 1:
-            self._help_package(page, self.package(parts[0]))
-        else:
-            action = self.action(parts[0], parts[1])
-            if len(parts) == 2:
-                page.prose(f"{action.path} (tool: {action.tool}): {action.doc.summary}")
-                self._action_lines(page, action)
-            elif len(parts) == 3:
-                for p in action.params:
-                    if p.name == parts[2]:
-                        pages.parameter(page, f"{action.path}/{p.name}", p)
-                        break
-                else:
-                    raise DispatchError(
-                        NOT_FOUND,
-                        f"{action.path} has no argument {parts[2]!r}",
-                        hint=action.signature(),
-                    )
-            else:
-                raise DispatchError(
-                    BAD_INPUT,
-                    f"help goes as deep as <package>/<action>/<argument>?, not {path!r}",
-                )
-        return "\n".join(page.lines)
+        return pages.render(self, path, width=width)
 
     def _action_lines(self, page: pages.Page, action: Action) -> None:
         pages.action_lines(page, action, self.used_by)
-
-    def _help_root(self, page: pages.Page) -> None:
-        shown = self.shown()
-        page.prose(
-            "Packages installed here:" if shown else "No package is installed here."
-        )
-        if shown:
-            rows = [(p.name, p.doc.summary) for p in shown]
-            page.table(
-                ("package", "what it is"),
-                rows,
-                (f"- {name}: {summary}" for name, summary in rows),
-            )
-        if self.searchers():
-            page.gap()
-            page.prose(
-                f'Search: the `{SEARCH}` tool searches all of them, {SEARCH} {{"q":'
-                f' "<words>"}}; the path "{SEARCH_PATH}?" shows its arguments.'
-            )
-        page.prose(
-            "",
-            'A call is one tool and one JSON object: "path" is "<package>/<action>",'
-            " every other key is an argument of that action.",
-            "Tools: "
-            + ", ".join(f"`{t.name}` ({_does(t)})" for t in self.host_tools)
-            + f". Each action goes through one of them. `{SEARCH}` takes no path.",
-            f'Several calls at once: {{"{CALLS_KEY}": [{{...}}, {{...}}]}} holds up to'
-            f" {MAX_CALLS} calls for one tool. Each runs on its own and all are"
-            " answered together.",
-            'next: "<package>/?" lists a package\'s actions; "<package>/<action>?"'
-            " shows its arguments. A path ending in ? runs nothing.",
-        )
-
-    def _help_package(self, page: pages.Page, package: Package) -> None:
-        page.prose(f"{package.name}: {package.doc.summary}")
-        rows = [
-            (a.path, a.tool, a.doc.summary)
-            for tool in self.host_tools
-            for a in sorted_by_name(package.actions)
-            if a.tool == tool.name
-        ]
-
-        def compact() -> Iterator[str]:
-            for tool, actions in groupby(rows, key=lambda row: row[1]):
-                yield f"through `{tool}`:"
-                yield from (f"- {path}: {summary}" for path, _, summary in actions)
-
-        if rows:
-            page.gap()
-            page.table(("action", "tool", "what it does"), rows, compact())
-            page.gap()
-        if package.search is not None and package.search in self.searchers():
-            kinds = ", ".join(package.search.kinds) or "any kind"
-            page.prose(f"found through the `{SEARCH}` tool: {kinds}")
-        own = [s.name for s in self.skills.values() if s.package == package.name]
-        if own:
-            page.prose("skills: " + ", ".join(own))
-        page.prose(f'next: "{package.name}/<action>?" shows an action\'s arguments')
 
 
 def label(arguments: Mapping[str, Any], tool: str = "") -> str:
@@ -808,13 +717,6 @@ def label(arguments: Mapping[str, Any], tool: str = "") -> str:
     if isinstance(path, str) and path.strip():
         return path.strip()
     return SEARCH_PATH if tool == SEARCH else "(no path)"
-
-
-def _does(tool: Tool) -> str:
-    """What a tool's actions do, in a word or three, from how it is marked."""
-    if not tool.writes:
-        return "reads"
-    return "cannot be undone" if tool.destructive else "writes"
 
 
 def report(answers: list[tuple[str, str]]) -> str:
