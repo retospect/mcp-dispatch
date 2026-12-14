@@ -212,3 +212,29 @@ def test_multiple_roots_need_full_module_names():
         sources[name] = Source(file, "dist", code, ast.parse(code))
     (issue,) = layers(sources, layout)
     assert issue.symbol == "first.a"
+
+
+def test_a_dotted_import_also_binds_the_package():
+    """The unaliased parent can reach a forbidden sibling."""
+    (issue,) = check("import pkg.b\npkg.a.something", owner="pkg.ab")
+    assert issue.symbol == "pkg.a"
+
+
+def test_an_alias_of_a_module_preserves_private_boundaries():
+    """Assigning a local alias cannot make a private name public."""
+    (issue,) = check("import pkg.b as block\nsecond=block\nsecond.other")
+    assert issue.symbol == "pkg.b"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "def f(block):\n    return block._impl",
+        "block=load()\nblock._impl",
+        "def f():\n    import other as block\n    return block._impl",
+        "def f():\n    import pkg.b as private\n    return private.show\ndef g(private):\n    return private._impl",
+    ],
+)
+def test_local_names_do_not_leak_between_scopes(body):
+    """Rebinding a module alias ends its use as a module in the current scope."""
+    assert not check("import pkg.b as block\n" + body)
