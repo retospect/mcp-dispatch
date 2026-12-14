@@ -59,7 +59,13 @@ def shipped(tree: Tree) -> frozenset[str]:
 
 def compare(root: Path, base: str | None) -> Comparison:
     head = read(_inputs.snapshot(root))
-    older = read(_inputs.snapshot(root, base)) if base is not None else None
+    tag = _inputs.release(root)
+    older = None
+    if base is not None:
+        snapshot = _inputs.snapshot(root, base)
+        older = read(
+            snapshot, prior_release=tag is not None and snapshot.revision == tag[1]
+        )
     delta = None
     if older:
         delta = _diff.compare(
@@ -68,14 +74,13 @@ def compare(root: Path, base: str | None) -> Comparison:
             shipped=shipped(older) | shipped(head),
             sources=frozenset(older.layout.sources) | frozenset(head.layout.sources),
         )
-    tag = _inputs.release(root)
     previous = None
     if tag:
         version, revision = tag
         prior = (
             older
             if older and older.snapshot.revision == revision
-            else read(_inputs.snapshot(root, revision))
+            else read(_inputs.snapshot(root, revision), prior_release=True)
         )
         previous = version, prior
     return Comparison(head, older, delta, previous)

@@ -10,6 +10,8 @@ Assign each source and test to a functional unit in `[tool.mcp-dispatch.standard
 
 For a diagnostic, open its installed rule, for example `uv run mcp-dispatch guide rule tests.diff-coverage`. Review advisory mutation survivors by adding an assertion that distinguishes the promised behavior from the altered expression.
 
+A previous tag can predate the package standard. A package initializer containing only a docstring and a literal assignment to `__version__` has no public names of its own. The comparison still checks its submodules and plugin entry points. The current package must declare `__all__` explicitly. Never rewrite a release tag to supply missing metadata.
+
 ## Exercise a plugin or host
 
 Point `scenarios` under `[tool.mcp-dispatch]` at a test provider such as `tests.workflows:provider`. The provider supplies `(cases, make)`. Use the same cases with `mcp_dispatch.check.check_scenarios(dispatch, cases, make)` in pytest. Give each advertised capability a stable pair of capability and case IDs. The fixture context manager `make()` yields a request-scoped Host and isolated fixture, then disposes of both.

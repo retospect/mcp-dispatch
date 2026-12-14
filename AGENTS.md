@@ -6,6 +6,8 @@ If you are here to BUILD ON the library (write a plugin, set up a host), you do 
 
 ## Set up, test
 
+Read versions and requirements from `pyproject.toml` or the project's requirements files, and resolved versions from `uv.lock`. Keep version numbers out of prose.
+
 Keep the 48-hour cooldown for third-party uploads in `[tool.uv]`. Review lock changes before installing. Use `--exclude-newer P2D` for standalone uv commands. Test this checkout or its freshly built wheel immediately. For another first-party wheel verify the exact file against its independent release digest before using it early. Keep the cooldown for its dependencies.
 
 ```
@@ -72,4 +74,4 @@ The CLI in the dispatch unit uses `mcp_dispatch.tooling` and supplies the defaul
 
 ## Earlier design work
 
-See `docs/services.md` for the service proposal and `git show v1.0.0:AGENTS.md` for the historical porting notes. Check current code and tests before carrying a pre-1.0 limitation forward.
+See `docs/services.md` for the service proposal and the Git history of `AGENTS.md` for earlier porting notes. Verify limitations against current code and tests.

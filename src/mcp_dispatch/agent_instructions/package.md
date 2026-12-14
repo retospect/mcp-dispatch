@@ -13,6 +13,12 @@ The distribution is named `stock-room`. Its Python import is `stock_room`. A plu
 
 Initialization creates missing files and leaves existing files intact. If it reports a conflict, review every listed path before retrying. It never installs dependencies, initializes Git, commits changes, registers a plugin or publishes anything.
 
+## Keep version numbers out of prose
+
+Read the distribution version, supported Python and dependency ranges from `pyproject.toml` or the requirements file that declares them. Check `uv.lock` for the resolution and `importlib.metadata.version(name)` for the installed version.
+
+Point readers to those sources in READMEs, guides, docstrings and agent instructions. Do not copy numbers into prose or write tests that require those copies. Generate any display that needs the value from metadata. Changelog headings identify historical releases.
+
 ## Wait 48 hours for third-party uploads
 
 When resolving dependencies, allow two days for a bad upload to be reported or withdrawn. The clock starts separately for each file on the package index. The wait covers transitive dependencies too. Review sources, versions and hashes in the lock before installing. Older files can still be unsafe.
@@ -24,13 +30,13 @@ New projects include this setting. In an existing project add the key to the wor
 exclude-newer = "P2D"
 ```
 
-For a standalone command use `uvx --exclude-newer P2D` or `uv pip install --exclude-newer P2D`. For pip 26.1 or later use `python -m pip install --uploaded-prior-to P2D`. Keep settings local to the project or command. Libraries cannot set the policy for downstream installers.
+For a standalone command use `uvx --exclude-newer P2D` or `uv pip install --exclude-newer P2D`. If `python -m pip install --help` lists `--uploaded-prior-to`, use `python -m pip install --uploaded-prior-to P2D`. Keep settings local to the project or command. Libraries cannot set the policy for downstream installers.
 
 You can test your own checkout or a wheel you built immediately. For an early first-party release, compare the exact wheel's SHA-256 with the independent release record. Use that verified local file for the specific dependency in a disposable checkout. For example, when a new dispatch wheel is still inside the waiting period, add the following with its actual path and filename.
 
 ```toml
 [tool.uv.sources]
-mcp-dispatch = { path = "/path/to/mcp_dispatch-1.0.0-py3-none-any.whl" }
+mcp-dispatch = { path = "/path/to/<verified-wheel>.whl" }
 ```
 
 Keep the delay for all index dependencies. Local paths and direct references need separate review. Never exempt a package on its name alone or commit a workstation path. Discard the temporary checkout and its lock after testing.

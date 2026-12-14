@@ -91,6 +91,7 @@ def _instructions(name: str) -> str:
     return f"""# Working on {name}
 
 - Start with `uv run mcp-dispatch guide package`.
+- Read versions and requirements from `pyproject.toml` or the project's requirements files, and resolved versions from `uv.lock`. Keep version numbers out of prose.
 - Wait at least 48 hours for third-party uploads. Review lock changes before `uv sync --locked`.
 - Expose an action with `uv run mcp-dispatch guide plugin`.
 - Mount plugins with `uv run mcp-dispatch guide host`.

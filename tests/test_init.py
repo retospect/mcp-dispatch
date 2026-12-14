@@ -64,6 +64,10 @@ def test_new_distribution_is_complete_except_for_owner_inputs(
     guide = (project / "AGENTS.md").read_text()
     assert all(f"guide {name}" in guide for name in cli.GUIDES)
     assert "check release --help" in guide and "check package" in guide
+    assert "Keep version numbers out of prose" in guide
+    assert "pyproject.toml" in guide and "uv.lock" in guide
+    assert data["dependency-groups"]["dev"][0] not in guide
+    assert data["project"]["version"] not in guide
     assert "at least 48 hours" in guide and "uv sync --locked" in guide
     monkeypatch.chdir(project)
     assert cli.main(["init", "--existing"]) == 0

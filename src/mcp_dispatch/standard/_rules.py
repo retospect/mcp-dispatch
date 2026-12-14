@@ -121,7 +121,7 @@ RULES = [
     (
         "form.version",
         "Consistent version",
-        "Use one three-part version across metadata, lock, changelog and package.",
+        "Match the lock, release heading and package to the project version. Keep version numbers out of prose. Refer to the manifest or requirements file.",
         "Every installed artifact must identify the same release.",
     ),
     (

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1 (14 Dec 2026)
+
+- Compare pre-standard release tags whose package initializer contains only a docstring and a literal version assignment. New packages still need explicit exports.
+- The package guide and generated agent instructions direct readers to package metadata and the lockfile for version information.
+
 ## 1.1.0 (14 Dec 2026)
 
 - Plugins can declare read-only defaults with `PackageFiles`. Browse and read them through `Registry.files` or the optional `package-file/get` action. The existing skill loader shares safe file access.
