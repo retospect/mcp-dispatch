@@ -96,6 +96,8 @@ def test_topics_are_available_before_a_project_exists(installed, capsys):
             assert "size.demo" in out and "mcp-dispatch init stock-room" in out
             assert all(f"guide {topic}" in out for topic in cli.GUIDES)
             assert '[tool.uv]\nexclude-newer = "P2D"' in out
+            assert "Keep version numbers out of prose" in out
+            assert "pyproject.toml" in out and "importlib.metadata.version" in out
             assert "--uploaded-prior-to P2D" in out
             assert "SHA-256" in out and "verified local file" in out
         if name == "spec":
