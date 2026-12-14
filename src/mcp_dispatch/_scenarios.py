@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import inspect
 import json
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager as ContextManager
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
+from textwrap import dedent
 from time import perf_counter
 from typing import Any
 
@@ -21,13 +25,17 @@ type Make = Callable[[], ContextManager[tuple[Host, Any]]]
 type Row = dict[str, object]
 type Emit = Callable[[Row], None]
 
-_observer: ContextVar[Emit | None] = ContextVar("scenario_observer", default=None)
+type Select = Callable[[Dispatch, Mapping[Key, Case], Make], bool]
+
+_observer: ContextVar[tuple[Emit, Select | None] | None] = ContextVar(
+    "scenario_observer", default=None
+)
 
 
 @contextmanager
-def observe(emit: Emit) -> Iterator[None]:
+def observe(emit: Emit, *, select: Select | None = None) -> Iterator[None]:
     """Let the test harness retain traces from the test it is already measuring."""
-    token = _observer.set(emit)
+    token = _observer.set((emit, select))
     try:
         yield
     finally:
@@ -58,6 +66,33 @@ def _location(exc: Exception) -> str:
     return f"{type(exc).__name__} at {file}:{frame.tb_lineno}"
 
 
+def _assertions(workflow: Any, seen: set[int]) -> bool:
+    """Catch missing assertions. Reviewing what the assertions prove remains essential."""
+    if isinstance(workflow, partial):
+        workflow = workflow.func
+    if not inspect.isroutine(workflow):
+        workflow = workflow.__call__
+    if id(workflow) in seen:
+        return False
+    seen.add(id(workflow))
+    source = dedent(inspect.getsource(workflow))
+    nodes = list(ast.walk(ast.parse(source)))
+    if any(
+        isinstance(node, ast.Assert) and not isinstance(node.test, ast.Constant)
+        for node in nodes
+    ):
+        return True
+    # A reusable workflow may delegate to a named assertion helper.
+    namespace = inspect.getclosurevars(workflow)
+    helpers = {**namespace.globals, **namespace.nonlocals}
+    for node in nodes:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            helper = helpers.get(node.func.id)
+            if inspect.isfunction(helper) and _assertions(helper, seen):
+                return True
+    return False
+
+
 def _exercise(
     dispatch: Dispatch, workflow: Case, make: Make, trace: list[Row]
 ) -> tuple[str, str]:
@@ -79,7 +114,7 @@ def _exercise(
                 raise TypeError("The fixture must supply a Host.")
             try:
                 workflow(send, fixture)
-                if trace:
+                if trace and _assertions(workflow, set()):
                     outcome, reason = "passed", ""
                 else:
                     outcome, reason = (
@@ -99,7 +134,9 @@ def _exercise(
     return outcome, reason
 
 
-def _run(dispatch: Dispatch, key: Key, workflow: Case, make: Make) -> Row:
+def _run(
+    dispatch: Dispatch, key: Key, workflow: Case, make: Make, emit: Emit | None
+) -> Row:
     trace: list[Row] = []
     started = perf_counter()
     outcome, reason = _exercise(dispatch, workflow, make, trace)
@@ -118,7 +155,6 @@ def _run(dispatch: Dispatch, key: Key, workflow: Case, make: Make) -> Row:
         "reason": reason,
         "evidence": reference,
     }
-    emit = _observer.get()
     if emit is not None:
         emit({**row, "trace": trace})
     return row
@@ -170,6 +206,12 @@ def check_scenarios(
     """
     if not __debug__:
         raise RuntimeError("Run installed scenarios with assertions enabled.")
+    selected = _inventory(cases)
+    emit = None
+    if observer := _observer.get():
+        callback, select = observer
+        if select is None or select(dispatch, selected, make):
+            emit = callback
     return tuple(
-        _run(dispatch, key, work, make) for key, work in _inventory(cases).items()
+        _run(dispatch, key, work, make, emit) for key, work in selected.items()
     )
