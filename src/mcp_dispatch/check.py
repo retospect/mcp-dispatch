@@ -183,6 +183,7 @@ def problems(
     packages = registry.packages  # asking for them loads every one
     # a plugin that cannot be loaded: nothing of it can be checked
     out = [registry.unavailable[name] for name in sorted(registry.unavailable)]
+    out.extend(registry.files._errors)
     for package in packages.values():
         if not package.doc.summary:
             out.append(

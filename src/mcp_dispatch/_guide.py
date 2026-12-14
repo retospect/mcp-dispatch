@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from mcp_dispatch._resources import guide_text
 from mcp_dispatch._skill_meaning import (
     UNASKED_SIMILARITY,
     UNASKED_WITHIN,
@@ -45,7 +46,7 @@ class Skill:
     @property
     def text(self) -> str:
         """The guide itself, without its header; read when asked for."""
-        return split(self.file.read_text(encoding="utf-8"))[1]
+        return split(guide_text(self.file))[1]
 
 
 # ------------------------------------------------------------------ the header

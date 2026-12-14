@@ -35,6 +35,7 @@ from mcp_dispatch._batch import repaired as repaired
 from mcp_dispatch._batch import report as report
 from mcp_dispatch._binding import Help as Help
 from mcp_dispatch._guide import Skill, _SkillSearch
+from mcp_dispatch._package_files import KIND, FileDirectory, PackageFiles
 from mcp_dispatch._reflection import CALL as CALL
 from mcp_dispatch._reflection import CALLS_KEY as CALLS_KEY
 from mcp_dispatch._reflection import KIND_KEY as KIND_KEY
@@ -78,6 +79,12 @@ class Plugin:
     registry: Registry
     #: the modules whose tagged functions are this package's actions
     modules: Sequence[ModuleType] = ()
+    package_files: PackageFiles | None = None
+    _file_tool: str | None = None
+
+    @staticmethod
+    def _guide_steps(registry: Registry) -> str:
+        return ""
 
     def __getattribute__(self, name: str) -> object:
         value = super().__getattribute__(name)
@@ -212,6 +219,9 @@ class Registry:
         self._packages: dict[str, Package] = {}
         self._skills: dict[str, Skill] = {}
         self._entries = _registration.EntryPoints()
+        self.files = FileDirectory(
+            lambda owner: self._entries.load(self.register, self.unavailable, owner)
+        )
         #: the packages that could not be loaded, each with what is wrong
         self.unavailable: dict[str, str] = {}
         if builtin_skills:
@@ -250,6 +260,12 @@ class Registry:
         _registration.plugin_name(name, self._packages, self._entries.pending)
         if not (isinstance(plugin_cls, type) and issubclass(plugin_cls, Plugin)):
             raise TypeError(f"package {name!r}: {plugin_cls!r} is not a Plugin class")
+        if plugin_cls._file_tool is not None and (
+            name != KIND or plugin_cls._file_tool != self.read_tool
+        ):
+            raise ValueError(
+                f"register {KIND} on the host read tool {self.read_tool!r}"
+            )
         plugin = plugin_cls()
         plugin.registry = self
         actions, search = _reflection.reflect_package(self, name, plugin)
@@ -260,6 +276,7 @@ class Registry:
         found = _registration.guides(
             name, directory, self.tools, self._skills, self.skill_problems
         )
+        _registration.resources(self.files, name, plugin_cls, directory)
         self._packages[name] = package
         self._skills.update({skill.name: skill for skill in found})
         self._skill_search.keep(self._skills.values())
@@ -334,6 +351,12 @@ class Registry:
             and (p.name != self.builtin_skills or self.skills)
         ]
         return sorted(found, key=lambda a: (bool(a.kinds), a.package))
+
+    def _skill_steps(self, skill: Skill) -> str:
+        package = self._packages.get(skill.package)
+        if package and (steps := package.plugin._guide_steps(self)):
+            return "\n\n" + steps
+        return ""
 
     def used_by(self, path: str) -> list[str]:
         """The skills whose example calls name this path."""

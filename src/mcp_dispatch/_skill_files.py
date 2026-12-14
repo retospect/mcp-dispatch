@@ -17,6 +17,7 @@ from mcp_dispatch._guide import (
     _SkillSearch,
     split,
 )
+from mcp_dispatch._resources import Root, guide_text
 from mcp_dispatch._tags import SEARCH, action, searches
 from mcp_dispatch.calltext import _scan
 from mcp_dispatch.errors import NOT_FOUND, DispatchError
@@ -58,8 +59,8 @@ def read(
     if not _NAME_RE.match(file.stem):
         problems.append(f"{where}: {NAME_RULE}; rename the file")
     try:
-        header, body = split(file.read_text(encoding="utf-8"))
-    except ValueError as exc:
+        header, body = split(guide_text(file))
+    except (OSError, ValueError) as exc:
         return None, [*problems, f"{where}: {exc}"]
     for key in ("title", "summary"):
         if not isinstance(header.get(key), str) or not header[key]:
@@ -92,7 +93,7 @@ def read(
 
 def files(directory: Path) -> list[Path]:
     """The skill files of a directory, by the skills' names."""
-    return sorted(directory.glob("*.md"), key=lambda file: file.stem)
+    return Root.at(directory).guides() if directory.is_dir() else []
 
 
 def scan(
@@ -101,7 +102,11 @@ def scan(
     """Every skill file of a directory, read from its header, and what is
     wrong with those that cannot be read."""
     skills, problems = [], []
-    for file in files(directory):
+    try:
+        paths = files(directory)
+    except OSError as exc:
+        return [], [f"{package}: check the skills directory ({exc})"]
+    for file in paths:
         skill, wrong = read(package, file, tools)
         problems += wrong
         if skill is not None:
@@ -199,6 +204,8 @@ class _GuideHost(Protocol):
     @property
     def skills(self) -> dict[str, Skill]: ...
 
+    def _skill_steps(self, skill: Skill) -> str: ...
+
 
 class _Reader(Protocol):
     @property
@@ -250,7 +257,7 @@ def _skill_text(registry: _GuideHost, name: str, list_all: str) -> str:
     if skill is not None:
         body = skill.text
         if _permitted(registry, body):
-            return body
+            return body + registry._skill_steps(skill)
     raise DispatchError(
         NOT_FOUND,
         f"no skill is called {name!r}",

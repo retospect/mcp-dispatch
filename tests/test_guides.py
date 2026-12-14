@@ -257,7 +257,13 @@ def test_the_paths_the_guides_name_are_the_actions_of_the_plugin_guides_plugin(b
 
 
 def test_every_call_a_guide_shows_is_accepted_by_the_plugin_guides_plugin(built):
-    registry = built.checked().registry
+    dispatch = built.checked()
+    # Enable the optional reader exactly as the host guide shows.
+    (registration,) = [
+        b for b in fenced(TEXTS["host"], "python") if "package_file_plugin" in b
+    ]
+    exec(registration, {"d": dispatch})
+    registry = dispatch.registry
     shown = [call for text in TEXTS.values() for call in example_calls(text)]
     assert len(shown) >= 10
     for tool, arguments in shown:

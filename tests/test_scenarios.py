@@ -7,6 +7,7 @@ import json
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, Self
 
 import pytest
@@ -20,8 +21,11 @@ from mcp_dispatch import (
     DispatchError,
     Host,
     Outcome,
+    PackageFileHit,
+    PackageFiles,
     Plugin,
     action,
+    package_file_plugin,
 )
 from mcp_dispatch._scenarios import observe
 from mcp_dispatch.check import check_scenarios, problems, run_problems
@@ -242,10 +246,31 @@ class State:
         return Outcome("committed", result, receipt=f"R{self.commits}")
 
 
+class Almanac(Plugin):
+    """Calendar defaults."""
+
+    package_files = PackageFiles(
+        Path(__file__).parent / "data/package_files", ("reference/",)
+    )
+
+
+def references(call, *, q, names, limit):
+    rows = []
+    for name in sorted(names):
+        text = dispatch.registry.files.read_text(name)
+        if q.lower() in text.lower():
+            rows.append(
+                PackageFileHit(name, hashlib.sha256(text.encode()).hexdigest(), text)
+            )
+    return rows[:limit]
+
+
 dispatch = Dispatch(skill_search="words", builtin_skills=False)
 dispatch.add("memory", Memory)
 dispatch.add("todo", Todo)
 dispatch.add("document", Documents)
+dispatch.add("almanac", Almanac)
+dispatch.add("package-file", package_file_plugin(GET, find=references))
 
 
 @contextmanager
@@ -395,8 +420,31 @@ def dangling_bond(send, state):
     assert state.commits == 0
 
 
+def originals(send, state):
+    request = {"path": "package-file/get"}
+    (listing,) = send(GET, request | {"id": "almanac"})
+    assert listing.status == "read"
+    assert listing.payload.splitlines() == [
+        "almanac/reference/old.md [indexed]",
+        "almanac/reference/seasons.md [indexed]",
+        "almanac/templates/calendar.json [directory]",
+    ]
+    (original,) = send(GET, request | {"id": "almanac/templates/calendar.json"})
+    assert (
+        original.status == "read"
+        and original.payload == '{"label":"solstice template"}\n'
+    )
+    (matches,) = send("search", {"q": "solstice"})
+    assert matches.status == "read"
+    assert (
+        "Meridian marker A" in matches.payload and "Lantern marker" in matches.payload
+    )
+    assert "template" not in matches.payload and state.commits == 0
+
+
 scenarios = (
     {
+        ("package-file", "originals"): originals,
         ("memory", "edit"): edit_and_delete,
         ("memory", "preflight"): missing_replacement,
         ("memory", "conflict"): reconcile,

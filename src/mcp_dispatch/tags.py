@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Sequence as Sequence
 from types import ModuleType as ModuleType
 
+from mcp_dispatch._package_files import PackageFiles as PackageFiles
 from mcp_dispatch._tags import CREATE as CREATE
 from mcp_dispatch._tags import DESTROY as DESTROY
 from mcp_dispatch._tags import GET as GET

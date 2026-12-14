@@ -42,6 +42,24 @@ The first guide search loads `BAAI/bge-base-en-v1.5` and embeds the installed he
 
 `find_plugins()` takes note of every plugin installed under the entry point group (`Dispatch(group="my_host.plugins")` for a group of your own). `add("shelf", Shelf)` adds one class by hand. A plugin that was found is loaded when it is first used: at the first call or help for one of its paths, or when everything installed is asked for (`?`, a search, the skills). One that cannot be loaded then, or that is tagged for a tool you do not have, does not stop the host: calls for its paths are answered `[error:Unavailable]`, and the log has the reason. Run `uv run mcp-dispatch check` when you deploy the host: it loads every plugin and returns 1 when one cannot be loaded.
 
+### Offer package files
+
+Opt in once on the registry's read tool.
+
+```python
+from mcp_dispatch import package_file_plugin
+
+d.add("package-file", package_file_plugin(d.registry.read_tool))
+```
+
+`get {"path":"package-file/get"}` lists names. Supply `id` with a package to narrow the list, or with an exact name to read its original text. The same action uses your host's read tool if you rename it. No storage service is needed. The built-in guide is `find-package-files`.
+
+To add shared search, pass `find=your_provider` in that registration. The callback `find(call, *, q, names, limit)` receives a frozen set of permitted indexed names. Apply this set before ranking, counting or limiting. Return a ranked sequence of `PackageFileHit(name, sha256, excerpt)`, one per file, using the lowercase SHA-256 of the entire source. On word fallback a sequence may set `degraded = True`. The reader drops unknown names and stale digests. `search {"q":"solstice"}` includes the provider. Add `"t":"package-file"` and optionally `"package":"almanac"` to narrow it. A host that merges results itself should invoke the provider once.
+
+Require the read tool, `package-file/get` and `owner/files/relative-name` in `visible`. Search also requires `package-file/search` on the search tool. Apply the same rules to links and every other graph route. Keep the publication connection and administrative registry out of actions.
+
+Only an authorized host publishes `d.registry.files.snapshot(owner)`. Check the installed distribution, complete inventory and manifest digest before committing. Serialize per collection and owner. Compare numeric client release versions, reject downgrades and same-version changes, and skip identical input. Replace changed text and derived work atomically. Clear missing payloads while retaining link targets. A valid empty selection withdraws the owner's files. A failed scan leaves the previous publication intact. See `examples/pg_host` in the source repository for a Postgres implementation.
+
 ## What an assistant is told first
 
 The initial message, the tools' descriptions and their schemas are read in every conversation, before the first call. Keep them small; `mcp-dispatch check` prints their size.

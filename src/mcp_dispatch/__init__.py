@@ -8,6 +8,8 @@ An assistant that builds on this starts with the guide: ``mcp-dispatch guide``.
 
 from mcp_dispatch import calltext
 from mcp_dispatch._execution import Host, Outcome
+from mcp_dispatch._file_plugin import PackageFileHit, package_file_plugin
+from mcp_dispatch._package_files import FileDirectory, PackageFiles
 from mcp_dispatch.dispatch import INITIAL_LIMIT, SKILL_SEARCH, Dispatch, RegistryOptions
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError, PluginError
 from mcp_dispatch.registry import (
@@ -49,9 +51,12 @@ __all__ = [
     "Bound",
     "Dispatch",
     "DispatchError",
+    "FileDirectory",
     "Help",
     "Host",
     "Outcome",
+    "PackageFileHit",
+    "PackageFiles",
     "Plugin",
     "PluginError",
     "Registry",
@@ -61,6 +66,7 @@ __all__ = [
     "action",
     "build_registry",
     "calltext",
+    "package_file_plugin",
     "searches",
     "standard_tools",
 ]

@@ -61,6 +61,12 @@ dispatch.server("bookshelf").run()
 
 Install with `pip install "mcp-dispatch[mcp]"` for a host, `pip install mcp-dispatch` for a plugin.
 
+## Package defaults in 1.1
+
+Plugins can ship templates and reference text in a read-only directory. An opted-in host exposes `get {"path":"package-file/get"}` to list them. Give `id` a package to narrow the list or a full name such as `almanac/templates/calendar.json` to open a file.
+
+An author can select UTF-8 files for a host's shared index. With a search provider installed, `search {"q":"solstice"}` finds published text alongside other results. The [Postgres host example](examples/pg_host) shows how to publish, update and withdraw files while preserving incoming links.
+
 ## Batches and scoped hosts in 1.0
 
 Use `Dispatch.execute(tool, arguments, host=host)` to submit a call or a list under `calls`. The host checks the entire batch before work starts. A later write can still fail after an earlier one committed. Read each `Outcome.status` and keep any receipts. See [Upgrading](https://github.com/retospect/mcp-dispatch/blob/v1.0.0/docs/upgrading.md) for request factories and retry handling.

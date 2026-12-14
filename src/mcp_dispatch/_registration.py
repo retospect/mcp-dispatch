@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import threading
@@ -12,6 +13,7 @@ from typing import Any
 
 from mcp_dispatch import _skill_files as skill_files
 from mcp_dispatch._guide import Skill
+from mcp_dispatch._package_files import FileDirectory, PackageFiles
 from mcp_dispatch._reflection import SEARCH_PATH
 from mcp_dispatch._tags import SEARCH, SEARCH_DESCRIPTION, Tool, standard_tools
 from mcp_dispatch.errors import PluginError
@@ -123,3 +125,33 @@ def guides(
                 f" (from {skills[skill.name].package!r})"
             )
     return found
+
+
+def resources(
+    files: FileDirectory,
+    name: str,
+    plugin: type[Any],
+    directory: Path | None,
+) -> None:
+    """Quarantine a broken file contribution without disabling the plugin."""
+    declaration = plugin.package_files
+    if declaration is None:
+        return
+    try:
+        if not isinstance(declaration, PackageFiles) or not isinstance(
+            declaration.root, Path
+        ):
+            raise ValueError("declare PackageFiles with a Path")
+        if not declaration.root.is_absolute():
+            owner = next(
+                base for base in plugin.__mro__ if "package_files" in vars(base)
+            )
+            parent = Path(inspect.getfile(owner)).parent
+            if not parent.is_absolute() or ".." in declaration.root.parts:
+                raise ValueError("use a directory beside the plugin module")
+            declaration = PackageFiles(parent / declaration.root, declaration.indexed)
+        files._register(name, declaration, directory)
+    except (OSError, ValueError, RuntimeError, TypeError) as exc:
+        problem = f"{name}: check the package file root and indexed paths ({exc})"
+        files._errors.append(problem)
+        log.warning("%s", problem)
