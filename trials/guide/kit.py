@@ -363,9 +363,7 @@ def one(
         SCENARIOS[scenario],
         directory,
         kept.parent / f"{kept.name}.jsonl",
-        model=model,
-        told=told,
-        max_usd=max_usd,
+        client=harness.Client(model=model, told=told, max_usd=max_usd),
     )
     row = {
         "kit": NAME,

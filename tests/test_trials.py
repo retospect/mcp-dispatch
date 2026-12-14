@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import stat
+from dataclasses import replace
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -120,8 +121,11 @@ def test_a_tools_own_name_is_without_the_clients_prefix():
 
 def test_a_coding_session_has_the_file_tools_and_the_listed_commands():
     """The default client may run only the approved shell commands."""
-    words = trials.command("add a plugin", model="haiku", told="AGENTS.md says ...")
-    assert words[:3] == ["claude", "-p", "add a plugin"]
+    settings = trials.Client(model="haiku", told="AGENTS.md says ...")
+    words = trials.command("add a plugin", client=settings)
+    assert words[:5] == ["claude", "-p", "add a plugin", "--model", "haiku"]
+    assert words[words.index("--max-budget-usd") + 1] == "2.00"
+    assert settings.limits == trials.Limits(stop_after=None, timeout=1200)
     assert words[words.index("--tools") + 1] == "Bash,Read,Write,Edit,Glob,Grep"
     allowed = words[words.index("--allowedTools") + 1 : words.index("--max-budget-usd")]
     assert "Read" in allowed and "Bash(uv:*)" in allowed and "Bash" not in allowed
@@ -137,12 +141,11 @@ def test_a_chat_session_has_the_tools_of_its_servers_and_nothing_else():
     """Keep the server enabled while excluding the machine's settings."""
     words = trials.command(
         "remember this",
-        model="haiku",
-        system="You are talking with Ada.",
-        tools=(),
+        client=trials.Client(
+            model="haiku", system="You are talking with Ada.", tools=(), resume="s-1"
+        ),
         mcp_config=Path("/tmp/servers.json"),
         servers=("notes",),
-        resume="s-1",
     )
     assert words[words.index("--tools") + 1] == ""
     allowed = words[words.index("--allowedTools") + 1 : words.index("--max-budget-usd")]
@@ -157,8 +160,26 @@ def test_a_chat_session_has_the_tools_of_its_servers_and_nothing_else():
     assert words[words.index("--setting-sources") + 1] == ""
 
 
+def test_reusing_client_settings_preserves_the_original_tool_permissions() -> None:
+    """Changing input lists or another run's deadline cannot alter a preview."""
+    tools = ["Bash", "Read"]
+    shell = ["pwd"]
+    settings = trials.Client(model="test", tools=tools, shell=shell)
+    preview = trials.command("task", client=settings)
+    tools.remove("Read")
+    shell.append("ls")
+    shorter = replace(settings, limits=trials.Limits(timeout=5))
+    assert settings.limits.timeout == 1200
+    assert trials.command("task", client=settings) == preview
+    assert trials.command("task", client=shorter) == preview
+    allowed = preview[
+        preview.index("--allowedTools") + 1 : preview.index("--max-budget-usd")
+    ]
+    assert allowed == ["Read", "Bash(pwd:*)"]
+
+
 @pytest.fixture
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def fake_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A `claude` on the PATH that prints a transcript, slowly if asked to,
     and keeps the servers it was given."""
     lines = tmp_path / "lines"
@@ -180,28 +201,37 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.mark.contract
-def test_a_run_keeps_its_transcript_and_hands_over_the_servers(client):
+def test_a_run_keeps_its_transcript_and_hands_over_the_servers(fake_client):
     """A completed run preserves the stream verbatim and passes the server config."""
-    kept = client / "runs" / "one.jsonl"
+    kept = fake_client / "runs" / "one.jsonl"
     server = {"type": "http", "url": "http://127.0.0.1:1/mcp"}
     session = trials.run_session(
-        "remember this", client, kept, model="haiku", tools=(), mcp={"notes": server}
+        "remember this",
+        fake_client,
+        kept,
+        client=trials.Client(model="haiku", tools=()),
+        mcp={"notes": server},
     )
     assert (session.ended, session.exit_code) == ("success", 0)
     assert len(session.calls) == 2
     assert kept.read_text("utf-8").splitlines() == TRANSCRIPT
-    assert json.loads((client / "servers").read_text("utf-8")) == {
+    assert json.loads((fake_client / "servers").read_text("utf-8")) == {
         "mcpServers": {"notes": server}
     }
 
 
 @pytest.mark.contract
-def test_a_run_can_be_ended_after_its_first_answered_call(client, monkeypatch):
+def test_a_run_can_be_ended_after_its_first_answered_call(fake_client, monkeypatch):
     """Keep the first answer and record where the runner stopped."""
     monkeypatch.setenv("SLOW", "0.2")
-    kept = client / "one.jsonl"
+    kept = fake_client / "one.jsonl"
     session = trials.run_session(
-        "remember this", client, kept, model="haiku", tools=(), stop_after=1
+        "remember this",
+        fake_client,
+        kept,
+        client=trials.Client(
+            model="haiku", tools=(), limits=trials.Limits(stop_after=1)
+        ),
     )
     assert session.ended == "stopped"
     assert [c.tool for c in session.calls] == ["get"]
@@ -213,11 +243,14 @@ def test_a_run_can_be_ended_after_its_first_answered_call(client, monkeypatch):
 
 
 @pytest.mark.contract
-def test_a_run_that_takes_too_long_is_ended_and_says_so(client, monkeypatch):
+def test_a_run_that_takes_too_long_is_ended_and_says_so(fake_client, monkeypatch):
     """An expired deadline produces a timeout record and a distinct exit code."""
     monkeypatch.setenv("SLOW", "5")
     session = trials.run_session(
-        "remember this", client, client / "one.jsonl", model="haiku", timeout=1
+        "remember this",
+        fake_client,
+        fake_client / "one.jsonl",
+        client=trials.Client(model="haiku", limits=trials.Limits(timeout=1)),
     )
     assert (session.ended, session.exit_code) == ("timeout", -1)
 
@@ -232,7 +265,8 @@ def test_a_failed_client_keeps_its_status_and_the_tail_of_stderr(
         process.stdout = StringIO("\n".join(TRANSCRIPT[:3]) + "\n")
         process.stderr = StringIO("skip" + "x" * 4000)
         process.wait.return_value = 7
-        session = trials.run_session("task", tmp_path, kept, model="test", stop_after=2)
+        settings = trials.Client(model="test", limits=trials.Limits(stop_after=2))
+        session = trials.run_session("task", tmp_path, kept, client=settings)
     assert session.id == "s-1"
     assert session.exit_code == 7
     *lines, last = kept.read_text(encoding="utf-8").splitlines()
@@ -243,37 +277,36 @@ def test_a_failed_client_keeps_its_status_and_the_tail_of_stderr(
 def test_the_server_file_is_removed_even_when_launch_fails(tmp_path: Path) -> None:
     """Pass all options to the client and clean up its temporary file on error."""
     kept = tmp_path / "run.jsonl"
-    with patch(
-        "mcp_dispatch.trials.subprocess.Popen", side_effect=FileNotFoundError
-    ) as start:
-        with pytest.raises(FileNotFoundError):
-            trials.run_session(
-                "task",
-                tmp_path,
-                kept,
-                model="test",
-                system="chat",
-                told="rules",
-                tools=("Bash",),
-                shell=("pwd",),
-                mcp={"notes": {}},
-                resume="s-2",
-                max_usd=1.5,
-            )
-    words = start.call_args.args[0]
-    config = Path(words[words.index("--mcp-config") + 1])
-    assert words == trials.command(
-        "task",
+    settings = trials.Client(
         model="test",
         system="chat",
         told="rules",
         tools=("Bash",),
         shell=("pwd",),
-        mcp_config=config,
-        servers=("notes",),
         resume="s-2",
         max_usd=1.5,
     )
+    with patch(
+        "mcp_dispatch.trials.subprocess.Popen", side_effect=FileNotFoundError
+    ) as start:
+        with pytest.raises(FileNotFoundError):
+            trials.run_session(
+                "task", tmp_path, kept, client=settings, mcp={"notes": {}}
+            )
+    words = start.call_args.args[0]
+    config = Path(words[words.index("--mcp-config") + 1])
+    assert words == trials.command(
+        "task", client=settings, mcp_config=config, servers=("notes",)
+    )
+    assert words[words.index("--max-budget-usd") + 1] == "1.50"
+    assert words[-6:] == [
+        "--system-prompt",
+        "chat",
+        "--append-system-prompt",
+        "rules",
+        "--resume",
+        "s-2",
+    ]
     assert start.call_args.kwargs["cwd"] == tmp_path
     assert start.call_args.kwargs["start_new_session"] is True
     assert not config.exists()

@@ -8,7 +8,7 @@ assistant that writes code, or the tools of one MCP server and nothing else
 for an assistant that uses a host. The raw transcript is kept; the counts
 are read from it, never from what the assistant said.
 
-    from mcp_dispatch.trials import Session, run_session, store
+    from mcp_dispatch.trials import Client, Limits, Session, run_session, store
 
 A kit (a project's own scenarios, starting state and judge) builds on this.
 A text that an assistant reads before it acts is tried here before it ships:
@@ -42,6 +42,39 @@ FILE_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
 #: the tools of a session that writes code
 CODING = ("Bash", *FILE_TOOLS)
 _MCP = "mcp__"
+
+
+@dataclass(frozen=True)
+class Limits:
+    """Stop after this many answered calls or when the timeout in seconds expires."""
+
+    stop_after: int | None = None
+    timeout: int = 1200
+
+
+@dataclass(frozen=True)
+class Client:
+    """Settings shared by a command preview and the session it starts.
+
+    ``system`` replaces the client's system prompt. ``told`` adds the project's
+    instructions to that prompt. By default ``tools`` includes file tools and
+    Bash with the commands in ``shell``. Use ``tools=()`` to disable built-ins.
+    Set ``resume`` to a previous session's ``id`` for the next turn.
+    """
+
+    model: str
+    told: str = ""
+    system: str | None = None
+    tools: Sequence[str] = CODING
+    shell: Sequence[str] = SHELL
+    resume: str | None = None
+    max_usd: float = 2.0
+    limits: Limits = Limits()
+
+    def __post_init__(self) -> None:
+        # A caller may reuse and edit a list between trials.
+        object.__setattr__(self, "tools", tuple(self.tools))
+        object.__setattr__(self, "shell", tuple(self.shell))
 
 
 @dataclass
@@ -201,28 +234,22 @@ def read_transcript(lines: Sequence[str]) -> Session:
 def command(
     prompt: str,
     *,
-    model: str,
-    told: str = "",
-    system: str | None = None,
-    tools: Sequence[str] = CODING,
-    shell: Sequence[str] = SHELL,
+    client: Client,
     mcp_config: Path | None = None,
     servers: Sequence[str] = (),
-    resume: str | None = None,
-    max_usd: float = 2.0,
 ) -> list[str]:
-    """The command line of one session; see :func:`run_session`."""
-    allowed = [t for t in tools if t != "Bash"]
-    if "Bash" in tools:
-        allowed += [f"Bash({one}:*)" for one in shell]
+    """Build the command for one session with the given client settings."""
+    allowed = [t for t in client.tools if t != "Bash"]
+    if "Bash" in client.tools:
+        allowed += [f"Bash({one}:*)" for one in client.shell]
     allowed += [f"{_MCP}{server}__*" for server in servers]
     words = [
         "claude", "-p", prompt,
-        "--model", model,
+        "--model", client.model,
         "--strict-mcp-config", "--setting-sources", "",
-        "--tools", ",".join(tools),
+        "--tools", ",".join(client.tools),
         "--allowedTools", *allowed,
-        "--max-budget-usd", f"{max_usd:.2f}",
+        "--max-budget-usd", f"{client.max_usd:.2f}",
         "--output-format", "stream-json", "--verbose",
     ]  # fmt: skip
     if mcp_config is not None:
@@ -231,12 +258,12 @@ def command(
         # everything of the machine's own switched off; it would switch off
         # the servers a session is given, too
         words.append("--safe-mode")
-    if system is not None:
-        words += ["--system-prompt", system]
-    if told:
-        words += ["--append-system-prompt", told]
-    if resume:
-        words += ["--resume", resume]
+    if client.system is not None:
+        words += ["--system-prompt", client.system]
+    if client.told:
+        words += ["--append-system-prompt", client.told]
+    if client.resume:
+        words += ["--resume", client.resume]
     return words
 
 
@@ -262,9 +289,7 @@ def _capture(process: subprocess.Popen[str], stop_after: int | None) -> list[str
     return lines
 
 
-def _monitor(
-    words: list[str], cwd: Path, stop_after: int | None, timeout: int
-) -> tuple[list[str], int]:
+def _monitor(words: list[str], cwd: Path, limits: Limits) -> tuple[list[str], int]:
     """Drain stderr while reading stdout, with a deadline for the whole group."""
     process = subprocess.Popen(
         words,
@@ -281,10 +306,10 @@ def _monitor(
     stderr = process.stderr
     reader = threading.Thread(target=lambda: errors.append(stderr.read()), daemon=True)
     reader.start()
-    watchdog = threading.Timer(timeout, _end, (process, signal.SIGKILL))
+    watchdog = threading.Timer(limits.timeout, _end, (process, signal.SIGKILL))
     watchdog.start()
     try:
-        lines = _capture(process, stop_after)
+        lines = _capture(process, limits.stop_after)
         code = process.wait()
     finally:
         late = not watchdog.is_alive() and watchdog.finished.is_set()
@@ -293,7 +318,7 @@ def _monitor(
     if errors and errors[0].strip():
         lines.append(json.dumps({"type": "stderr", "text": errors[0][-4000:]}))
     if late and code != 0 and not any('"type":"stopped"' in x for x in lines[-1:]):
-        lines.append(json.dumps({"type": "timeout", "seconds": timeout}))
+        lines.append(json.dumps({"type": "timeout", "seconds": limits.timeout}))
         code = -1
     return lines, code
 
@@ -303,32 +328,16 @@ def run_session(
     cwd: Path,
     transcript: Path,
     *,
-    model: str,
-    told: str = "",
-    system: str | None = None,
-    tools: Sequence[str] = CODING,
-    shell: Sequence[str] = SHELL,
+    client: Client,
     mcp: Mapping[str, Mapping[str, Any]] | None = None,
-    resume: str | None = None,
-    stop_after: int | None = None,
-    max_usd: float = 2.0,
-    timeout: int = 1200,
 ) -> Session:
-    """One headless session in ``cwd``; its transcript is written to
-    ``transcript``.
+    """Run one headless session in ``cwd`` and write its stream to ``transcript``.
 
-    ``told`` is what the project tells an assistant (its AGENTS.md), added to
-    the client's own system prompt; ``system`` replaces that prompt, for an
-    assistant in a chat application. ``tools`` are the client's own tools the
-    session has: by default the file tools and the commands of ``shell``;
-    ``()`` for none. ``mcp`` are the MCP servers it is connected to, by name,
-    each as the client's configuration writes it, e.g. ``{"notes": {"type":
-    "http", "url": "http://127.0.0.1:8787/mcp", "headers": {"Authorization":
-    "Bearer ..."}}}``; every tool of theirs may be called. ``resume`` is the
-    ``id`` of an earlier session: the prompt is then the next turn of that
-    conversation. ``stop_after`` ends the session once that many tool calls
-    were answered, to see what an assistant does first without paying for
-    the rest.
+    ``client`` supplies the model, tools, instructions, budget and stopping
+    limits. Set ``limits=Limits(stop_after=1)`` on the client to observe the
+    first answered call. ``mcp`` maps each server name to its client
+    configuration, e.g. ``{"notes": {"type": "http", "url":
+    "http://127.0.0.1:8787/mcp"}}``. Every tool of those servers may be called.
     """
     config = None
     if mcp:
@@ -336,21 +345,10 @@ def run_session(
         with os.fdopen(handle, "w", encoding="utf-8") as out:
             json.dump({"mcpServers": dict(mcp)}, out)
         config = Path(name)
-    words = command(
-        prompt,
-        model=model,
-        told=told,
-        system=system,
-        tools=tools,
-        shell=shell,
-        mcp_config=config,
-        servers=tuple(mcp or ()),
-        resume=resume,
-        max_usd=max_usd,
-    )
+    words = command(prompt, client=client, mcp_config=config, servers=tuple(mcp or ()))
     started = time.monotonic()
     try:
-        lines, code = _monitor(words, cwd, stop_after, timeout)
+        lines, code = _monitor(words, cwd, client.limits)
     finally:
         if config is not None:
             config.unlink(missing_ok=True)
