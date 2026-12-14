@@ -4,6 +4,7 @@ The controller owns the job file, staged cwd, import paths and output locations.
 Only the controller runs the reserved static test or judges the observations.
 """
 
+import importlib
 import json
 import os
 import sys
@@ -284,6 +285,16 @@ def _rerun(job: Mapping[str, Any], events: Path) -> int:
     return int(code)
 
 
+def _plugins(job: Mapping[str, Any]) -> list[Any]:
+    plugins = list(job.get("plugins", ()))
+    if job.get("observations") and not job.get("exclude"):
+        os.environ["MCP_DISPATCH_OBSERVATIONS"] = job["observations"]
+        # Resolve the observer in the isolated interpreter before exposing the
+        # checkout. Source runs already have their selected src via a .pth file.
+        plugins.append(importlib.import_module("mcp_dispatch._workflows"))
+    return plugins
+
+
 def main(job: Mapping[str, Any]) -> int:
     """One collection, with no inherited test filter or project coverage settings."""
     for name in tuple(os.environ):
@@ -291,8 +302,8 @@ def main(job: Mapping[str, Any]) -> int:
             del os.environ[name]
     os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     events = _output(job["events"])
-    sys.path[:0] = job["paths"]
     if "selected" in job:
+        sys.path[:0] = job["paths"]
         return _rerun(job, events)
     data = _output(job["coverage"])
     if events == data:
@@ -301,10 +312,6 @@ def main(job: Mapping[str, Any]) -> int:
     coverage = Coverage(
         data_file=str(data), source=sources, branch=True, config_file=False
     )
-    plugins = list(job.get("plugins", ()))
-    if job.get("observations") and not job.get("exclude"):
-        os.environ["MCP_DISPATCH_OBSERVATIONS"] = job["observations"]
-        plugins.append("mcp_dispatch._workflows")
     coverage.clear_exclude()
     coverage.clear_exclude("partial")
     args = [*_options(), "--continue-on-collection-errors", "tests"]
@@ -314,6 +321,8 @@ def main(job: Mapping[str, Any]) -> int:
         )
         coverage.start()
         try:
+            plugins = _plugins(job)
+            sys.path[:0] = job["paths"]
             code = pytest.main(args, plugins=[plugin, *plugins])
         finally:
             _save(coverage, sources)

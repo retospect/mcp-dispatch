@@ -386,3 +386,36 @@ def test_configuration_ignores_ambient_filters_and_rejects_reused_outputs(
     assert json.loads(file.read_text(encoding="utf-8"))["event"] == "finish"
     with pytest.raises(ValueError, match="fresh"):
         runner.main(job)
+
+
+def test_observer_resolves_before_the_checkout_is_visible(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A project with a lookalike package cannot replace the workflow observer."""
+    root = project(tmp_path)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(os, "environ", {})
+    observer = object()
+
+    def resolve(name: str) -> object:
+        assert name == "mcp_dispatch._workflows"
+        assert str(root) not in sys.path
+        return observer
+
+    job = {
+        "events": str(tmp_path / "events"),
+        "coverage": str(tmp_path / "data"),
+        "paths": [str(root)],
+        "sources": [str(root / "src/example")],
+        "owners": {},
+        "observations": "{}",
+    }
+    with (
+        patch.object(runner, "Coverage"),
+        patch.object(runner, "importlib", import_module=resolve),
+        patch.object(pytest, "main", return_value=0) as execute,
+    ):
+        assert runner.main(job) == 0
+    assert str(root) == sys.path[0]
+    assert execute.call_args.kwargs["plugins"][-1] is observer
