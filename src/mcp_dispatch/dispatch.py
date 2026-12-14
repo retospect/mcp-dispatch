@@ -18,22 +18,18 @@ into a skill, which is found through the search when it is needed.
 from __future__ import annotations
 
 import json
-import logging
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack
 
-from mcp_dispatch._execution import Host, Outcome, execute
-from mcp_dispatch.errors import DispatchError
-from mcp_dispatch.registry import GROUP, Bound, Registry
+from mcp_dispatch._execution import Host, Outcome, execute, local_host
+from mcp_dispatch.registry import GROUP, Registry
 from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import Plugin, Tool
 
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
 
-    from mcp_dispatch.mcp_tools import Run
-
-log = logging.getLogger("mcp_dispatch")
 
 #: characters of the initial message unless the host sets its own limit
 INITIAL_LIMIT = 2000
@@ -174,62 +170,45 @@ class Dispatch:
     def mount(
         self,
         mcp: FastMCP,
-        run: Run,
+        host: Callable[[Any], Host],
         *,
         example_path: str | None = None,
         open_world: bool = False,
     ) -> None:
-        """Add the tools to a server the host built itself. ``run(ctx, bound)``
-        makes one checked call and answers with its text: the host opens its
-        transaction (``bound.tool.writes`` says of which kind), builds what
-        its actions get as ``call`` and returns ``bound.run(call)``."""
+        """Mount the tools with a scoped host factory for requests and discovery."""
         _need_mcp()
         from mcp_dispatch import mcp_tools
 
         mcp_tools.register(
-            mcp, self.registry, run, example_path=example_path, open_world=open_world
+            mcp, self.registry, host, example_path=example_path, open_world=open_world
         )
 
     def server(
         self,
         name: str,
         *,
-        call: Callable[[Any], Any] | None = None,
+        host: Callable[[Any], Host] | None = None,
         example_path: str | None = None,
         open_world: bool = False,
         **fastmcp: Any,
     ) -> FastMCP:
-        """A server with the tools and the initial message, ready to run:
-        ``dispatch.server("notes").run()``.
+        """Create a server with a host factory receiving each MCP context.
 
-        ``call(ctx)`` makes what every action gets as its first argument from
-        the MCP context of the call; left out, actions get ``None``. Each call
-        runs in a worker thread. An action's ``DispatchError`` is answered as
-        ``[error:Code] ...``; any other exception is logged and answered as
-        ``[error:Internal]`` without its details.
+        With no factory, use the local adapter with None as the action context.
         """
         _need_mcp()
-        import anyio.to_thread
         from mcp.server.fastmcp import FastMCP
 
-        async def run(ctx: Any, bound: Bound) -> str:
-            def work() -> str:
-                try:
-                    return bound.run(call(ctx) if call is not None else None)
-                except DispatchError as exc:
-                    return exc.render()
-                except Exception:
-                    log.exception("%s failed", bound.action.path)
-                    return DispatchError(
-                        "Internal",
-                        "something went wrong on the server",
-                        hint="try again later",
-                    ).render()
-
-            return await anyio.to_thread.run_sync(work)
+        def local(ctx: Any) -> Host:
+            return local_host(lambda: nullcontext(None))
 
         mcp = FastMCP(name, instructions=self.initial_message or None, **fastmcp)
-        self.mount(mcp, run, example_path=example_path, open_world=open_world)
+        self.mount(
+            mcp,
+            host if host is not None else local,
+            example_path=example_path,
+            open_world=open_world,
+        )
         return mcp
 
 

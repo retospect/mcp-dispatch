@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import nullcontext
 from typing import Any
 
 import anyio
@@ -26,12 +27,15 @@ from mcp_dispatch import (
     Bound,
     Dispatch,
     DispatchError,
+    Host,
+    Outcome,
     Plugin,
     Tool,
     action,
     mcp_tools,
     searches,
 )
+from mcp_dispatch._execution import local_host
 from mcp_dispatch.tags import SEARCH_DESCRIPTION, STANDARD_DESCRIPTIONS
 
 CALLS: list[tuple[str, Any]] = []
@@ -130,10 +134,28 @@ def results(server: FastMCP, *sent: tuple[str, dict[str, Any]]) -> list[CallTool
 def call(server: FastMCP, tool: str, **arguments: Any) -> str:
     """The text a client gets for one call."""
     (result,) = results(server, (tool, arguments))
-    assert not result.isError and result.structuredContent is None
+    assert result.structuredContent
+    items = result.structuredContent["items"]
+    assert result.isError == any(
+        i["status"] not in ("read", "committed") for i in items
+    )
     (content,) = result.content
     assert content.type == "text"
+    if len(items) == 1:
+        payload = items[0]["payload"]
+        assert isinstance(payload, str) and payload in content.text
+        return payload
     return content.text
+
+
+def context_factory(make: Any) -> Any:
+    return lambda ctx: local_host(lambda: nullcontext(make(ctx)))
+
+
+def async_factory(run: Any) -> Any:
+    return lambda ctx: Host(
+        lambda tool, path: True, lambda bound: None, lambda bound: run(ctx, bound)
+    )
 
 
 def listed(server: FastMCP) -> list[ListedTool]:
@@ -341,6 +363,7 @@ def test_the_search_for_the_how_to_guides_is_answered_where_none_is_installed(
     dispatch,
 ):
     # the search an initial message names, on a host whose plugins ship no skill
+    """Each form of the search returns one decision per item."""
     dispatch.add_initial_message(SKILL_SEARCH)
     server = dispatch.server("bookshelf")
     none = "No skills are installed here."
@@ -349,9 +372,7 @@ def test_the_search_for_the_how_to_guides_is_answered_where_none_is_installed(
     dispatch.add("films", Films)
     server = dispatch.server("bookshelf")
     assert call(server, "search", q="lend a book", t="skill") == none
-    assert call(server, "search", calls=[{"q": "lend a book", "t": "skill"}]) == (
-        f"1 call: 1 ok.\n\n[1] search\n{none}"
-    )
+    assert call(server, "search", calls=[{"q": "lend a book", "t": "skill"}]) == (none)
     # without `t` the skills take no part where there is none
     assert call(server, "search", q="dune") == (
         "[films]\nfilms for dune\n\n[shelf]\nbooks for dune"
@@ -404,8 +425,9 @@ def test_a_path_that_ends_in_a_question_mark_is_answered_with_help_on_any_tool(
     assert CALLS == []
 
 
-def test_several_calls_in_one_are_answered_together_under_their_paths(dispatch):
-    server = dispatch.server("bookshelf", call=lambda ctx: "mira")
+def test_several_calls_in_one_are_answered_in_their_original_positions(dispatch):
+    """Independent reads continue after a refusal."""
+    server = dispatch.server("bookshelf", host=context_factory(lambda ctx: "mira"))
     answer = call(
         server,
         "get",
@@ -419,34 +441,32 @@ def test_several_calls_in_one_are_answered_together_under_their_paths(dispatch):
         ],
     )
     assert answer == (
-        "6 calls, each on its own: 3 ok, 3 failed (2, 3, 5). A failed call did not"
-        " stop or undo the others.\n\n"
-        "[1] shelf/show\nb1: Dune\n\n"
-        "[2] shelf/show\n[error:NotFound] no book has the id 'b99'\n"
+        "[1] read retry=none\nb1: Dune\n\n"
+        "[2] refused error=\"NotFound\" retry=fix\n[error:NotFound] no book has the id 'b99'\n"
         'hint: get {"path": "shelf/list"} lists the books\n\n'
-        "[3] shelf/add\n[error:BadInput] shelf/add goes through the `create` tool,"
+        '[3] refused error="BadInput" retry=fix\n[error:BadInput] shelf/add goes through the `create` tool,'
         " not `get`\nhint: nothing was done; send the same call with `create`\n\n"
-        "[4] shelf/show/book?\nshelf/show/book (string; required): The book's id,"
+        "[4] read retry=none\nshelf/show/book (string; required): The book's id,"
         ' e.g. "b1".\n\n'
-        '[5] (no path)\n[error:BadInput] a call needs a "path":'
+        '[5] refused error="BadInput" retry=fix\n[error:BadInput] a call needs a "path":'
         ' "<package>/<action>"\nhint: the path "?" lists what is installed\n\n'
-        "[6] shelf/show\nb2: Dune"
+        "[6] read retry=none\nb2: Dune"
     )
     # each one that was run got its own call context, in the order sent
     assert CALLS == [("show", "mira")] * 3
 
 
 def test_a_list_of_one_call_is_answered_as_one_call(dispatch):
+    """A batch of one keeps the same payload as a single request."""
     server = dispatch.server("bookshelf")
     assert call(server, "get", calls=[{"path": "shelf/show", "book": "b1"}]) == (
-        "1 call: 1 ok.\n\n[1] shelf/show\nb1: Dune"
+        "b1: Dune"
     )
-    assert call(server, "search", calls=[{"q": "dune"}]) == (
-        "1 call: 1 ok.\n\n[1] search\nbooks for dune"
-    )
+    assert call(server, "search", calls=[{"q": "dune"}]) == ("books for dune")
 
 
 def test_several_searches_in_one_are_answered_together_as_searches(dispatch):
+    """A refused search cannot erase the successful ones."""
     answer = call(
         dispatch.server("bookshelf"),
         "search",
@@ -458,18 +478,17 @@ def test_several_searches_in_one_are_answered_together_as_searches(dispatch):
         ],
     )
     assert answer == (
-        "4 calls, each on its own: 3 ok, 1 failed (3). A failed call did not stop"
-        " or undo the others.\n\n"
-        "[1] search\nbooks for dune\n\n"
-        "[2] search\nbooks for herbert\n\n"
-        "[3] search\n[error:NotFound] nothing installed here finds the kind 'film'\n"
+        "[1] read retry=none\nbooks for dune\n\n"
+        "[2] read retry=none\nbooks for herbert\n\n"
+        "[3] refused error=\"NotFound\" retry=fix\n[error:NotFound] nothing installed here finds the kind 'film'\n"
         "hint: kinds: book\n\n"
-        "[4] search/q?\nsearch/q for shelf (string; required): A word of the title,"
+        "[4] read retry=none\nsearch/q for shelf (string; required): A word of the title,"
         ' e.g. "dune".'
     )
 
 
 def test_a_list_of_calls_that_is_not_one_is_refused_whole_and_runs_nothing(dispatch):
+    """A malformed envelope yields one refusal without invocation."""
     server = dispatch.server("bookshelf")
     one = {"path": "shelf/show", "book": "b1"}
     form = 'hint: {"calls": [{"path": "<package>/<action>", ...}, ...]}'
@@ -485,7 +504,7 @@ def test_a_list_of_calls_that_is_not_one_is_refused_whole_and_runs_nothing(dispa
         "hint: nothing was done; send them in smaller lists"
     )
     assert call(server, "get", calls=[{"calls": [one]}]).endswith(
-        '[1] (no path)\n[error:BadInput] a call inside "calls" is one call: it'
+        '[error:BadInput] a call inside "calls" is one call: it'
         ' cannot hold "calls" itself'
     )
     assert CALLS == []
@@ -572,31 +591,33 @@ def test_an_action_that_refuses_a_call_is_answered_with_its_code_and_its_hint(
 def test_an_action_that_fails_is_answered_without_its_details_and_logged(
     dispatch, caplog
 ):
+    """Only the host log contains the internal failure."""
     answer = call(dispatch.server("bookshelf"), "get", path="shelf/show", book="b13")
     assert answer == (
         "[error:Internal] something went wrong on the server\nhint: try again later"
     )
     assert "fell over" not in answer and "books.db" not in answer
     (record,) = [one for one in caplog.records if one.name == "mcp_dispatch"]
-    assert record.getMessage() == "shelf/show failed"
+    assert "invoke" in record.getMessage()
     assert record.levelname == "ERROR"
     assert "the shelf fell over: /var/lib/books.db is locked" in caplog.text
 
 
-def test_an_action_that_returns_no_text_is_answered_as_a_failure(dispatch, caplog):
+def test_a_structured_payload_survives_the_mcp_round_trip(dispatch):
+    """JSON payloads retain their shape in the ordered outcome."""
+
     class Odd(Plugin):
         """Odd."""
 
         @action(GET)
-        def go(self, call: Any) -> str:
+        def go(self, call: Any) -> list[str]:
             """Go."""
-            return ["not", "text"]  # type: ignore[return-value]
+            return ["not", "text"]
 
     dispatch.add("odd", Odd)
-    assert call(dispatch.server("bookshelf"), "get", path="odd/go") == (
-        "[error:Internal] something went wrong on the server\nhint: try again later"
-    )
-    assert "odd/go returned list" in caplog.text
+    (reply,) = results(dispatch.server("bookshelf"), ("get", {"path": "odd/go"}))
+    assert not reply.isError
+    assert reply.structuredContent["items"][0]["payload"] == ["not", "text"]
 
 
 def test_json_sent_as_text_is_repaired_and_the_answer_says_so(dispatch):
@@ -624,34 +645,32 @@ def test_json_sent_as_text_is_repaired_and_the_answer_says_so(dispatch):
 
 
 def test_a_list_of_calls_sent_as_text_is_repaired_and_the_answer_says_so(dispatch):
+    """Envelope repairs appear once beside the first decision."""
     server = dispatch.server("bookshelf")
-    report = (
-        "2 calls, each on its own: 2 ok.\n\n"
-        "[1] shelf/add\nadded Dune\n\n[2] shelf/add\nadded Emma"
-    )
-    assert call(
-        server,
-        "create",
-        calls='[{path: "shelf/add", title: Dune}, {"path": "shelf/add", "title": "Emma"}',
-    ) == (
-        'note: JSON sent as text was repaired: "calls" (unquoted key `path`,'
-        " unquoted key `title`, unquoted text `Dune`, missing closing `]`). Check"
-        f" that the call below did what you meant.\n{report}"
-    )
-    assert call(
-        server,
-        "create",
-        calls=[
-            {"path": "shelf/add", "title": "Dune"},
-            "{'path': 'shelf/add', 'title': 'Emma'}",
-        ],
-    ) == (
-        "note: JSON sent as text was repaired: call 2 (single quotes). Check that"
-        f" the call below did what you meant.\n{report}"
-    )
-    # what is JSON already is read as it is and nothing is noted
-    as_text = '[{"path": "shelf/add", "title": "Dune"}, {"path": "shelf/add", "title": "Emma"}]'
-    assert call(server, "create", calls=as_text) == report
+    for calls, note in [
+        (
+            '[{path: "shelf/add", title: Dune}, {"path": "shelf/add", "title": "Emma"}',
+            '"calls" (unquoted key `path`, unquoted key `title`, unquoted text `Dune`, missing closing `]`)',
+        ),
+        (
+            [
+                {"path": "shelf/add", "title": "Dune"},
+                "{'path':'shelf/add','title':'Emma'}",
+            ],
+            "call 2 (single quotes)",
+        ),
+        (
+            '[{"path":"shelf/add","title":"Dune"},{"path":"shelf/add","title":"Emma"}]',
+            "",
+        ),
+    ]:
+        answer = call(server, "create", calls=calls)
+        assert answer.count("committed receipt=") == 2
+        assert answer.index("added Dune") < answer.index("added Emma")
+        if note:
+            assert f"note: JSON sent as text was repaired: {note}." in answer
+        else:
+            assert "repaired" not in answer
     assert call(server, "create", calls='[{"path": "shelf/add" "title": "Dune"}]') == (
         '[error:BadInput] "calls" is not JSON: `,` or `}` is expected at character 23'
         '\nhint: {"calls": [{"path": "<package>/<action>", ...}, ...]}'
@@ -661,6 +680,7 @@ def test_a_list_of_calls_sent_as_text_is_repaired_and_the_answer_says_so(dispatc
 def test_a_call_sent_as_text_that_is_repaired_and_then_refused_counts_as_failed(
     dispatch,
 ):
+    """A repair note does not affect the refusal status."""
     answer = call(
         dispatch.server("bookshelf"),
         "create",
@@ -671,8 +691,7 @@ def test_a_call_sent_as_text_that_is_repaired_and_then_refused_counts_as_failed(
         "note: JSON sent as text was repaired: call 1 (unquoted key `path`, single"
         " quotes, unquoted key `title`, unquoted text `Dune`, unquoted key `colour`,"
         " unquoted text `red`). Check that the call below did what you meant.\n"
-        "1 call: 0 ok, 1 failed (1).\n\n"
-        "[1] shelf/add\n[error:BadInput] shelf/add: unknown argument `colour`\n"
+        "[error:BadInput] shelf/add: unknown argument `colour`\n"
         'hint: shelf/add(title, tags=null); the path "shelf/add?" explains them'
     )
     assert CALLS == []
@@ -681,6 +700,8 @@ def test_a_call_sent_as_text_that_is_repaired_and_then_refused_counts_as_failed(
 def test_an_argument_that_is_repaired_for_a_call_its_action_refuses_counts_as_failed(
     dispatch,
 ):
+    """A refusal stops subsequent writes despite successful preparation."""
+
     class Lists(Plugin):
         """Reading lists."""
 
@@ -715,16 +736,12 @@ def test_an_argument_that_is_repaired_for_a_call_its_action_refuses_counts_as_fa
         ],
     )
     assert answer == (
-        "3 calls, each on its own: 2 ok, 1 failed (1). A failed call did not stop"
-        " or undo the others.\n\n"
-        f"[1] lists/add\n{refusal}\n\n"
-        f"[2] lists/add\n{note.format(id='b2')}a list of 2\n\n"
-        "[3] lists/add\na list of 1"
+        f'[1] refused error="NotFound" retry=fix\n{refusal}\n\n'
+        "[2] unstarted retry=none\n\n[3] unstarted retry=none"
     )
-    # sent as the one call of a list, it is one failed call
     assert (
         call(server, "create", calls=[{"path": "lists/add", "books": "['b1', b99]"}])
-        == f"1 call: 0 ok, 1 failed (1).\n\n[1] lists/add\n{refusal}"
+        == refusal
     )
 
 
@@ -737,18 +754,19 @@ def test_without_a_factory_an_action_gets_none_as_its_call(dispatch):
 
 
 def test_an_action_gets_what_the_hosts_factory_makes_of_the_context(dispatch):
+    """Each local item uses the context of its containing request."""
     seen: list[Any] = []
 
     def make(ctx: Any) -> dict[str, Any]:
         seen.append(ctx)
         return {"who": "mira", "request": ctx.request_id}
 
-    server = dispatch.server("bookshelf", call=make)
+    server = dispatch.server("bookshelf", host=context_factory(make))
     results(
         server,
         ("get", {"path": "shelf/show", "book": "b1"}),
         ("search", {"q": "dune"}),
-        # neither help nor a refused call is a call: the factory is not asked
+        # Help and preflight refusals never enter a local context.
         ("get", {"path": "shelf/show?"}),
         ("get", {"path": "shelf/add", "title": "Emma"}),
         (
@@ -765,25 +783,26 @@ def test_an_action_gets_what_the_hosts_factory_makes_of_the_context(dispatch):
 
 
 def test_a_factory_that_refuses_or_fails_is_answered_like_an_action(dispatch, caplog):
+    """Broken authentication prevents every invocation."""
+
     def refuse(ctx: Any) -> Any:
         raise DispatchError("Forbidden", "sign in first")
 
     def fail(ctx: Any) -> Any:
         raise KeyError("no session for token t0p-s3cret")
 
-    server = dispatch.server("bookshelf", call=refuse)
+    server = dispatch.server("bookshelf", host=refuse)
     assert call(server, "get", path="shelf/show", book="b1") == (
         "[error:Forbidden] sign in first"
     )
-    server = dispatch.server("bookshelf", call=fail)
+    server = dispatch.server("bookshelf", host=fail)
     answer = call(server, "get", path="shelf/show", book="b1")
-    assert answer == (
-        "[error:Internal] something went wrong on the server\nhint: try again later"
-    )
+    assert answer == ("[error:Internal] cannot establish a request host")
     assert "t0p-s3cret" in caplog.text and CALLS == []
 
 
 def test_each_call_runs_in_a_worker_thread(dispatch):
+    """The local context and action use the same worker."""
     threads: list[int] = []
 
     def make(ctx: Any) -> None:
@@ -799,17 +818,23 @@ def test_each_call_runs_in_a_worker_thread(dispatch):
             return "ran"
 
     dispatch.add("clock", Clock)
-    assert call(dispatch.server("b", call=make), "get", path="clock/thread") == "ran"
+    assert (
+        call(
+            dispatch.server("b", host=context_factory(make)), "get", path="clock/thread"
+        )
+        == "ran"
+    )
     assert len(threads) == 2 and threads[0] == threads[1] != threading.get_ident()
 
 
 def test_the_reference_plugin_serves_its_host_over_mcp(stock, store):
+    """The reference plugin returns the same payloads through the local adapter."""
     dispatch = Dispatch(skill_search="words")
     dispatch.add("stock", stock)
-    server = dispatch.server("labkit", call=lambda ctx: store)
+    server = dispatch.server("labkit", host=context_factory(lambda ctx: store))
     gloves = {"item": "nitrile gloves M", "count": 12, "unit": "boxes"}
     answers = [
-        result.content[0].text
+        result.structuredContent["items"][0]["payload"]
         for result in results(
             server,
             ("search", {"q": "how many of an item are left?", "t": "skill"}),
@@ -917,14 +942,18 @@ def test_a_host_with_its_own_tools_is_called_through_them():
 def test_a_host_mounts_the_tools_on_its_own_server_and_runs_each_call_itself(
     dispatch,
 ):
+    """Mounted dispatch and ordinary FastMCP tools coexist."""
     seen: list[tuple[Any, ...]] = []
 
-    async def run(ctx: Any, bound: Bound) -> str:
+    async def run(ctx: Any, bound: Bound) -> Outcome:
         seen.append(
             (bound.tool.name, bound.tool.writes, bound.action.path, bound.params)
         )
         assert isinstance(ctx, Context)
-        return "host: " + bound.run({"transaction": bound.tool.writes})
+        text = "host: " + bound.run({"transaction": bound.tool.writes})
+        if bound.tool.writes:
+            return Outcome("committed", text, receipt="saved")
+        return Outcome("read", text)
 
     dispatch.add("films", Films)
     dispatch.add_initial_message("You keep the lab's bookshelf.")
@@ -935,7 +964,7 @@ def test_a_host_mounts_the_tools_on_its_own_server_and_runs_each_call_itself(
         """Answer."""
         return "pong"
 
-    assert dispatch.mount(server, run) is None
+    assert dispatch.mount(server, async_factory(run)) is None
     assert connect(server).instructions == "You keep the lab's bookshelf."
     assert [tool.name for tool in listed(server)] == [
         "ping",
@@ -959,7 +988,7 @@ def test_a_host_mounts_the_tools_on_its_own_server_and_runs_each_call_itself(
     )
     assert seen == [
         ("get", False, "shelf/show", {"book": "b1"}),
-        ("create", True, "shelf/add", {"title": "Emma", "tags": ["a"]}),
+        ("create", True, "shelf/add", {"title": "Emma", "tags": ("a",)}),
         ("destroy", True, "shelf/remove", {"book": "b1"}),
         ("search", False, "search", {"q": "dune"}),
     ]
@@ -978,14 +1007,18 @@ def test_a_host_mounts_the_tools_on_its_own_server_and_runs_each_call_itself(
 
 
 def test_a_mounted_host_answers_its_actions_errors_as_it_sees_fit(dispatch):
-    async def run(ctx: Any, bound: Bound) -> str:
+    """The host reports a known refusal and hides unhandled exceptions."""
+
+    async def run(ctx: Any, bound: Bound) -> Outcome:
         try:
-            return bound.run(None)
+            return Outcome("read", bound.run(None))
         except DispatchError as exc:
-            return exc.render()
+            return Outcome("refused", exc.render(), error=exc.code, retry="fix")
 
     server = FastMCP("own")
-    dispatch.mount(server, run, example_path="shelf/show", open_world=True)
+    dispatch.mount(
+        server, async_factory(run), example_path="shelf/show", open_world=True
+    )
     assert call(server, "get", path="shelf/show", book="b99").startswith(
         "[error:NotFound] no book has the id 'b99'\nhint: "
     )
@@ -994,25 +1027,26 @@ def test_a_mounted_host_answers_its_actions_errors_as_it_sees_fit(dispatch):
     assert get.annotations.openWorldHint is True
     # what the host's `run` does not catch is the server's to report
     (result,) = results(server, ("get", {"path": "shelf/show", "book": "b13"}))
-    assert result.isError and "the shelf fell over" in result.content[0].text
+    assert result.isError and "the shelf fell over" not in result.content[0].text
 
 
-def test_a_refusal_that_a_mounted_hosts_run_lets_through_reads_like_every_other(
+def test_a_mounted_host_can_confirm_a_rollback_and_report_the_refusal(
     dispatch,
 ):
+    """The client sees an explicit refusal even when other reads succeed."""
     rolled_back: list[str] = []
 
-    async def run(ctx: Any, bound: Bound) -> str:
+    async def run(ctx: Any, bound: Bound) -> Outcome:
         try:  # as a host does whose transaction rolls back on any exception
-            return bound.run(None)
-        except DispatchError:
+            return Outcome("read", bound.run(None))
+        except DispatchError as exc:
             rolled_back.append(bound.action.path)
-            raise
+            return Outcome("refused", exc.render(), error=exc.code, retry="fix")
 
     server = FastMCP("own")
-    dispatch.mount(server, run)
+    dispatch.mount(server, async_factory(run))
     (result,) = results(server, ("get", {"path": "shelf/show", "book": "b99"}))
-    assert not result.isError
+    assert result.isError
     assert result.content[0].text.startswith(
         "[error:NotFound] no book has the id 'b99'\nhint: "
     )
@@ -1026,7 +1060,178 @@ def test_a_refusal_that_a_mounted_hosts_run_lets_through_reads_like_every_other(
             {"path": "shelf/show", "book": "b1"},
         ],
     )
-    assert said.startswith(
-        "2 calls, each on its own: 1 ok, 1 failed (1). A failed call did not stop"
-        " or undo the others.\n\n[1] shelf/show\n[error:NotFound] "
+    assert said.startswith('[1] refused error="NotFound" retry=fix\n[error:NotFound] ')
+    assert said.endswith("[2] read retry=none\nb1: Dune")
+
+
+def test_native_attachments_survive_an_error_looking_success(dispatch):
+    """Image bytes and text survive independently of the payload display budget."""
+    from mcp.types import ImageContent, TextContent
+
+    image = ImageContent(type="image", mimeType="image/png", data="YWJj")
+    text = TextContent(type="text", text="[error:Marker] this is data")
+    host = Host(
+        lambda tool, path: True,
+        lambda bound: None,
+        lambda bound: Outcome("read", [text, image]),
     )
+    server = dispatch.server("mixed", host=lambda ctx: host)
+    (reply,) = results(server, ("get", {"path": "shelf/show", "book": "b1"}))
+    assert not reply.isError
+    shown, attached = reply.content
+    assert attached == image and shown.text == text.text + "\n[image attachment 1]"
+    assert reply.structuredContent["items"][0]["status"] == "read"
+
+
+def test_an_async_host_runs_on_the_request_loop_and_stops_writes_on_cancellation(
+    dispatch,
+):
+    """Only one worker prepares the whole batch and waits for each async operation."""
+    threads = []
+    trace = []
+    owner = threading.get_ident()
+
+    async def perform(bound):
+        assert threading.get_ident() == owner
+        title = bound.params["title"]
+        trace.append("start " + title)
+        await anyio.sleep(0)
+        if title == "B":
+            raise anyio.get_cancelled_exc_class()()
+        trace.append("commit " + title)
+        return Outcome("committed", "saved", receipt="R1")
+
+    def factory(ctx):
+        threads.append(threading.get_ident())
+
+        def authorize(bound):
+            threads.append(threading.get_ident())
+            trace.append("authorize " + bound.params["title"])
+
+        return Host(lambda tool, path: True, authorize, perform)
+
+    server = dispatch.server("async", host=factory)
+    calls = [{"path": "shelf/add", "title": title} for title in "ABC"]
+    (result,) = results(server, ("create", {"calls": calls}))
+    assert trace == [
+        "authorize A",
+        "authorize B",
+        "authorize C",
+        "start A",
+        "commit A",
+        "start B",
+    ]
+    assert owner not in threads and len(threads) == 4 and len(set(threads)) == 1
+    assert result.isError
+    first, second, last = result.structuredContent["items"]
+    assert first["receipt"] == "R1"
+    assert (second["status"], second["retry"]) == ("unknown", "reconcile")
+    assert last["status"] == "unstarted"
+
+
+def test_cancellation_of_a_read_is_a_failure(dispatch):
+    """Losing a read cannot create an uncertain write."""
+
+    async def read(context, bound):
+        raise anyio.get_cancelled_exc_class()()
+
+    server = dispatch.server("async", host=async_factory(read))
+    (result,) = results(server, ("get", {"path": "shelf/show", "book": "b1"}))
+    assert result.isError
+    assert result.structuredContent["items"][0]["status"] == "failed"
+
+
+def test_discovery_and_tool_calls_share_no_visibility_between_principals():
+    """Filter examples, descriptions, help and tool names on each request."""
+    from mcp.types import PaginatedRequestParams, RequestParams
+
+    dispatch = Dispatch(
+        [
+            Tool("get", "See shelf/add", writes=False),
+            Tool("create", "Write"),
+            Tool("destroy", "Remove"),
+        ]
+    )
+    dispatch.add("shelf", Shelf)
+
+    def factory(context):
+        meta = context.request_context.meta
+        public = meta is not None and meta.progressToken == "public"
+        return Host(
+            lambda tool, path: public or (tool != "create" and path != "shelf/add"),
+            lambda bound: None,
+            lambda bound: Outcome("committed", "saved", receipt="R1"),
+        )
+
+    server = dispatch.server("restricted", host=factory, example_path="shelf/add")
+
+    async def client_for(name):
+        async with create_connected_server_and_client_session(
+            server._mcp_server
+        ) as client:
+            info = RequestParams.Meta(progressToken=name)
+            page = await client.list_tools(params=PaginatedRequestParams(_meta=info))
+            assert ("create" in [t.name for t in page.tools]) == (name == "public")
+            assert ("shelf/add" in page.model_dump_json()) == (name == "public")
+            meta = {"progressToken": name}
+            help_reply = await client.call_tool(
+                "get", {"path": "shelf/add?"}, meta=meta
+            )
+            assert help_reply.isError == (name != "public")
+            reply = await client.call_tool(
+                "create", {"path": "shelf/add", "title": "Dune"}, meta=meta
+            )
+            if name == "public":
+                assert not reply.isError
+            else:
+                assert reply.isError and reply.content[0].text == "Unknown tool: create"
+
+    async def session():
+        async with anyio.create_task_group() as group:
+            for name in ("public", "limited"):
+                group.start_soon(client_for, name)
+
+    anyio.run(session)
+    assert dispatch.registry.tools["get"].description == "See shelf/add"
+
+
+def test_discovery_fails_closed_for_an_invalid_host(dispatch):
+    """An invalid factory reveals neither the example nor any tool."""
+    server = dispatch.server("broken", host=lambda ctx: None, example_path="shelf/show")
+    assert listed(server) == []
+
+
+def test_direct_fastmcp_calls_expose_only_the_mounted_request_scope(dispatch):
+    """The convenience API and protocol see the same mounted tools."""
+    server = FastMCP("host")
+
+    @server.tool()
+    def ping() -> str:
+        """Respond."""
+        return "pong"
+
+    def factory(context):
+        return Host(
+            lambda tool, path: tool != "create",
+            lambda bound: None,
+            lambda bound: Outcome("read", "done"),
+        )
+
+    native = server.call_tool
+    dispatch.mount(server, factory)
+
+    async def direct():
+        assert [t.name for t in await server.list_tools()] == [
+            "ping",
+            "get",
+            "search",
+            "destroy",
+            "share",
+        ]
+        pong = await server.call_tool("ping", {})
+        assert pong == await native("ping", {})
+        result = await server.call_tool("get", {"path": "shelf/show", "book": "b1"})
+        assert isinstance(result, CallToolResult) and not result.isError
+        assert result.structuredContent["items"][0]["payload"] == "done"
+
+    anyio.run(direct)
