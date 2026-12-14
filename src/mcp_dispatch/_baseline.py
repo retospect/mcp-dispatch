@@ -73,3 +73,74 @@ def history(
             "Supply the worker-verified previous release and capability dispositions."
         )
     return None
+
+
+def _hash(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def _numbers(row: Mapping[str, object], keys: tuple[str, ...]) -> bool:
+    return all(
+        isinstance(n, (float, int))
+        and not isinstance(n, bool)
+        and 0 <= n < float("inf")
+        for n in (row.get(k) for k in keys)
+    )
+
+
+def complete(report: Any) -> bool:
+    """Verify release-only measurements even when every supplied row is green."""
+    evidence = report.evidence or {}
+    if not all(
+        _hash(evidence.get(k))
+        for k in ("inventory_digest", "lock_digest", "wheel_digest")
+    ):
+        return False
+    if evidence.get("incomplete") != () or not all(
+        isinstance(evidence.get(k), Mapping)
+        for k in ("origins", "resources", "providers")
+    ):
+        return False
+    if not evidence["origins"] or not evidence["providers"]:
+        return False
+    if not _numbers(evidence, ("integration_seconds", "total_seconds")):
+        return False
+    if report.base and not _numbers(evidence, ("mutation_sites", "mutation_seconds")):
+        return False
+    units = {u["id"] for u in report.units}
+    measures = (
+        "line_coverage",
+        "branch_coverage",
+        "unit_seconds",
+        "total_seconds",
+        "source_lines",
+    )
+    if len(units) != len(report.units) or not all(
+        _numbers(u, measures) for u in report.units
+    ):
+        return False
+    static = [r["id"] for r in report.tests if r.get("suite") == "static"]
+    if static != ["tests/test_standard.py::test_standard"]:
+        return False
+    tested = {
+        r.get("unit") for r in report.tests if r.get("suite") in ("unit", "contract")
+    }
+    return tested == units and all(_numbers(r, ("duration",)) for r in report.tests)
+
+
+def verification(
+    args: argparse.Namespace, report: Any, problems: list[str]
+) -> dict[str, str]:
+    """The first dispatch promotion needs external checker and fixture pins."""
+    previous = (report.evidence or {}).get("release", {})
+    if previous.get("name") != "mcp-dispatch" or args.mode != "release":
+        return {}
+    values = {
+        k: os.environ.get("MCP_DISPATCH_" + k.upper() + "_SHA256", "")
+        for k in ("bootstrap", "fixtures")
+    }
+    if not all(map(_hash, values.values())):
+        problems.append(
+            "Supply the reviewed bootstrap and fixture digests from the worker."
+        )
+    return values

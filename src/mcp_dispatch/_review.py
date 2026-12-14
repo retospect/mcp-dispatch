@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Any
 
-from mcp_dispatch._baseline import history
+from mcp_dispatch._baseline import complete, history, verification
 from mcp_dispatch.registry import GROUP
 
 type Data = dict[str, Any]
@@ -55,10 +55,21 @@ def _selection(root: Path, args: argparse.Namespace) -> Data | None:
     group = args.group or settings.get("group", GROUP)
     host = args.host or settings.get("host")
     provider = settings.get("scenarios")
-    entries = project.get("entry-points", {}).get(group)
+    groups = project.get("entry-points", {})
+    entries = groups.get(group, {})
+    required = any(groups.get(g) for g in (GROUP, settings.get("group", GROUP)))
+    if required and not entries:
+        raise ValueError("Select the declared plugin group.")
     if not (host or entries or provider or project.get("name") == "mcp-dispatch"):
         return None
-    return {"host": host, "group": group, "provider": provider}
+    return {
+        "host": host,
+        "group": group,
+        "provider": provider,
+        "mode": args.mode,
+        "distribution": project.get("name"),
+        "entries": entries,
+    }
 
 
 @contextmanager
@@ -146,7 +157,22 @@ def _workflows(folder: Path, tests: dict[str, str], problems: list[str]) -> list
             problems.append(
                 "Run the declared workflows with isolated fixtures and repair failures."
             )
-        return _match(record, tests)
+        rows = _match(record, tests)
+        successful = {
+            r["capability"]
+            for r in rows
+            if r["outcome"] == "passed"
+            and any(
+                answer["status"] in ("read", "committed")
+                for step in r["trace"]
+                for answer in step["outcomes"]
+            )
+        }
+        if {r["capability"] for r in rows} - successful:
+            problems.append(
+                "Provide a successful installed workflow for each capability."
+            )
+        return rows
     except (OSError, ValueError, TypeError, KeyError):
         problems.append("Restore a complete, verified installed scenario ledger.")
         return []
@@ -166,6 +192,10 @@ def _validate(
     if evidence.get("incomplete"):
         problems.append("Resolve all missing standard measurements.")
     if args.mode == "release":
+        if not complete(report):
+            problems.append(
+                "Supply the reserved test, per-unit measurements and artifact origins."
+            )
         if evidence.get("wheel_digest") != _digest(args.wheel.read_bytes()):
             problems.append("Measure the identical wheel selected for release.")
         if (
@@ -198,7 +228,9 @@ def _measure(args: argparse.Namespace, root: Path, folder: Path) -> Data:
         "snapshot": evidence.get("inventory_digest"),
         "base": report.base,
         "previous": previous,
-        "lock": _digest((root / "uv.lock").read_bytes()),
+        "lock": evidence.get("lock_digest"),
+        "providers": evidence.get("providers", {}),
+        "verification": verification(args, report, problems),
         "wheel": evidence.get("wheel_digest"),
         "tools": {
             "checker": report.standard,
@@ -245,9 +277,11 @@ def _result(
 
 
 def _catalogue_digest() -> str:
-    from importlib.resources import files
+    from mcp_dispatch._guides import _installed, _records
 
-    return _digest((files("mcp_dispatch") / "rules.json").read_bytes())
+    release, contents = _installed()
+    _records(release, contents)
+    return _digest(contents)
 
 
 def check(args: argparse.Namespace) -> int:

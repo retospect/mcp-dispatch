@@ -32,6 +32,7 @@ def measurement():
         {
             "collected": ("tests/test_data.py::test_ok",),
             "inventory_digest": "a" * 64,
+            "lock_digest": hashlib.sha256(b"version = 1").hexdigest(),
             "incomplete": (),
             "release": {
                 "name": "demo",
@@ -254,11 +255,12 @@ def test_wheel_and_test_identity_are_required_for_release(tmp_path):
     )
     problems: list[str] = []
     _review._validate(report, args, problems)
-    assert not problems
+    assert len(problems) == 1 and "reserved" in problems[0]
+    problems.clear()
     wheel.write_bytes(b"other")
     args.initial_release = False
     _review._validate(replace(report, tests=()), args, problems)
-    assert len(problems) == 4
+    assert len(problems) == 5
 
 
 def test_the_archived_tag_and_capability_inventory_are_independent_of_the_change_base(
@@ -304,3 +306,110 @@ def test_the_archived_tag_and_capability_inventory_are_independent_of_the_change
     assert _baseline.history(args, [], report, problems)["initial"] and problems
     with pytest.raises(TypeError):
         _review._encode(Path("not-serializable"))
+
+
+def test_group_selection_cannot_turn_a_declared_plugin_into_a_plain_library(tmp_path):
+    """Selecting an absent group must not skip the scenario requirement."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname="demo"\n[project.entry-points."mcp_dispatch.plugins"]\nentry="pkg:Plugin"\n',
+        encoding="utf-8",
+    )
+    args = argparse.Namespace(group="absent", host=None, mode="package")
+    with pytest.raises(ValueError, match="group"):
+        _review._selection(tmp_path, args)
+    args.group = None
+    selection = _review._selection(tmp_path, args)
+    assert selection["entries"] == {"entry": "pkg:Plugin"}
+    assert selection["distribution"] == "demo" and selection["provider"] is None
+
+
+def test_a_refused_only_workflow_does_not_prove_a_capability(tmp_path):
+    """An expected refusal counts as a case, but each capability also needs success."""
+    row = {
+        "capability": "demo",
+        "case": "read",
+        "test": None,
+        "outcome": "passed",
+        "duration": 0.1,
+        "selected": True,
+        "trace": [{"tool": "get", "outcomes": [{"status": "refused"}]}],
+    }
+    row["evidence"] = _review._trace(row)
+    data = {
+        "expected": [["demo", "read"]],
+        "assigned": None,
+        "problems": [],
+        "rows": [row],
+    }
+    for name in ("plan", "observed"):
+        (tmp_path / name).write_text(json.dumps(data), encoding="utf-8")
+    problems: list[str] = []
+    assert _review._workflows(tmp_path, {}, problems) == [row]
+    assert "successful" in problems[0]
+
+
+def test_an_inventory_needs_the_static_result_unit_clocks_and_measured_origins(
+    monkeypatch,
+):
+    """Missing measurements block release even if the remaining rows are green."""
+    release = {"name": "mcp-dispatch"}
+    evidence = {
+        "inventory_digest": "a" * 64,
+        "lock_digest": "b" * 64,
+        "wheel_digest": "c" * 64,
+        "providers": {"pytest": "9.2.0"},
+        "resources": {},
+        "origins": {"demo": "/site/demo.py"},
+        "integration_seconds": 1.0,
+        "total_seconds": 1.5,
+        "mutation_sites": 0,
+        "mutation_seconds": 0.0,
+        "incomplete": (),
+        "release": release,
+    }
+    unit = {
+        "id": "demo",
+        "source_lines": 10,
+        "unit_seconds": 1.0,
+        "total_seconds": 1.0,
+        "line_coverage": 100,
+        "branch_coverage": 100,
+        "diff_coverage": 100,
+    }
+    tests = (
+        {
+            "id": "tests/test_standard.py::test_standard",
+            "duration": 0.3,
+            "suite": "static",
+            "unit": None,
+            "outcome": "passed",
+        },
+        {
+            "id": "tests/test_demo.py::test_it",
+            "duration": 0.2,
+            "suite": "unit",
+            "unit": "demo",
+            "outcome": "passed",
+        },
+    )
+    report = replace(measurement(), units=(unit,), tests=tests, evidence=evidence)
+    assert _baseline.complete(report)
+    for name in evidence.keys() - {"release"}:
+        part = evidence.copy()
+        del part[name]
+        assert not _baseline.complete(replace(report, evidence=part)), name
+    assert not _baseline.complete(replace(report, tests=tests[1:]))
+    assert not _baseline.complete(
+        replace(report, units=(dict(unit, unit_seconds=None),))
+    )
+    args = argparse.Namespace(mode="release")
+    problems: list[str] = []
+    for key in ("BOOTSTRAP", "FIXTURES"):
+        monkeypatch.delenv(f"MCP_DISPATCH_{key}_SHA256", raising=False)
+    _baseline.verification(args, report, problems)
+    assert problems
+    for key in ("BOOTSTRAP", "FIXTURES"):
+        monkeypatch.setenv(f"MCP_DISPATCH_{key}_SHA256", "b" * 64)
+    problems.clear()
+    assert _baseline.verification(args, report, problems)["bootstrap"] == "b" * 64
+    assert not problems

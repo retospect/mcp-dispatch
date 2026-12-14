@@ -1,7 +1,9 @@
 """Reconcile trusted and candidate observations before disposing of the workspace."""
 
+import hashlib
 from collections.abc import Mapping
 from dataclasses import replace
+from importlib.metadata import distributions
 from pathlib import Path
 from types import MappingProxyType
 
@@ -30,6 +32,12 @@ def _with_static(run: Run, static: Result) -> Run:
     return replace(run, cases=(*run.cases, reserved), results=(*run.results, static))
 
 
+def _providers(site: Path) -> Mapping[str, str]:
+    return MappingProxyType(
+        {d.name: d.version for d in distributions(path=[str(site)])}
+    )
+
+
 def _evidence(
     data: Comparison,
     stage: _stage.Stage,
@@ -52,6 +60,10 @@ def _evidence(
     return MappingProxyType(
         {
             "release": release_inputs(data),
+            "lock_digest": hashlib.sha256(
+                tree.snapshot.files.get("uv.lock", b"")
+            ).hexdigest(),
+            "providers": _providers(stage.site),
             "collected": tuple(sorted([STATIC_ID, *(c.id for c in result.run.cases)])),
             "origins": MappingProxyType(dict(result.origins)),
             "resources": MappingProxyType(dict(resources)),
