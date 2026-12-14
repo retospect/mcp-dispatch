@@ -205,3 +205,38 @@ def test_interrupted_creation_is_recoverable(root, monkeypatch, capsys):
     assert not (root / "README.md").exists() and not list(root.glob(".mcp-dispatch-*"))
     assert cli.main(["init", "--existing"]) == 0
     assert (root / "README.md").is_file()
+
+
+@pytest.mark.parametrize(
+    ("declaration", "replacement"),
+    [
+        ('packages = ["src/sample"]', 'packages = ["src/other"]'),
+        ('sources = ["src/sample"]', 'sources = ["src/other"]'),
+        ('tests = ["tests"]', 'tests = ["tests/unit"]'),
+        ('dev = ["mcp-dispatch[dev]>=1,<2"]', 'dev = "mcp-dispatch[dev]>=1,<2"'),
+    ],
+)
+def test_incompatible_existing_layout_prevents_orphaned_files(
+    root, capsys, declaration, replacement
+):
+    """Existing build and unit ownership must include every proposed source and test."""
+    metadata = _scaffold.templates("sample")["pyproject.toml"]
+    (root / "pyproject.toml").write_text(
+        metadata.replace(declaration, replacement), encoding="utf-8"
+    )
+    before = contents(root)
+    assert cli.main(["init", "--existing"]) == 1
+    output = capsys.readouterr().out
+    assert "conflict pyproject.toml" in output and f"+{declaration}" in output
+    assert contents(root) == before
+
+
+def test_single_unit_implicit_ownership_is_compatible(root):
+    """An omitted units table assigns all package sources and tests to the project."""
+    metadata = _scaffold.templates("sample")["pyproject.toml"]
+    project = root / "pyproject.toml"
+    before = metadata.partition("[tool.mcp-dispatch.standard.units.")[0]
+    project.write_text(before, encoding="utf-8")
+    assert cli.main(["init", "--existing"]) == 0
+    assert project.read_text() == before
+    assert (root / "src/sample/py.typed").exists()

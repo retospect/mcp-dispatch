@@ -5,6 +5,8 @@ import keyword
 import re
 import tomllib
 from difflib import unified_diff
+from pathlib import PurePosixPath
+from typing import Any
 
 PROJECT = "pyproject.toml"
 _PIN = "mcp-dispatch[dev]>=1,<2"
@@ -146,6 +148,41 @@ def name_from(text: str, default: str) -> str:
     return name
 
 
+def _owns(units: dict[str, Any], group: str, path: str) -> bool:
+    selected = 0
+    for unit in units.values():
+        prefixes = unit[group]
+        if not isinstance(prefixes, list):
+            return False
+        if any(PurePosixPath(path).is_relative_to(prefix) for prefix in prefixes):
+            selected += 1
+    return selected == 1
+
+
+def _layout(settings: dict[str, Any], name: str) -> bool:
+    """Refuse to add an unrelated package or tests outside declared units."""
+    root = "src/" + package(name)
+    build = settings.get("hatch", {}).get("build", {})
+    wheel = build.get("targets", {}).get("wheel", {})
+    packages = wheel.get("packages", [root])
+    if not isinstance(packages, list) or not any(
+        PurePosixPath(root) == PurePosixPath(item) for item in packages
+    ):
+        return False
+    standard = settings["mcp-dispatch"]["standard"]
+    if "units" not in standard:
+        return True
+    units = standard["units"]
+    if not isinstance(units, dict) or not units:
+        return False
+    for path in templates(name):
+        if path.startswith("src/") and not _owns(units, "sources", path):
+            return False
+        if path.startswith("tests/") and not _owns(units, "tests", path):
+            return False
+    return True
+
+
 def _metadata(text: str) -> bool:
     data = tomllib.loads(text)
     project = data["project"]
@@ -161,11 +198,14 @@ def _metadata(text: str) -> bool:
     settings = data["tool"]
     standard = settings["mcp-dispatch"]["standard"]
     markers = settings["pytest"]["ini_options"]["markers"]
+    dev = data["dependency-groups"]["dev"]
     return bool(
         all(project.get(k) for k in required)
-        and _PIN in data["dependency-groups"]["dev"]
+        and isinstance(dev, list)
+        and _PIN in dev
         and isinstance(standard["layers"], list)
-        and standard.get("units")
+        and _layout(settings, project["name"])
+        and isinstance(markers, list)
         and any(s.partition(":")[0].strip() == "contract" for s in markers)
     )
 
