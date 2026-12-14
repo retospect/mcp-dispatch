@@ -128,9 +128,11 @@ markers = [
 layers = [
     ["__main__"],
     ["cli"],
-    ["check", "command"],
-    ["_render", "dispatch"],
-    ["_execution", "mcp_tools"],
+    ["check"],
+    ["dispatch"],
+    ["command", "mcp_tools"],
+    ["_render"],
+    ["_execution"],
     ["_scope", "skills", "tags"],
     ["registry"],
     ["_invocation"],
@@ -210,6 +212,7 @@ tests = [
     "tests/test_skills.py",
     "tests/test_standard.py",
     "tests/test_tables.py",
+    "tests/test_transports.py",
     "tests/test_trials.py",
     "tests/test_typed_requests.py",
 ]
