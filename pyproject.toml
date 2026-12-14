@@ -194,7 +194,6 @@ sources = [
     "src/mcp_dispatch/skills.py",
     "src/mcp_dispatch/tables.py",
     "src/mcp_dispatch/tags.py",
-    "src/mcp_dispatch/trials.py",
 ]
 tests = [
     "tests/__init__.py",
@@ -227,7 +226,6 @@ tests = [
     "tests/test_standard.py",
     "tests/test_tables.py",
     "tests/test_transports.py",
-    "tests/test_trials.py",
     "tests/test_typed_requests.py",
 ]
 exports = ["mcp_dispatch", "mcp_dispatch.check"]
@@ -264,4 +262,10 @@ tests = [
     "tests/test_standard_watch.py",
 ]
 exports = ["mcp_dispatch.standard"]
+requires = []
+
+[tool.mcp-dispatch.standard.units.trials]
+sources = ["src/mcp_dispatch/trials.py"]
+tests = ["tests/test_trials.py"]
+exports = ["mcp_dispatch.trials"]
 requires = []
