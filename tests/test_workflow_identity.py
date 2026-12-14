@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from mcp_dispatch import Dispatch, _workflows, cli
+from mcp_dispatch import Dispatch, _scenarios, _workflows, cli
 from mcp_dispatch.check import check_scenarios
 from tests import test_scenarios as fixture
 
@@ -84,13 +84,20 @@ def test_a_duplicate_is_refused_before_the_second_execution(selection):
     assert plugin.problems and len(plugin.rows) == 1
 
 
-def test_a_helper_test_cannot_displace_the_unassigned_runner(selection):
+def test_a_helper_test_cannot_displace_the_unassigned_runner(selection, monkeypatch):
     """Unrelated helper cases do not count toward the installed workflow ledger."""
     plugin = plan(selection, assigned=False)
-    with observe_test(plugin, name="tests/test_other.py::test_other"):
-        check_scenarios(fixture.dispatch, {("helper", "read"): read}, fixture.make)
-    assert not plugin.rows
+    test = "tests/test_other.py::test_other"
+    helpers = {("helper", "read"): read}
+    assert plugin._select(test, fixture.dispatch, helpers, fixture.make) is False
+    record = Mock(wraps=plugin.record)
+    monkeypatch.setattr(plugin, "record", record)
+    with observe_test(plugin, name=test):
+        (row,) = check_scenarios(fixture.dispatch, helpers, fixture.make)
+    assert row["outcome"] == "passed"
+    record.assert_not_called()
     plugin.pytest_sessionfinish()
+    record.assert_called_once()
     assert not plugin.problems and len(plugin.rows) == 1
     assert plugin.rows[0]["test"] is None and plugin.rows[0]["case"] == "read"
 
@@ -110,6 +117,7 @@ def test_an_unasserted_call_cannot_pass_as_a_workflow():
     def unverified(send, state):
         send("get", {"path": "memory/read", "target": "A"})
 
+    assert _scenarios._assertions(unverified, set()) is False
     (row,) = check_scenarios(fixture.dispatch, {KEY: unverified}, fixture.make)
     assert row["outcome"] == "failed"
     assert "assert" in str(row["reason"])
