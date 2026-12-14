@@ -21,7 +21,9 @@ import typing as typing
 from collections.abc import Callable as Callable
 from collections.abc import Iterable as Iterable
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from copy import copy
+from dataclasses import dataclass, field
+from functools import partial
 from importlib.metadata import entry_points
 from itertools import groupby as groupby
 from pathlib import Path as Path
@@ -31,7 +33,14 @@ from typing import Any, Literal
 from pydantic import TypeAdapter as TypeAdapter
 from pydantic import ValidationError as ValidationError
 
-from mcp_dispatch import _batch, _binding, _help, _reflection, _registration
+from mcp_dispatch import (
+    _batch,
+    _binding,
+    _help,
+    _reflection,
+    _registration,
+)
+from mcp_dispatch import _invocation as _invoke
 from mcp_dispatch import _skill_files as skill_files
 from mcp_dispatch import calltext as calltext
 from mcp_dispatch import lenient as lenient
@@ -42,7 +51,7 @@ from mcp_dispatch._batch import label as label
 from mcp_dispatch._batch import repaired as repaired
 from mcp_dispatch._batch import report as report
 from mcp_dispatch._binding import Help as Help
-from mcp_dispatch._guide import KIND, Skill, _SkillSearch
+from mcp_dispatch._guide import Skill, _SkillSearch
 from mcp_dispatch._reflection import CALL as CALL
 from mcp_dispatch._reflection import CALLS_KEY as CALLS_KEY
 from mcp_dispatch._reflection import KIND_KEY as KIND_KEY
@@ -134,50 +143,42 @@ class Bound:
 
     registry: Registry
     action: Action
-    params: dict[str, Any]
-    #: what was repaired to read an argument sent as JSON text
+    params: Mapping[str, Any]
     repairs: tuple[str, ...] = ()
-    #: a search of several packages: the others, asked after this one
     others: tuple[Bound, ...] = ()
+    supplied: frozenset[str] = field(init=False)
+
+    def __post_init__(self) -> None:
+        beside = None
+        if (
+            self.action.package == self.registry.builtin_skills
+            and self.params.get(KIND_KEY) is None
+        ):
+            beside = partial(skill_files._guide_answer, self.registry, beside=True)
+        tool = self.registry.tools[self.action.tool]
+        operation = _invoke.prepare(self.action, self.params, tool, beside)
+        self._operation: _invoke.Operation
+        object.__setattr__(self, "_operation", operation)
+        object.__setattr__(self, "action", operation.action)
+        object.__setattr__(self, "supplied", frozenset(self.params))
+        object.__setattr__(self, "params", operation.view())
+        object.__setattr__(self, "repairs", self.repairs + operation.repairs)
 
     @property
     def tool(self) -> Tool:
-        """Return the host tool that carries this call."""
-        return self.registry.tools[self.action.tool]
+        """Return the host tool captured when the call was checked."""
+        return self._operation.tool
+
+    def invoke(self, call: Any) -> object:
+        """Invoke the prepared target or search group with the host's context."""
+        if not self.others:
+            return self._operation.invoke(call)
+        operations = tuple(one._operation for one in (self, *self.others))
+        return _invoke.together(operations, call)
 
     def run(self, call: Any) -> str:
-        """Make the call. ``call`` is the host's: whatever its actions need
-        about this one call (a connection, who is calling). The dispatcher
-        passes it on as the action's first argument and never looks inside."""
-        if not self.others:
-            return self._answer(call)
-        answers = []
-        for one in (self, *self.others):
-            if (
-                one.action.package == self.registry.builtin_skills
-                and one.params.get(KIND_KEY) is None
-            ):
-                # An unsolicited guide is optional. Score it only when the
-                # checked search actually runs (check also resolves examples).
-                said = skill_files._guide_answer(
-                    one.registry, **one.params, beside=True
-                )
-                if not said:
-                    continue
-            else:
-                said = one._answer(call)
-            answers.append((one.action.package, said))
-        if len(answers) == 1:
-            return answers[0][1]
-        return "\n\n".join(f"[{package}]\n{said}" for package, said in answers)
-
-    def _answer(self, call: Any) -> str:
-        answer = self.action.function()(
-            *_binding.handed(self.action, call), **self.params
-        )
-        if not isinstance(answer, str):
-            raise TypeError(f"{self.action.path} returned {type(answer).__name__}")
-        return answer
+        """Run this invocation for a caller that expects a text answer."""
+        return _invoke.text(self.action, self.invoke(call))
 
 
 class Registry:
@@ -421,23 +422,22 @@ class Registry:
         else:
             chosen = _binding.for_kind(self, kind, args, searchers)
             bound = [self.bind_search(action, args) for action in chosen]
-        return Bound(
-            self,
-            bound[0].action,
-            bound[0].params,
-            tuple(r for one in bound for r in one.repairs),
-            tuple(bound[1:]),
-        )
+        if len(bound) == 1:
+            return bound[0]
+        # Share the first operation without repeating validation or lookup.
+        first = copy(bound[0])
+        object.__setattr__(first, "others", tuple(bound[1:]))
+        repairs = tuple(r for one in bound for r in one.repairs)
+        object.__setattr__(first, "repairs", repairs)
+        return first
 
     def _unasked_skills(self, bound: list[Bound], q: Any) -> list[Bound]:
         """Word-only hosts can choose the answering packages during binding.
         Matching by meaning waits until the bound search actually runs."""
         skills = [b for b in bound if b.action.package == self.builtin_skills]
-        if not skills or not self._skill_search.words_only:
+        if len(bound) == 1 or not skills or not self._skill_search.words_only:
             return bound
-        if len(bound) == 1:
-            skills[0].params[KIND_KEY] = KIND
-        elif not self._skill_search.matches(
+        if not self._skill_search.matches(
             self.skills.values(), q if isinstance(q, str) else "", beside=True
         )[0]:
             return [b for b in bound if b.action.package != self.builtin_skills]
@@ -454,8 +454,7 @@ class Registry:
         """The call with its arguments as the action's type hints want them,
         or ``BadInput`` naming every argument that is unknown, missing or of
         the wrong type."""
-        out, repairs = _binding.arguments(action, args)
-        return Bound(self, action, out, repairs)
+        return Bound(self, action, args)
 
     # -------------------------------------------------------------------- help
 

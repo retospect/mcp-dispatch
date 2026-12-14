@@ -72,7 +72,7 @@ class Action:
     #: hands to it for a call (see :func:`_handed`)
     hands: tuple[str, ...] = (CALL,)
     #: where the function is defined, a module or the plugin: it is looked up
-    #: there by its name at each call (see :meth:`function`)
+    #: there by its name at binding (see :meth:`function`)
     owner: Any = None
 
     def function(self) -> Callable[..., Any]:

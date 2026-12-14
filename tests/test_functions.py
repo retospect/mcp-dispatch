@@ -51,9 +51,8 @@ def test_the_action_is_the_function_itself_not_a_wrapper(registry):
     assert registry.action("shelf", "who_has").fn is who_has
 
 
-def test_a_function_that_a_test_replaces_in_its_module_is_what_is_called(
-    registry, monkeypatch
-):
+def test_a_replacement_in_a_module_applies_to_the_next_binding(registry, monkeypatch):
+    """An existing binding keeps the function captured before replacement."""
     found = registry.resolve(
         "create", {"path": "shelf/lend", "book": "b12", "to": "mira"}
     )
@@ -62,7 +61,7 @@ def test_a_function_that_a_test_replaces_in_its_module_is_what_is_called(
     monkeypatch.setattr(
         shelf_functions, "lend", lambda call, **said: f"stubbed for {said['to']}"
     )
-    assert found.run(Call("ada")) == "stubbed for mira"
+    assert found.run(Call("ada")) == "mira has b12 (home), recorded by ada"
     asked = registry.resolve(
         "create", {"path": "shelf/lend", "book": "b12", "to": "ben"}
     )
@@ -71,10 +70,12 @@ def test_a_function_that_a_test_replaces_in_its_module_is_what_is_called(
     with pytest.raises(DispatchError, match="`to` is missing"):
         registry.resolve("create", {"path": "shelf/lend", "book": "b12"})
     monkeypatch.undo()
-    assert found.run(Call("ada")) == "mira has b12 (home), recorded by ada"
+    assert asked.run(Call("ada")) == "stubbed for ben"
 
 
-def test_a_method_that_a_test_replaces_on_its_class_is_what_is_called(monkeypatch):
+def test_a_replacement_method_applies_to_the_next_binding(monkeypatch):
+    """Replacing a method leaves prepared calls unchanged."""
+
     class Bench(Plugin):
         """A bench."""
 
@@ -88,7 +89,9 @@ def test_a_method_that_a_test_replaces_on_its_class_is_what_is_called(monkeypatc
     found = registry.resolve("get", {"path": "lab/go", "thing": "coin"})
     assert isinstance(found, Bound) and found.run(None) == "saw coin"
     monkeypatch.setattr(Bench, "go", lambda self, call, **said: "stubbed")
-    assert found.run(None) == "stubbed"
+    assert found.run(None) == "saw coin"
+    fresh = registry.resolve("get", {"path": "lab/go", "thing": "coin"})
+    assert isinstance(fresh, Bound) and fresh.run(None) == "stubbed"
 
 
 def test_a_direct_call_and_a_call_through_the_dispatcher_give_the_same(registry):

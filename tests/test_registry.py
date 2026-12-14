@@ -1312,11 +1312,12 @@ def test_json_as_text_that_would_need_a_guess_is_refused(text):
 
 
 def test_an_argument_sent_as_json_text_is_repaired_and_noted(registry):
+    """The read-only view shows the repaired values and records each repair."""
     found = registry.resolve(
         "create", {"path": "flipper/flip", "side": "heads", "tags": "['a', b]"}
     )
     assert isinstance(found, Bound)
-    assert found.params["tags"] == ["a", "b"]
+    assert found.params["tags"] == ("a", "b")
     assert found.repairs == ("`tags` (single quotes, unquoted text `b`)",)
     # a text argument is never read as JSON, whatever it looks like
     found = registry.resolve("get", {"path": "flipper/look", "thing": "{'a': b}"})

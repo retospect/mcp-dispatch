@@ -1,0 +1,94 @@
+"""Own each validated call and expose only a read-only view to host policy."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass, fields, is_dataclass, replace
+from datetime import date, time, timedelta
+from decimal import Decimal
+from enum import Enum
+from types import MappingProxyType
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel
+
+from mcp_dispatch import _binding
+from mcp_dispatch._reflection import Action
+from mcp_dispatch._tags import Tool
+from mcp_dispatch.errors import BAD_INPUT, DispatchError
+
+
+def _freeze(value: Any) -> Any:
+    """Copy containers all the way down, including nested validated models."""
+    if isinstance(value, BaseModel):
+        value = {key: getattr(value, key) for key in type(value).model_fields}
+    elif is_dataclass(value) and not isinstance(value, type):
+        value = {f.name: getattr(value, f.name) for f in fields(value)}
+    if isinstance(value, Mapping):
+        return MappingProxyType({_freeze(k): _freeze(v) for k, v in value.items()})
+    if isinstance(value, list | tuple):
+        return tuple(_freeze(v) for v in value)
+    if isinstance(value, set | frozenset):
+        return frozenset(_freeze(v) for v in value)
+    if isinstance(value, Enum):
+        return _freeze(value.value)
+    if value is None or isinstance(
+        value, (str, bytes, int, float, Decimal, UUID, date, time, timedelta)
+    ):
+        return value
+    raise DispatchError(BAD_INPUT, f"Use a JSON value, got {type(value).__name__}.")
+
+
+@dataclass(frozen=True)
+class Operation:
+    """A captured handler, its tool and private validated arguments."""
+
+    action: Action
+    tool: Tool
+    values: dict[str, Any]
+    repairs: tuple[str, ...]
+    beside: Callable[..., str] | None
+
+    def view(self) -> Mapping[str, Any]:
+        return MappingProxyType({k: _freeze(v) for k, v in self.values.items()})
+
+    def invoke(self, call: Any) -> object:
+        positional = _binding.handed(self.action, call)
+        return self.action.fn(*positional, **deepcopy(self.values))
+
+
+def prepare(
+    action: Action,
+    args: Mapping[str, Any],
+    tool: Tool,
+    beside: Callable[..., str] | None,
+) -> Operation:
+    """Resolve the current module function or bound method exactly once."""
+    captured = replace(action, fn=action.function(), owner=None)
+    values, repairs = _binding.arguments(captured, deepcopy(dict(args)))
+    return Operation(captured, tool, values, repairs, beside)
+
+
+def text(action: Action, result: object) -> str:
+    """Text-only callers still require a string from each action."""
+    if not isinstance(result, str):
+        raise TypeError(f"{action.path} returned {type(result).__name__}")
+    return result
+
+
+def together(operations: tuple[Operation, ...], call: Any) -> str:
+    """Score optional guides at execution, after all providers were approved."""
+    answers = []
+    for one in operations:
+        if one.beside is not None:
+            said = one.beside(**one.values)
+            if not said:
+                continue
+        else:
+            said = text(one.action, one.invoke(call))
+        answers.append((one.action.package, said))
+    if len(answers) == 1:
+        return answers[0][1]
+    return "\n\n".join(f"[{package}]\n{said}" for package, said in answers)
