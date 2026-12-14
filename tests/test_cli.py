@@ -186,7 +186,9 @@ def test_a_guide_that_is_not_there_and_a_command_that_is_not_one_are_refused(cap
         assert capsys.readouterr().err.startswith("usage: mcp-dispatch ")
 
 
+@pytest.mark.contract
 def test_the_module_runs_as_the_command():
+    """The module runs as the command."""
     done = subprocess.run(
         [sys.executable, "-m", "mcp_dispatch", "guide", "host"],
         capture_output=True,
@@ -428,7 +430,9 @@ def test_a_plugin_that_cannot_be_loaded_alone_is_not_told_that_none_was_found(
     ]
 
 
+@pytest.mark.contract
 def test_the_check_runs_where_the_mcp_extra_is_not_installed(project):
+    """The check runs where the mcp extra is not installed."""
     code = (
         "import sys\n"
         "sys.modules['mcp'] = None  # as where only mcp-dispatch is installed\n"
@@ -835,9 +839,11 @@ def test_a_plugin_the_projects_host_cannot_load_fails_its_check(
     assert lines(capsys) == [said, f"1{TO_FIX}"]
 
 
+@pytest.mark.contract
 def test_check_help_and_guide_never_import_fastembed(project):
     # Include a kindless example so that check has to resolve a search
     # with both the stock plugin and the built-in guides.
+    """Check help and guide never import fastembed."""
     skill = project / "skills" / "keep-stock.md"
     with skill.open("a", encoding="utf-8") as f:
         f.write('\nsearch {"q": "the last box of gloves"}\n')

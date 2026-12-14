@@ -143,7 +143,9 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.mark.contract
 def test_a_run_keeps_its_transcript_and_hands_over_the_servers(client):
+    """A run keeps its transcript and hands over the servers."""
     kept = client / "runs" / "one.jsonl"
     server = {"type": "http", "url": "http://127.0.0.1:1/mcp"}
     session = trials.run_session(
@@ -157,7 +159,9 @@ def test_a_run_keeps_its_transcript_and_hands_over_the_servers(client):
     }
 
 
+@pytest.mark.contract
 def test_a_run_can_be_ended_after_its_first_answered_call(client, monkeypatch):
+    """A run can be ended after its first answered call."""
     monkeypatch.setenv("SLOW", "0.2")
     kept = client / "one.jsonl"
     session = trials.run_session(
@@ -172,7 +176,9 @@ def test_a_run_can_be_ended_after_its_first_answered_call(client, monkeypatch):
     }
 
 
+@pytest.mark.contract
 def test_a_run_that_takes_too_long_is_ended_and_says_so(client, monkeypatch):
+    """A run that takes too long is ended and says so."""
     monkeypatch.setenv("SLOW", "5")
     session = trials.run_session(
         "remember this", client, client / "one.jsonl", model="haiku", timeout=1

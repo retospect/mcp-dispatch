@@ -28,15 +28,19 @@ dependencies = [
 [project.optional-dependencies]
 # What a host needs to serve the tools over MCP (Dispatch.server, Dispatch.mount).
 mcp = ["mcp>=1.30,<2"]
+dev = ["packaging>=26.4,<27", "ruff==0.17.6", "pytest>=9,<10", "coverage>=7,<8"]
 
 [project.scripts]
 mcp-dispatch = "mcp_dispatch.cli:main"
 
 [dependency-groups]
 dev = [
-    "pytest>=8",
+    # Use the same lock as the published extra, without a self-dependency.
+    "packaging",
+    "coverage",
+    "pytest",
+    "ruff",
     "pytest-timeout>=2.3",
-    "ruff>=0.8",
     "mypy>=1.13",
     "mcp>=1.30,<2",
 ]
@@ -112,4 +116,33 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 60
-markers = ["real_model: checks skill retrieval against locally cached model files"]
+markers = [
+    "real_model: checks skill retrieval against locally cached model files",
+    "contract: uses a real service, process or network",
+]
+
+[tool.mcp-dispatch.standard]
+layers = [
+    ["__main__"],
+    ["cli"],
+    ["check", "command"],
+    ["dispatch"],
+    ["mcp_tools"],
+    ["registry"],
+    ["skills"],
+    ["calltext", "index"],
+    ["tags", "tables", "docs", "errors", "lenient", "_skill_meaning", "trials"],
+]
+
+[tool.mcp-dispatch.standard.legacy]
+files = [
+    "src/mcp_dispatch/check.py",
+    "src/mcp_dispatch/cli.py",
+    "src/mcp_dispatch/dispatch.py",
+    "src/mcp_dispatch/errors.py",
+    "src/mcp_dispatch/mcp_tools.py",
+    "src/mcp_dispatch/registry.py",
+    "src/mcp_dispatch/skills.py",
+    "src/mcp_dispatch/tags.py",
+    "src/mcp_dispatch/trials.py",
+]
