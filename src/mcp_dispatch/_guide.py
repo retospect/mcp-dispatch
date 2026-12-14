@@ -169,6 +169,7 @@ class _SkillSearch:
 class Registry(Protocol):
     """What plugins use to find guides on their host."""
 
+    index: MemoryIndex
     read_tool: str
     _skill_search: _SkillSearch
 

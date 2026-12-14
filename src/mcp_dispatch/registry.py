@@ -41,7 +41,6 @@ skills itself; a plugin makes no register call.
 from __future__ import annotations
 
 import logging
-import re
 import threading
 from collections.abc import Callable as Callable
 from collections.abc import Iterator, Mapping, Sequence
@@ -52,7 +51,7 @@ from typing import Any, Literal
 
 from pydantic import TypeAdapter as TypeAdapter
 
-from mcp_dispatch import _binding
+from mcp_dispatch import _binding, _registration
 from mcp_dispatch import _help as pages
 from mcp_dispatch import skills as skill_files
 from mcp_dispatch._batch import Batch as Batch
@@ -80,16 +79,13 @@ from mcp_dispatch.errors import (
     NOT_FOUND,
     UNAVAILABLE,
     DispatchError,
-    PluginError,
 )
 from mcp_dispatch.index import MemoryIndex
 from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import (
     SEARCH,
-    SEARCH_DESCRIPTION,
     Plugin,
     Tool,
-    standard_tools,
 )
 
 log = logging.getLogger("mcp_dispatch")
@@ -97,8 +93,6 @@ log = logging.getLogger("mcp_dispatch")
 #: the entry point group plugins are found under unless the host names its own
 GROUP = "mcp_dispatch.plugins"
 SKILL_PACKAGE = "skill"
-
-_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
 @dataclass(frozen=True)
@@ -199,27 +193,7 @@ class Registry:
         self.index = MemoryIndex(skill_search)
         self._skill_search = skill_files._SkillSearch(self.index)
         self.skill_problems: list[str] = []
-        self.tools: dict[str, Tool] = {}
-        for tool in standard_tools() if tools is None else tools:
-            if not _NAME_RE.match(tool.name):
-                raise ValueError(f"a tool name is lower case, a-z 0-9 _ -: {tool!r}")
-            if tool.name == SEARCH:
-                raise ValueError(
-                    f"{SEARCH!r} is the dispatcher's own tool; a host does not"
-                    " list it (its description: Registry(..., search=...))"
-                )
-            if tool.name in self.tools:
-                raise ValueError(f"the tool {tool.name!r} is listed twice")
-            self.tools[tool.name] = tool
-        reading = [t.name for t in self.tools.values() if not t.writes]
-        if not reading:
-            raise ValueError(
-                "a host needs one tool that only reads (Tool(..., writes=False)):"
-                " the skills are read through it"
-            )
-        #: the first tool that only reads
-        self.read_tool = reading[0]
-        self.tools[SEARCH] = Tool(SEARCH, search or SEARCH_DESCRIPTION, writes=False)
+        self.tools, self.read_tool = _registration.tools(tools, search)
         self._packages: dict[str, Package] = {}
         self._skills: dict[str, Skill] = {}
         #: plugins found through their entry points and not loaded yet
@@ -263,30 +237,12 @@ class Registry:
 
     def register(self, name: str, plugin_cls: type[Plugin]) -> Package:
         """Reflect a plugin class under ``name``, the first part of its paths."""
-        if not _NAME_RE.match(name):
-            raise ValueError(f"a package name is lower case, a-z 0-9 _ -: {name!r}")
-        if name in self._packages or name in self._pending:
-            raise ValueError(f"package {name!r} is registered already")
-        if name == SEARCH_PATH:
-            raise ValueError(f"{SEARCH_PATH!r} is the search, not a package")
-        if not (isinstance(plugin_cls, type) and issubclass(plugin_cls, Plugin)):
-            raise TypeError(f"package {name!r}: {plugin_cls!r} is not a Plugin class")
-        plugin = plugin_cls()
+        plugin = _registration.plugin(name, plugin_cls, self._packages, self._pending)
         plugin.registry = self
         package = reflect_package(self, name, plugin_cls, plugin)
-        directory = package.skills_dir
-        found: list[Skill] = []
-        if directory is not None:
-            found, problems = skill_files.scan(name, directory, tuple(self.tools))
-            self.skill_problems += problems
-            for problem in problems:
-                log.warning("a skill is left out: %s", problem)
-        for skill in found:
-            if skill.name in self._skills:
-                raise ValueError(
-                    f"package {name!r}: a skill called {skill.name!r} exists already"
-                    f" (from {self._skills[skill.name].package!r})"
-                )
+        found = _registration.guides(
+            package, self.tools, self._skills, self.skill_problems
+        )
         self._packages[name] = package
         self._skills.update({skill.name: skill for skill in found})
         self._skill_search.keep(self._skills.values())
@@ -299,22 +255,7 @@ class Registry:
         stops the start: a name that is no package's name, and one name for
         two plugins."""
         for ep in sorted(entry_points(group=group), key=lambda e: e.name):
-            name = ep.name
-            if self._found.get(name) == ep.value:
-                continue  # found before: looking twice adds nothing
-            wrong = None
-            if not _NAME_RE.match(name):
-                wrong = f"a package name is lower case, a-z 0-9 _ -: {name!r}"
-            elif name == SEARCH_PATH:
-                wrong = f"{SEARCH_PATH!r} is the search, not a package"
-            elif name in self._packages or name in self._found:
-                wrong = f"package {name!r} is registered already"
-            if wrong:
-                raise PluginError(
-                    f"the plugin {name!r} ({ep.value}) cannot be loaded: {wrong}"
-                )
-            self._pending[name] = ep
-            self._found[name] = ep.value
+            _registration.remember(ep, self._packages, self._pending, self._found)
 
     def _load(self, name: str) -> None:
         """Load one package that was found and not used yet. One that cannot
