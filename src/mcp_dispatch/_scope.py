@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable, Iterable
-from dataclasses import replace
+import json
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from functools import cache
+from typing import Any
 
-from mcp_dispatch._guide import Skill, _SkillSearch
+from mcp_dispatch._guide import PATH, References, Skill, _SkillSearch
+from mcp_dispatch._skill_files import references
 from mcp_dispatch._tags import SEARCH
 from mcp_dispatch.docs import Doc
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
-from mcp_dispatch.registry import Action, Package, Registry
+from mcp_dispatch.registry import Action, Bound, Package, Param, Registry
 
 type Visible = Callable[[str, str], bool]
-
-_PATH = re.compile(r"(?<![\w/])([a-z][a-z0-9_-]*)/([a-z][a-z0-9_-]*)")
 
 
 class _Guides(_SkillSearch):
@@ -30,6 +30,16 @@ class _Guides(_SkillSearch):
         return {(s.package, s.name): s for s in guides}
 
 
+@dataclass(frozen=True, kw_only=True)
+class _Parameter(Param):
+    """Keep the original validator, including any restricted literal choices."""
+
+    show: Callable[[str], str]
+
+    def type_text(self) -> str:
+        return self.show(super().type_text()) or "value"
+
+
 class Scope(Registry):
     """Reuse the host's lazy loader and cached embeddings in a private view."""
 
@@ -40,15 +50,25 @@ class Scope(Registry):
         self._source = source
         self._visible = cache(lambda tool, path: visible(tool, path) is True)
         self._skill_search = _Guides(source)
+        self._guide_allowed = self._body
         self._seen: set[str] = set()
         self._complete = False
         self.read_tool = source.read_tool
         self.builtin_skills = source.builtin_skills
         self.doc_limit = source.doc_limit
         self.tools = {k: v for k, v in source.tools.items() if self._visible(k, "")}
+        self.suggest_skills = (
+            self.builtin_skills is not None
+            and SEARCH in self.tools
+            and self.read_tool in self.tools
+            and self._visible(SEARCH, "skill/search")
+            and self._visible(self.read_tool, "skill/get")
+        )
         for key, tool in self.tools.items():
             description = self._text(tool.description)
-            if not description:
+            if not description or (
+                key == SEARCH and not self.suggest_skills and '"skill"' in description
+            ):
                 self.tools[key] = replace(
                     tool, description=f"Use {key} for visible operations."
                 )
@@ -71,7 +91,7 @@ class Scope(Registry):
         # A partial example can suggest a different operation. Omit the field.
         return (
             text
-            if all(self._reference(*m.groups()) for m in _PATH.finditer(text))
+            if all(self._reference(*m.groups()) for m in PATH.finditer(text))
             else ""
         )
 
@@ -80,13 +100,38 @@ class Scope(Registry):
             doc,
             summary=self._text(doc.summary),
             body=self._text(doc.body),
+            args={name: self._text(text) for name, text in doc.args.items()},
             returns=self._text(doc.returns),
             example=self._text(doc.example),
         )
 
+    def _parameter(self, param: Param) -> Param:
+        default = param.default
+        if not param.required and not self._text(json.dumps(default)):
+            default = "<hidden>"
+        return _Parameter(
+            param.name,
+            param.adapter,
+            default,
+            self._text(param.text),
+            param.typed,
+            show=self._text,
+        )
+
+    def bind(self, action: Action, args: Mapping[str, Any]) -> Bound:
+        """Pydantic validation messages may repeat a hidden literal."""
+        try:
+            return super().bind(action, args)
+        except DispatchError as exc:
+            if self._text(exc.message):
+                raise
+            raise DispatchError(
+                exc.code, f"Check the arguments to {action.path}.", hint=exc.hint
+            ) from None
+
     def _project(self, package: Package) -> Package:
         def operation(action: Action) -> Action:
-            params = tuple(replace(p, text=self._text(p.text)) for p in action.params)
+            params = tuple(self._parameter(p) for p in action.params)
             return replace(action, doc=self._doc(action.doc), params=params)
 
         actions = {
@@ -116,15 +161,42 @@ class Scope(Registry):
             return False
         if not self._visible(self.read_tool, "skill/get"):
             return False
-        for path in skill.uses:
-            if path == SEARCH:
-                if SEARCH not in self.tools:
-                    return False
-            elif not self._reference(*path.split("/", 1)):
-                return False
+        if not self._usable(skill.uses, skill._references):
+            return False
         return all(
             self._text(s) == s for s in (skill.title, skill.summary, *skill.answers)
         )
+
+    def _body(self, text: str) -> bool:
+        """Check the exact text served in case a file changed after registration."""
+        try:
+            uses, links = references(text, tuple(self._source.tools))
+        except ValueError:
+            return False
+        return self._usable(uses, links)
+
+    def _usable(self, uses: tuple[str, ...], links: References) -> bool:
+        if SEARCH in uses and SEARCH not in self.tools:
+            return False
+        if not all(self._text(path) == path for path in uses):
+            return False
+        if not all(self._reference(*path) for path in links.paths):
+            return False
+        if not all(self._searchable(kind) for kind in links.kinds):
+            return False
+        for name in links.guides:
+            guide = self._source.skills.get(name)
+            if guide and not self._visible(self.read_tool, f"{guide.package}/{name}"):
+                return False
+        return True
+
+    def _searchable(self, kind: str) -> bool:
+        named = [
+            p.search
+            for p in self._source.packages.values()
+            if p.search and kind in p.search.kinds
+        ]
+        return not named or any(self._permitted(action) for action in named)
 
     def _load_all(self) -> None:
         if self._complete:

@@ -209,6 +209,7 @@ class Registry:
         #: library's own limit (``check.MAX_DOC``)
         self.doc_limit = doc_limit
         self._source: Registry | None = None
+        self._guide_allowed: Callable[[str], bool] | None = None
         #: the name of the library's guide package, or None on a host that owns
         #: the name ``skill`` itself
         self.builtin_skills: str | None = SKILL_PACKAGE if builtin_skills else None

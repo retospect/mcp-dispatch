@@ -1235,3 +1235,20 @@ def test_direct_fastmcp_calls_expose_only_the_mounted_request_scope(dispatch):
         assert result.structuredContent["items"][0]["payload"] == "done"
 
     anyio.run(direct)
+
+
+@pytest.mark.parametrize("denied", ["skill/search", "skill/get"])
+def test_scoped_tool_discovery_omits_disabled_guide_examples(dispatch, denied):
+    """The default search description and schema must both omit this example."""
+
+    def factory(context):
+        return Host(
+            lambda tool, path: path != denied,
+            lambda _: None,
+            lambda _: pytest.fail("started"),
+        )
+
+    server = dispatch.server("limited", host=factory)
+    search = next(tool for tool in listed(server) if tool.name == "search")
+    assert "skill" not in str(search.description)
+    assert "skill" not in search.inputSchema["properties"]["t"]["description"]

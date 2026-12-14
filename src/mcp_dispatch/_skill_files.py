@@ -8,7 +8,15 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from mcp_dispatch import calltext
-from mcp_dispatch._guide import KIND, UNASKED, Skill, _SkillSearch, split
+from mcp_dispatch._guide import (
+    KIND,
+    PATH,
+    UNASKED,
+    References,
+    Skill,
+    _SkillSearch,
+    split,
+)
 from mcp_dispatch._tags import SEARCH, action, searches
 from mcp_dispatch.calltext import _scan
 from mcp_dispatch.errors import NOT_FOUND, DispatchError
@@ -22,6 +30,23 @@ NAME_RULE = (
     "a skill's name is its file's name: lower case words with hyphens (a-z, 0-9,"
     " - and _), e.g. lend-a-book.md"
 )
+
+
+def references(text: str, tools: Sequence[str]) -> tuple[tuple[str, ...], References]:
+    """Collect example paths, prose references and qualified searches in one pass."""
+    uses: list[str] = []
+    kinds: list[str] = []
+    guides: list[str] = []
+    paths = PATH.findall(text)
+    for tool, arguments in example_calls(text, tools):
+        path = SEARCH if tool == SEARCH else str(arguments["path"])
+        if path not in uses:
+            uses.append(path)
+        if tool == SEARCH and isinstance(kind := arguments.get("t"), str):
+            kinds.append(kind.strip().lower())
+        if path == "skill/get":
+            guides.append(str(arguments.get("name", "")).strip().lower())
+    return tuple(uses), References(tuple(paths), tuple(kinds), tuple(guides))
 
 
 def read(
@@ -45,29 +70,24 @@ def read(
             f"{where}: the header needs `answers:` with one or more `- <question>`"
             " lines, the questions this skill answers"
         )
-    uses: list[str] = []
     try:
-        for tool, arguments in example_calls(body, tools):
-            path = SEARCH if tool == SEARCH else str(arguments["path"])
-            if path not in uses:
-                uses.append(path)
+        uses, links = references(body, tools)
     except ValueError as exc:
         problems.append(f"{where}: {exc}")
     if problems:
         return None, problems
     assert isinstance(answers, list)
-    return (
-        Skill(
-            file.stem,
-            package,
-            str(header["title"]),
-            str(header["summary"]),
-            tuple(answers),
-            tuple(uses),
-            file,
-        ),
-        [],
+    skill = Skill(
+        file.stem,
+        package,
+        str(header["title"]),
+        str(header["summary"]),
+        tuple(answers),
+        uses,
+        file,
     )
+    object.__setattr__(skill, "_references", links)
+    return skill, []
 
 
 def files(directory: Path) -> list[Path]:
@@ -174,6 +194,7 @@ _SEARCH_DOC = """Find how-to guides for a task described in your own words.
 class _GuideHost(Protocol):
     read_tool: str
     _skill_search: _SkillSearch
+    _guide_allowed: Callable[[str], bool] | None
 
     @property
     def skills(self) -> dict[str, Skill]: ...
@@ -182,6 +203,10 @@ class _GuideHost(Protocol):
 class _Reader(Protocol):
     @property
     def registry(self) -> _GuideHost: ...
+
+
+def _permitted(registry: _GuideHost, text: str) -> bool:
+    return registry._guide_allowed is None or registry._guide_allowed(text)
 
 
 def _guide_answer(
@@ -212,12 +237,9 @@ def _guide_answer(
         lines.extend(line(s) for s in found[: max(1, limit)])
         lines.append(f"next: {get_one} reads one")
     elif not beside:
-        lines.extend(
-            [
-                "No skill matches.",
-                f"next: {list_all} lists them all",
-            ]
-        )
+        lines.append("No skill matches.")
+        if _permitted(registry, list_all):
+            lines.append(f"next: {list_all} lists them all")
     if note:
         lines.append(note)
     return "\n".join(lines)
@@ -225,13 +247,15 @@ def _guide_answer(
 
 def _skill_text(registry: _GuideHost, name: str, list_all: str) -> str:
     skill = registry.skills.get(name.strip().lower())
-    if skill is None:
-        raise DispatchError(
-            NOT_FOUND,
-            f"no skill is called {name!r}",
-            hint=f"{list_all} lists them",
-        )
-    return skill.text
+    if skill is not None:
+        body = skill.text
+        if _permitted(registry, body):
+            return body
+    raise DispatchError(
+        NOT_FOUND,
+        f"no skill is called {name!r}",
+        hint=f"{list_all} lists them" if _permitted(registry, list_all) else None,
+    )
 
 
 def actions(

@@ -16,6 +16,16 @@ from mcp_dispatch._skill_meaning import (
 from mcp_dispatch.index import MemoryIndex, words
 
 _KEY_RE = re.compile(r"^([A-Za-z][\w-]*):(.*)$")
+PATH = re.compile(r"(?<![\w/])([a-z][a-z0-9_-]*)/([\w-]+)")
+
+
+@dataclass(frozen=True)
+class References:
+    """Names mentioned in a guide, without retaining its body or examples."""
+
+    paths: tuple[tuple[str, str], ...] = ()
+    kinds: tuple[str, ...] = ()
+    guides: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -30,6 +40,7 @@ class Skill:
     #: the paths its example calls name ("search" for a search)
     uses: tuple[str, ...]
     file: Path
+    _references = References()
 
     @property
     def text(self) -> str:

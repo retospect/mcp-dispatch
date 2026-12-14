@@ -80,7 +80,7 @@ def route(
     path = path.strip()
     if path.endswith("?"):
         return Help(registry.help(path[:-1]))
-    if path == SEARCH_PATH:
+    if path == SEARCH_PATH and SEARCH in registry.tools:
         raise DispatchError(
             BAD_INPUT,
             f"the search is a tool of its own, `{SEARCH}`, not a path of `{tool}`",

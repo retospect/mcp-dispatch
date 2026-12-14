@@ -224,11 +224,20 @@ def _discovery(
     view = scoped(registry, host.visible)
     if example_path and not any(a.path == example_path for a in view.actions()):
         example_path = None
+
+    def inputs(tool: Tool) -> dict[str, Any]:
+        fields = schema(tool, example_path=example_path)
+        if tool.name == SEARCH and not view.suggest_skills:
+            fields["properties"][KIND_KEY]["description"] = (
+                "Restrict the search to one listed kind."
+            )
+        return fields
+
     return [
         types.Tool(
             name=tool.name,
             description=tool.description,
-            inputSchema=schema(tool, example_path=example_path),
+            inputSchema=inputs(tool),
             annotations=tool_annotations(tool, open_world=open_world),
         )
         for tool in listed(view)

@@ -24,6 +24,8 @@ from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError
 
 
 class _Index(Protocol):
+    tools: dict[str, Tool]
+
     @property
     def host_tools(self) -> list[Tool]: ...
 
@@ -247,13 +249,14 @@ def _help_root(registry: _Index, page: Page) -> None:
             f'Search: the `{SEARCH}` tool searches all of them, {SEARCH} {{"q":'
             f' "<words>"}}; the path "{SEARCH_PATH}?" shows its arguments.'
         )
+    search_hint = f" `{SEARCH}` takes no path." if SEARCH in registry.tools else ""
     page.prose(
         "",
         'A call is one tool and one JSON object: "path" is "<package>/<action>",'
         " every other key is an argument of that action.",
         "Tools: "
         + ", ".join(f"`{t.name}` ({_does(t)})" for t in registry.host_tools)
-        + f". Each action goes through one of them. `{SEARCH}` takes no path.",
+        + f". Each action goes through one of them.{search_hint}",
         f'Several calls at once: {{"{CALLS_KEY}": [{{...}}, {{...}}]}} holds up to'
         f" {MAX_CALLS} calls for one tool. Each runs on its own and all are"
         " answered together.",

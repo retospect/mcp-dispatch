@@ -2,13 +2,17 @@
 
 import inspect
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from dataclasses import replace
 from threading import Barrier, Event
-from typing import get_type_hints
+from typing import Literal, get_type_hints
 
 import pytest
 
 from mcp_dispatch import (
+    CREATE,
     GET,
+    SEARCH,
     Dispatch,
     Host,
     Outcome,
@@ -16,10 +20,12 @@ from mcp_dispatch import (
     Registry,
     RegistryOptions,
     action,
+    searches,
 )
 from mcp_dispatch import registry as registry_module
+from mcp_dispatch._execution import local_host
 from mcp_dispatch.check import integrity
-from tests.helpers import Point
+from tests.helpers import Point, shipping, write_skill
 
 
 def test_registry_owns_the_defaults_for_every_forwarded_option():
@@ -150,3 +156,123 @@ def test_visibility_requires_an_explicit_true_at_discovery_and_resolution(answer
         )
         (result,) = host.execute(GET, {"path": "note/read"}, host=policy)
         assert result.status == "refused" and result.error == "NotFound"
+
+
+def test_scoped_help_and_bad_arguments_hide_references_without_changing_validation():
+    """Literal choices, defaults and diagnostic signatures use the same policy."""
+
+    class Vault(Plugin):
+        @action(CREATE)
+        def add(self, call):
+            pytest.fail("hidden write")
+
+    class Public(Plugin):
+        @action(GET)
+        def describe(
+            self, call, *, key: Literal["vault/add", "public/describe"] = "vault/add"
+        ):
+            return "default" if key == "vault/add" else "explicit"
+
+    dispatch = Dispatch()
+    dispatch.add("vault", Vault)
+    dispatch.add("public", Public)
+    policy = request(lambda tool, path: path != "vault/add")
+    calls = [
+        {"path": "public/describe?"},
+        {"path": "public/describe/key?"},
+        {"path": "public/describe/wrong?"},
+        {"path": "public/describe", "key": "wrong"},
+        {"path": "public/describe"},
+        {"path": "public/describe", "key": "public/describe"},
+    ]
+    rows = dispatch.execute(GET, {"calls": calls}, host=policy)
+    assert [r.status for r in rows] == [
+        "read",
+        "read",
+        "refused",
+        "refused",
+        "read",
+        "read",
+    ]
+    assert all("vault/add" not in str(r.payload) for r in rows)
+    assert rows[-2].payload == "default" and rows[-1].payload == "explicit"
+    assert "vault/add" in dispatch.registry.help("public/describe")
+
+
+def test_hidden_search_is_absent_from_root_help_and_wrong_tool_suggestions():
+    """The help page and repair hint cannot advertise a denied tool."""
+    dispatch = Dispatch()
+    policy = request(lambda tool, path: tool != SEARCH)
+    listing, bad = dispatch.execute(
+        GET, {"calls": [{"path": "?"}, {"path": "search"}]}, host=policy
+    )
+    assert listing.status == "read" and "search" not in str(listing.payload)
+    assert bad.status == "refused" and "send search" not in str(bad.payload)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Remember vault/add after reading.",
+        'search {"t":"private","q":"example"}',
+        'get {"path":"skill/get","name":"private-guide"}',
+    ],
+)
+def test_the_guide_reader_filters_current_prose_searches_and_skill_links(
+    tmp_path, body
+):
+    """A later change to guide text cannot escape the request's visibility policy."""
+
+    class Vault(Plugin):
+        @action(CREATE)
+        def add(self, call):
+            pytest.fail("example ran")
+
+        @searches(kinds=["private"])
+        def find(self, call, *, q: str):
+            pytest.fail("search ran")
+
+    dispatch = Dispatch(skill_search="words")
+    write_skill(tmp_path, "open")
+    write_skill(tmp_path, "linked", body=body)
+    write_skill(tmp_path, "private-guide")
+    dispatch.add("vault", Vault)
+    dispatch.add("notes", shipping(Plugin, tmp_path))
+    full = local_host(lambda: nullcontext(None))
+    limited = replace(
+        full,
+        visible=lambda tool, path: (
+            not path.startswith("vault/") and path != "notes/private-guide"
+        ),
+    )
+    (listing,) = dispatch.execute(GET, {"path": "skill/list"}, host=limited)
+    assert listing.status == "read" and "open" in str(listing.payload)
+    assert "linked" not in str(listing.payload)
+    (all_guides,) = dispatch.execute(GET, {"path": "skill/list"}, host=full)
+    assert "linked" in str(all_guides.payload)
+    args = {"path": "skill/get", "name": "open"}
+    (first,) = dispatch.execute(GET, args, host=limited)
+    assert first.status == "read"
+    write_skill(tmp_path, "open", body=body)
+    (hidden,) = dispatch.execute(GET, args, host=limited)
+    assert hidden.status == "refused" and hidden.error == "NotFound"
+    assert body not in str(hidden.payload)
+    (shown,) = dispatch.execute(GET, args, host=full)
+    assert shown.status == "read" and shown.payload == body
+
+
+def test_a_denied_skill_list_cannot_appear_in_a_lookup_or_search_hint(tmp_path):
+    """The guide search and individual reader remain usable without listing."""
+    write_skill(tmp_path, "open")
+    dispatch = Dispatch(skill_search="words")
+    dispatch.add("notes", shipping(Plugin, tmp_path))
+    policy = replace(
+        local_host(lambda: nullcontext(None)),
+        visible=lambda tool, path: path != "skill/list",
+    )
+    (unknown,) = dispatch.execute(
+        GET, {"path": "skill/get", "name": "absent"}, host=policy
+    )
+    (empty,) = dispatch.execute(SEARCH, {"q": "unrelated", "t": "skill"}, host=policy)
+    assert unknown.status == "refused" and "skill/list" not in str(unknown.payload)
+    assert empty.status == "read" and empty.payload == "No skill matches."
