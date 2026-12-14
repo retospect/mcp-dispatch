@@ -137,7 +137,8 @@ def _worker_host(host: Host, cancelled: type[BaseException]) -> Host:
 
     def authorize(bound: Bound) -> None:
         check: Callable[[Bound], object] = host.authorize
-        _complete(check(bound))
+        if _complete(check(bound)) is not None:
+            raise TypeError("authorize must return None or raise DispatchError.")
 
     def run(bound: Bound) -> Outcome:
         try:

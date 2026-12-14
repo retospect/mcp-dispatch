@@ -349,3 +349,15 @@ def test_policy_configuration_failure_is_fail_closed_for_the_whole_batch(dispatc
         assert all(
             r.status == "refused" and "sensitive info" not in r.payload for r in rows
         )
+
+
+def test_an_async_or_false_policy_cannot_accidentally_authorize_a_write(dispatch):
+    """The synchronous contract must receive an actual authorization decision."""
+
+    async def defer(bound):
+        raise DispatchError("Denied", "Do not start this write.")
+
+    for check in (defer, lambda _: False):
+        host = Host(lambda *_: True, check, lambda _: pytest.fail("write started"))
+        (result,) = dispatch.execute(CREATE, write(1), host=host)
+        assert result.status == "refused"

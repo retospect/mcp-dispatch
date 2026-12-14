@@ -124,11 +124,15 @@ markers = [
     "contract: uses a real service, process or network",
 ]
 
+[tool.mcp-dispatch]
+scenarios = "tests.test_scenarios:scenarios"
+
 [tool.mcp-dispatch.standard]
 layers = [
     ["__main__"],
     ["cli"],
     ["check"],
+    ["_scenarios"],
     ["dispatch"],
     ["command", "mcp_tools"],
     ["_render"],
@@ -140,7 +144,7 @@ layers = [
     ["_help", "_skill_files"],
     ["_batch", "_guide"],
     ["_reflection", "calltext", "index"],
-    ["_request", "_skill_meaning", "_tags", "docs", "errors", "lenient", "tables", "trials"],
+    ["_guides", "_request", "_skill_meaning", "_tags", "docs", "errors", "lenient", "tables", "trials"],
     ["standard"],
     ["standard._controller"],
     ["standard._mutation"],
@@ -159,12 +163,14 @@ sources = [
     "src/mcp_dispatch/_binding.py",
     "src/mcp_dispatch/_execution.py",
     "src/mcp_dispatch/_guide.py",
+    "src/mcp_dispatch/_guides.py",
     "src/mcp_dispatch/_help.py",
     "src/mcp_dispatch/_invocation.py",
     "src/mcp_dispatch/_reflection.py",
     "src/mcp_dispatch/_registration.py",
     "src/mcp_dispatch/_render.py",
     "src/mcp_dispatch/_request.py",
+    "src/mcp_dispatch/_scenarios.py",
     "src/mcp_dispatch/_scope.py",
     "src/mcp_dispatch/_skill_files.py",
     "src/mcp_dispatch/_skill_meaning.py",
@@ -198,6 +204,7 @@ tests = [
     "tests/test_doc_limit.py",
     "tests/test_execution.py",
     "tests/test_functions.py",
+    "tests/test_guide_topics.py",
     "tests/test_guides.py",
     "tests/test_host_skill.py",
     "tests/test_index.py",
@@ -207,6 +214,7 @@ tests = [
     "tests/test_registry.py",
     "tests/test_registry_options.py",
     "tests/test_registry_skills.py",
+    "tests/test_scenarios.py",
     "tests/test_skill_meaning.py",
     "tests/test_skill_relevance.py",
     "tests/test_skills.py",

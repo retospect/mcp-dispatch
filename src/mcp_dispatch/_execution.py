@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from inspect import iscoroutine
 from typing import Any
 from uuid import uuid4
 
@@ -121,7 +122,12 @@ def _authorize(item: Bound | Outcome, host: Host) -> Bound | Outcome:
         return item
     try:
         for target in (item, *item.others):
-            host.authorize(target)
+            check: Callable[[Bound], object] = host.authorize
+            decision = check(target)
+            if iscoroutine(decision):
+                decision.close()
+            if decision is not None:
+                raise TypeError("authorize must return None or raise DispatchError.")
     except DispatchError as exc:
         return _refused(exc)
     except Exception:
@@ -134,6 +140,8 @@ def _run(host: Host, bound: Bound) -> Outcome:
     write = bound.tool.writes
     try:
         result = host.run(bound)
+        if iscoroutine(result):
+            result.close()
         if isinstance(result, Outcome):
             if result.status in ("refused", "failed", "committed" if write else "read"):
                 return result
