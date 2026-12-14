@@ -7,7 +7,6 @@ import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
 
 from mcp_dispatch._skill_meaning import (
     UNASKED_SIMILARITY,
@@ -161,19 +160,6 @@ class _SkillSearch:
                 >= 2
             ]
         return [skill for skill, _ in found], "" if self.words_only else _FALLBACK
-
-
-class Registry(Protocol):
-    """What plugins use to find guides on their host."""
-
-    index: MemoryIndex
-    read_tool: str
-    _skill_search: _SkillSearch
-
-    @property
-    def skills(self) -> dict[str, Skill]: ...
-
-    def best_skills(self, q: str, limit: int = 2) -> list[Skill]: ...
 
 
 # Preserve the original import path for serialization after dataclass processing.

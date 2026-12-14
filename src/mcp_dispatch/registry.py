@@ -25,15 +25,16 @@ from dataclasses import dataclass
 from importlib.metadata import entry_points
 from itertools import groupby as groupby
 from pathlib import Path as Path
+from types import ModuleType
 from typing import Any, Literal
 
 from pydantic import TypeAdapter as TypeAdapter
 from pydantic import ValidationError as ValidationError
 
 from mcp_dispatch import _batch, _binding, _help, _reflection, _registration
+from mcp_dispatch import _skill_files as skill_files
 from mcp_dispatch import calltext as calltext
 from mcp_dispatch import lenient as lenient
-from mcp_dispatch import skills as skill_files
 from mcp_dispatch import tables as tables
 from mcp_dispatch._batch import Batch as Batch
 from mcp_dispatch._batch import failed as failed
@@ -41,6 +42,7 @@ from mcp_dispatch._batch import label as label
 from mcp_dispatch._batch import repaired as repaired
 from mcp_dispatch._batch import report as report
 from mcp_dispatch._binding import Help as Help
+from mcp_dispatch._guide import KIND, Skill, _SkillSearch
 from mcp_dispatch._reflection import CALL as CALL
 from mcp_dispatch._reflection import CALLS_KEY as CALLS_KEY
 from mcp_dispatch._reflection import KIND_KEY as KIND_KEY
@@ -52,28 +54,68 @@ from mcp_dispatch._reflection import SEARCH_PATH as SEARCH_PATH
 from mcp_dispatch._reflection import Action as Action
 from mcp_dispatch._reflection import Param as Param
 from mcp_dispatch._reflection import sorted_by_name as sorted_by_name
+from mcp_dispatch._tags import SEARCH, Tool
+from mcp_dispatch._tags import SEARCH_DESCRIPTION as SEARCH_DESCRIPTION
+from mcp_dispatch._tags import TAG_ATTR as TAG_ATTR
+from mcp_dispatch._tags import Tag as Tag
+from mcp_dispatch._tags import standard_tools as standard_tools
 from mcp_dispatch.docs import Doc as Doc
 from mcp_dispatch.docs import parse as parse
 from mcp_dispatch.errors import BAD_INPUT as BAD_INPUT
 from mcp_dispatch.errors import NOT_FOUND, UNAVAILABLE, DispatchError
 from mcp_dispatch.errors import PluginError as PluginError
 from mcp_dispatch.index import MemoryIndex
-from mcp_dispatch.skills import Skill
-from mcp_dispatch.tags import (
-    SEARCH,
-    Plugin,
-    Tool,
-)
-from mcp_dispatch.tags import SEARCH_DESCRIPTION as SEARCH_DESCRIPTION
-from mcp_dispatch.tags import TAG_ATTR as TAG_ATTR
-from mcp_dispatch.tags import Tag as Tag
-from mcp_dispatch.tags import standard_tools as standard_tools
 
 log = logging.getLogger("mcp_dispatch")
 
 #: the entry point group plugins are found under unless the host names its own
 GROUP = "mcp_dispatch.plugins"
 SKILL_PACKAGE = "skill"
+
+
+class Plugin:
+    """Parent of every plugin: a namespace for a package's actions.
+
+    One instance is made when the host starts and serves every caller, so it
+    holds nothing about any call. ``registry`` is the registry it was
+    registered with. Skills are markdown files in ``skills/`` beside the
+    module that defines the class.
+
+    An action is a tagged method of the class, ``def name(self, call, *,
+    ...)``, or a tagged function of a module the class names in ``modules``,
+    ``def name(call, *, ...)``. The tag marks a function and changes nothing
+    else: a test calls it as the dispatcher does. Only functions a module
+    defines itself are taken, not those it imports.
+    """
+
+    __module__ = "mcp_dispatch.tags"
+    registry: Registry
+    #: the modules whose tagged functions are this package's actions
+    modules: Sequence[ModuleType] = ()
+
+    @classmethod
+    def skills_dir(cls) -> Path | None:
+        """Return the directory of skill files beside the plugin, if present."""
+        try:
+            found = Path(inspect.getfile(cls)).parent / "skills"
+        except (TypeError, OSError):
+            return None  # a class that no file defines has no skills beside it
+        return found if found.is_dir() else None
+
+
+def skills_plugin(read: str) -> type[Plugin]:
+    """The skill package of a host whose reading tool is called ``read``."""
+
+    class Skills(Plugin):
+        """How-to guides: which calls to make for a task, in which order, and why."""
+
+        __module__ = "mcp_dispatch.skills"
+        list, get, search = skill_files.actions(read)
+
+    return Skills
+
+
+skills_plugin.__module__ = "mcp_dispatch.skills"
 
 
 @dataclass(frozen=True)
@@ -139,23 +181,14 @@ class Bound:
 
 
 class Registry:
-    """The host's tools, the packages installed here, their actions and their
-    skills.
+    """The host's tools, installed plugin packages and their skills.
 
-    ``tools`` is the host's list, in the order a client sees them; left out,
-    the standard set (``standard_tools()``). The ``search`` tool is added to
-    it: ``search`` replaces what a client is told about it. The skill package
-    is registered at once, its two actions under the first tool that only
-    reads. ``builtin_skills=False`` leaves it out, so that a host can register
-    a package of its own called ``skill``; ``skills`` then holds only what
-    plugins ship. ``doc_limit`` is how many characters the check lets an
-    action's docstring have; left out, ``check.MAX_DOC``.
-
-    A plugin's skills are read from the headers of its skill files when it
-    is registered. A skill that cannot be read is left out, with a line in
-    the log, and what is wrong with it is kept in ``skill_problems``, which
-    the check prints.
-    Set ``skill_search="words"`` to match guides by shared words without loading the model.
+    The registry adds search to ``tools`` and uses ``search`` as its description.
+    By default the first read tool serves the built-in skill package. A host
+    that provides its own can pass ``builtin_skills=False``. Set
+    ``skill_search="words"`` to match guides without loading a model.
+    The check reports unreadable skills in ``skill_problems`` and limits
+    action docstrings to ``doc_limit`` characters (default ``check.MAX_DOC``).
     """
 
     def __init__(
@@ -182,7 +215,7 @@ class Registry:
         #: the store in memory behind the one search (index.py): the how-to
         #: guides are its first kind
         self.index = MemoryIndex(skill_search)
-        self._skill_search = skill_files._SkillSearch(self.index)
+        self._skill_search = _SkillSearch(self.index)
         self.skill_problems: list[str] = []
         self.tools, self.read_tool = _registration.tools(tools, search)
         self._packages: dict[str, Package] = {}
@@ -196,7 +229,7 @@ class Registry:
         # calls come in on several threads: a package is loaded once
         self._loading = threading.RLock()
         if builtin_skills:
-            self.register(SKILL_PACKAGE, skill_files.skills_plugin(self.read_tool))
+            self.register(SKILL_PACKAGE, skills_plugin(self.read_tool))
 
     @property
     def packages(self) -> dict[str, Package]:
@@ -403,7 +436,7 @@ class Registry:
         if not skills or not self._skill_search.words_only:
             return bound
         if len(bound) == 1:
-            skills[0].params[KIND_KEY] = skill_files.KIND
+            skills[0].params[KIND_KEY] = KIND
         elif not self._skill_search.matches(
             self.skills.values(), q if isinstance(q, str) else "", beside=True
         )[0]:

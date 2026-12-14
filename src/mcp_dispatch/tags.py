@@ -15,11 +15,16 @@ there.
 
 from __future__ import annotations
 
-import inspect
-from collections.abc import Sequence
-from pathlib import Path
-from types import ModuleType
-from typing import TYPE_CHECKING
+import inspect as inspect
+from collections.abc import Callable as Callable
+from collections.abc import Mapping as Mapping
+from collections.abc import Sequence as Sequence
+from dataclasses import dataclass as dataclass
+from pathlib import Path as Path
+from types import ModuleType as ModuleType
+from typing import TYPE_CHECKING as TYPE_CHECKING
+from typing import Any as Any
+from typing import TypeVar as TypeVar
 
 from mcp_dispatch._tags import CREATE as CREATE
 from mcp_dispatch._tags import DESTROY as DESTROY
@@ -35,35 +40,5 @@ from mcp_dispatch._tags import Tool as Tool
 from mcp_dispatch._tags import action as action
 from mcp_dispatch._tags import searches as searches
 from mcp_dispatch._tags import standard_tools as standard_tools
-
-if TYPE_CHECKING:
-    from mcp_dispatch._guide import Registry
-
-
-class Plugin:
-    """Parent of every plugin: a namespace for a package's actions.
-
-    One instance is made when the host starts and serves every caller, so it
-    holds nothing about any call. ``registry`` is the registry it was
-    registered with. Skills are markdown files in ``skills/`` beside the
-    module that defines the class.
-
-    An action is a tagged method of the class, ``def name(self, call, *,
-    ...)``, or a tagged function of a module the class names in ``modules``,
-    ``def name(call, *, ...)``. The tag marks a function and changes nothing
-    else: a test calls it as the dispatcher does. Only functions a module
-    defines itself are taken, not those it imports.
-    """
-
-    registry: Registry
-    #: the modules whose tagged functions are this package's actions
-    modules: Sequence[ModuleType] = ()
-
-    @classmethod
-    def skills_dir(cls) -> Path | None:
-        """Return the directory of skill files beside the plugin, if present."""
-        try:
-            found = Path(inspect.getfile(cls)).parent / "skills"
-        except (TypeError, OSError):
-            return None  # a class that no file defines has no skills beside it
-        return found if found.is_dir() else None
+from mcp_dispatch.registry import Plugin as Plugin
+from mcp_dispatch.registry import Registry as Registry

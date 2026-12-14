@@ -6,7 +6,7 @@ import datetime
 import enum
 import json
 from collections.abc import AsyncIterator, Callable
-from typing import Any, Literal
+from typing import Any, Literal, assert_type, get_type_hints
 
 import pytest
 
@@ -150,6 +150,23 @@ def refused(registry: Registry, tool: str, arguments: dict) -> DispatchError:
         registry.resolve(tool, arguments)
     assert CALLS == []  # a refused call reaches no function
     return caught.value
+
+
+def test_a_plugin_can_use_the_full_registry_that_registered_it() -> None:
+    """The runtime and the public type must agree on the concrete registry."""
+
+    class Reader(Plugin):
+        def host(self) -> Registry:
+            return self.registry
+
+    host = Registry()
+    plugin = host.register("reader", Reader).plugin
+    assert isinstance(plugin, Reader)
+    assert plugin.host() is host
+    assert_type(plugin.registry, Registry)
+    assert plugin.registry.package("reader").plugin is plugin
+    assert plugin.registry.resolve(GET, {"path": "?"}) == Help(host.help(""))
+    assert get_type_hints(Plugin)["registry"] is Registry
 
 
 def test_a_path_calls_the_function_with_flat_arguments(registry):

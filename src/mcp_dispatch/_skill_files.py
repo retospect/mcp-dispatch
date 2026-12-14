@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from mcp_dispatch import calltext
-from mcp_dispatch._guide import UNASKED, Registry, Skill, split
-from mcp_dispatch._tags import SEARCH
+from mcp_dispatch._guide import KIND, UNASKED, Skill, _SkillSearch, split
+from mcp_dispatch._tags import SEARCH, action, searches
 from mcp_dispatch.calltext import _scan
 from mcp_dispatch.errors import NOT_FOUND, DispatchError
 
@@ -153,8 +153,39 @@ Example:
 """
 
 
+_SEARCH_DOC = """Find how-to guides for a task described in your own words.
+
+        Args:
+            q: The task in plain words, e.g. "share a hub with a colleague".
+            t: Ask for the guides alone, e.g. "skill". Left out, everything
+                installed is searched, and up to three closely matching guides
+                are shown alongside other results.
+            limit: How many guides at most, e.g. 3.
+
+        Returns:
+            The best matches, one line each: name, package, title and what
+            the guide is for.
+
+        Example:
+            search {"t": "skill", "q": "share a hub with a colleague"}
+        """
+
+
+class _GuideHost(Protocol):
+    read_tool: str
+    _skill_search: _SkillSearch
+
+    @property
+    def skills(self) -> dict[str, Skill]: ...
+
+
+class _Reader(Protocol):
+    @property
+    def registry(self) -> _GuideHost: ...
+
+
 def _guide_answer(
-    registry: Registry,
+    registry: _GuideHost,
     q: str,
     t: str | None = None,
     limit: int = 5,
@@ -192,7 +223,7 @@ def _guide_answer(
     return "\n".join(lines)
 
 
-def _skill_text(registry: Registry, name: str, list_all: str) -> str:
+def _skill_text(registry: _GuideHost, name: str, list_all: str) -> str:
     skill = registry.skills.get(name.strip().lower())
     if skill is None:
         raise DispatchError(
@@ -201,6 +232,39 @@ def _skill_text(registry: Registry, name: str, list_all: str) -> str:
             hint=f"{list_all} lists them",
         )
     return skill.text
+
+
+def actions(
+    read: str,
+) -> tuple[Callable[..., str], Callable[..., str], Callable[..., str]]:
+    """Bind the host's reading tool in the tags, examples and next steps."""
+    get_one = calltext.render(read, {"path": "skill/get", "name": "<name>"})
+    read_one = f"next: {get_one} reads one"
+    list_all = calltext.render(read, {"path": "skill/list"})
+
+    @action(read)
+    def list(self: _Reader, call: Any) -> str:
+        skills = self.registry.skills
+        if not skills:
+            return "No skills are installed here."
+        return "\n".join([*(line(s) for s in skills.values()), read_one])
+
+    list.__doc__ = _LIST_DOC.format(read=read)
+
+    @action(read)
+    def get(self: _Reader, call: Any, *, name: str) -> str:
+        return _skill_text(self.registry, name, list_all)
+
+    get.__doc__ = _GET_DOC.format(read=read)
+
+    @searches(kinds=[KIND])
+    def search(
+        self: _Reader, call: Any, *, q: str, t: str | None = None, limit: int = 5
+    ) -> str:
+        return _guide_answer(self.registry, q, t, limit)
+
+    search.__doc__ = _SEARCH_DOC
+    return list, get, search
 
 
 # Retain the public import path when callers serialize these functions.
