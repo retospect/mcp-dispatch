@@ -20,7 +20,7 @@ from collections.abc import Iterable, Iterator
 from functools import lru_cache
 from typing import Any, NamedTuple
 
-from mcp_dispatch.tags import CREATE, DESTROY, GET, SEARCH, SHARE
+from mcp_dispatch._tags import CREATE, DESTROY, GET, SEARCH, SHARE
 
 #: the tools whose calls are looked for in a text unless it is told which
 STANDARD_NAMES = (GET, CREATE, DESTROY, SHARE, SEARCH)

@@ -8,8 +8,8 @@ from typing import Any
 
 from mcp_dispatch import lenient
 from mcp_dispatch._reflection import CALLS_KEY, MAX_CALLS, PATH_KEY, SEARCH_PATH
+from mcp_dispatch._tags import SEARCH
 from mcp_dispatch.errors import BAD_INPUT, DispatchError
-from mcp_dispatch.tags import SEARCH
 
 
 @dataclass(frozen=True)

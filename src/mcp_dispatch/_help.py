@@ -18,9 +18,9 @@ from mcp_dispatch._reflection import (
     Param,
     sorted_by_name,
 )
+from mcp_dispatch._tags import SEARCH, Tool
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError
 from mcp_dispatch.skills import Skill
-from mcp_dispatch.tags import SEARCH, Tool
 
 
 class _Index(Protocol):
