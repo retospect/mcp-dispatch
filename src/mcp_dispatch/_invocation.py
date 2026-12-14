@@ -47,15 +47,24 @@ class Operation:
 
     action: Action
     tool: Tool
-    values: dict[str, Any]
+    values: dict[str, Any] | BaseModel
     repairs: tuple[str, ...]
     beside: Callable[..., str] | None
 
     def view(self) -> Mapping[str, Any]:
+        if isinstance(self.values, BaseModel):
+            return MappingProxyType(
+                {
+                    p.name: _freeze(getattr(self.values, p.name))
+                    for p in self.action.params
+                }
+            )
         return MappingProxyType({k: _freeze(v) for k, v in self.values.items()})
 
     def invoke(self, call: Any) -> object:
         positional = _binding.handed(self.action, call)
+        if isinstance(self.values, BaseModel):
+            return self.action.fn(*positional, self.values)
         return self.action.fn(*positional, **deepcopy(self.values))
 
 
@@ -82,7 +91,7 @@ def together(operations: tuple[Operation, ...], call: Any) -> str:
     """Score optional guides at execution, after all providers were approved."""
     answers = []
     for one in operations:
-        if one.beside is not None:
+        if one.beside is not None and isinstance(one.values, dict):
             said = one.beside(**one.values)
             if not said:
                 continue

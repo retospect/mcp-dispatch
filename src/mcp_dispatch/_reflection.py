@@ -7,12 +7,13 @@ import json
 import math
 import typing
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import ModuleType
 from typing import Any, Protocol
 
-from pydantic import TypeAdapter
+from pydantic import BaseModel, TypeAdapter
 
+from mcp_dispatch import _request
 from mcp_dispatch._tags import SEARCH, TAG_ATTR, Tag, Tool
 from mcp_dispatch.docs import Doc, parse
 
@@ -44,14 +45,15 @@ class Param:
     #: as it is written in JSON, which is how help and a hint show it;
     #: _REQUIRED when the parameter has none
     default: Any
-    text: str  # its line of the docstring's Args section
+    text: str  # the description from Args or the model field
+    typed: bool = False
 
     @property
     def required(self) -> bool:
         return self.default is _REQUIRED
 
     def type_text(self) -> str:
-        return _type_text(self.adapter.json_schema())
+        return _type_text(self.adapter.json_schema(), self.typed)
 
 
 @dataclass(frozen=True)
@@ -99,6 +101,13 @@ class Action:
         return f"{self.path}({', '.join(parts)})"
 
 
+@dataclass(frozen=True)
+class TypedAction(Action):
+    """The model selected by the original handler, also used in scoped copies."""
+
+    model: type[BaseModel] = field(kw_only=True)
+
+
 class PackageView(Protocol):
     """The package details needed to route calls and render help."""
 
@@ -119,18 +128,22 @@ class _Plugin(Protocol):
     modules: Sequence[ModuleType]
 
 
-def _type_text(schema: Mapping[str, Any]) -> str:
+def _type_text(schema: Mapping[str, Any], typed: bool) -> str:
     """A parameter's type in a few words, from its JSON schema."""
     if "enum" in schema:
         return "one of " + ", ".join(json.dumps(v) for v in schema["enum"])
     if "const" in schema:
         return json.dumps(schema["const"])
     if "anyOf" in schema:
-        options = [_type_text(s) for s in schema["anyOf"] if s.get("type") != "null"]
+        options = [
+            _type_text(s, typed)
+            for s in schema["anyOf"]
+            if typed or s.get("type") != "null"
+        ]
         return " or ".join(dict.fromkeys(options))
     kind = schema.get("type", "any")
     if kind == "array":
-        return f"list of {_type_text(schema.get('items', {}))}"
+        kind = f"list of {_type_text(schema.get('items', {}), typed)}"
     bounds = [
         f"{word} {schema[key]}"
         for key, word in (
@@ -141,6 +154,19 @@ def _type_text(schema: Mapping[str, Any]) -> str:
         )
         if key in schema
     ]
+    if typed:
+        bounds.extend(
+            f"{key} {schema[key]}"
+            for key in (
+                "minLength",
+                "maxLength",
+                "pattern",
+                "minItems",
+                "maxItems",
+                "multipleOf",
+            )
+            if key in schema
+        )
     return f"{kind}, {', '.join(bounds)}" if bounds else str(kind)
 
 
@@ -234,6 +260,44 @@ def _parameter(
     return Param(p.name, adapter, default, doc.args.get(p.name, ""))
 
 
+def _parameters(
+    where: str, declared: list[inspect.Parameter], hints: dict[str, Any], doc: Doc
+) -> tuple[tuple[str, ...], tuple[Param, ...]]:
+    hands: list[str] = []
+    params = []
+    for p in declared:
+        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
+            raise TypeError(f"{where}: {p.name} must be a named parameter")
+        if p.kind is not p.KEYWORD_ONLY:
+            # before the `*`: the host's. One that the docstring describes as
+            # an argument was meant to stand after it
+            if p.name != CALL and p.name in doc.args:
+                name = where.rpartition("/")[2]
+                raise TypeError(
+                    f"{where}: {p.name} stands before the `*`, where the host"
+                    " hands things over; an argument of the call stands after"
+                    f" it: def {name}({', '.join([*hands, '*', p.name])}, ...)"
+                )
+            hands.append(p.name)
+            continue
+        params.append(_parameter(where, p, hints, doc))
+    return tuple(hands), tuple(params)
+
+
+def _fields(where: str, model: type[BaseModel], doc: Doc) -> tuple[Param, ...]:
+    if doc.args:
+        raise TypeError(
+            f"{where}: describe request fields on the model and remove Args:"
+        )
+    params = []
+    for name, info in model.model_fields.items():
+        if name in RESERVED:
+            raise TypeError(f"{where}: no parameter may be called {name!r}")
+        adapter, default, text = _request.describe(f"{where}.{name}", info)
+        params.append(Param(name, adapter, default, text, typed=True))
+    return tuple(params)
+
+
 def _reflect(
     package: str, name: str, fn: Callable[..., Any], tag: Tag, owner: Any = None
 ) -> Action:
@@ -252,33 +316,32 @@ def _reflect(
     declared = list(inspect.signature(fn).parameters.values())
     hints = typing.get_type_hints(fn, include_extras=True)
     doc = parse(fn.__doc__)
-    hands: list[str] = []
-    params = []
-    for p in declared:
-        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
-            raise TypeError(f"{where}: {p.name} must be a named parameter")
-        if p.kind is not p.KEYWORD_ONLY:
-            # before the `*`: the host's. One that the docstring describes as
-            # an argument was meant to stand after it
-            if p.name != CALL and p.name in doc.args:
-                raise TypeError(
-                    f"{where}: {p.name} stands before the `*`, where the host"
-                    " hands things over; an argument of the call stands after"
-                    f" it: def {name}({', '.join([*hands, '*', p.name])}, ...)"
-                )
-            hands.append(p.name)
-            continue
-        params.append(_parameter(where, p, hints, doc))
+    model = _request.model_for(where, declared, hints)
+    if model is not None:
+        params = _fields(where, model, doc)
+        return TypedAction(
+            package,
+            name,
+            tag.tool,
+            tag.kinds,
+            fn,
+            params,
+            doc,
+            search=tag.search,
+            owner=owner,
+            model=model,
+        )
+    hands, params = _parameters(where, declared, hints, doc)
     return Action(
         package,
         name,
         tag.tool,
         tag.kinds,
         fn,
-        tuple(params),
+        params,
         doc,
         search=tag.search,
-        hands=tuple(hands),
+        hands=hands,
         owner=owner,
     )
 

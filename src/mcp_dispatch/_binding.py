@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from mcp_dispatch import calltext, lenient
 from mcp_dispatch._guide import Skill
@@ -22,6 +22,7 @@ from mcp_dispatch._reflection import (
     Action,
     PackageView,
     Param,
+    TypedAction,
     sorted_by_name,
 )
 from mcp_dispatch._tags import SEARCH, Tool
@@ -183,9 +184,29 @@ def for_kind(
     return chosen
 
 
+def _request(action: TypedAction, args: Mapping[str, Any]) -> BaseModel:
+    """Keep unknown-key rejection independent of the model's extra policy."""
+    known = {p.name for p in action.params}
+    problems = [f"unknown argument `{name}`" for name in args if name not in known]
+    if not problems:
+        try:
+            return action.model.model_validate(args)
+        except ValidationError as exc:
+            for error in exc.errors(include_url=False):
+                name = ".".join(str(item) for item in error["loc"]) or "request"
+                problems.append(f"`{name}`: {error['msg']}")
+    raise DispatchError(
+        BAD_INPUT,
+        f"{action.path}: " + "; ".join(problems),
+        hint=f'{action.signature()}; the path "{action.path}?" explains them',
+    )
+
+
 def arguments(
     action: Action, args: Mapping[str, Any]
-) -> tuple[dict[str, Any], tuple[str, ...]]:
+) -> tuple[dict[str, Any] | BaseModel, tuple[str, ...]]:
+    if isinstance(action, TypedAction):
+        return _request(action, args), ()
     known = {p.name: p for p in action.params}
     problems = [f"unknown argument `{name}`" for name in args if name not in known]
     out: dict[str, Any] = {}

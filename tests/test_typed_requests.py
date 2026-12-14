@@ -1,0 +1,305 @@
+"""A request model supplies the flat input contract for actions and searches."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from types import ModuleType
+from typing import Any, ClassVar, Literal, Self
+
+import pytest
+from pydantic import BaseModel, Field, RootModel, model_validator
+
+from mcp_dispatch import (
+    CREATE,
+    GET,
+    Bound,
+    DispatchError,
+    Plugin,
+    Registry,
+    action,
+    searches,
+)
+from mcp_dispatch.check import action_problems, integrity
+
+
+class Edit(BaseModel):
+    seen: ClassVar[list[Edit]] = []
+    old: str = Field(min_length=1, description="Unique passage.", examples=["red"])
+    new: str = Field(description="Replacement text.", examples=["blue", ""])
+    rev: int | None = Field(None, ge=1, description="Revision.", examples=[2])
+    mode: Literal["one", "all"] = Field("one", description="Matches to change.")
+
+    @model_validator(mode="after")
+    def different(self) -> Self:
+        type(self).seen.append(self)
+        if self.old == self.new:
+            raise ValueError("Choose different text")
+        return self
+
+
+class Query(BaseModel):
+    q: str = Field(description="Words to find.", examples=["sun"])
+    t: str | None = Field(None, description="Kind.", examples=["note"])
+
+
+class Notes(Plugin):
+    """Edit and find notes."""
+
+    @action(CREATE)
+    def edit(self, call: list[Edit], request: Edit) -> str:
+        """Replace one passage.
+
+        Returns:
+            The new text.
+
+        Example:
+            create {"path":"notes/edit","old":"red","new":"blue"}
+        """
+        call.append(request)
+        return request.new
+
+    @searches(kinds=["note"])
+    def find(self, call: Any, request: Query) -> str:
+        """Find a note.
+
+        Returns:
+            The query and its kind.
+
+        Example:
+            search {"t":"note","q":"sun"}
+        """
+        return f"{request.t} {request.q}"
+
+
+@pytest.fixture
+def notes() -> Registry:
+    registry = Registry()
+    registry.register("notes", Notes)
+    Edit.seen.clear()
+    return registry
+
+
+def test_the_validated_request_reaches_the_handler_once(notes: Registry) -> None:
+    """The host sees defaults and the original supplied names separately."""
+    edits: list[Edit] = []
+    first = notes.resolve(CREATE, {"path": "notes/edit", "old": "a", "new": ""})
+    assert isinstance(first, Bound)
+    assert first.supplied == {"old", "new"}
+    assert first.params == {"old": "a", "new": "", "rev": None, "mode": "one"}
+    assert len(Edit.seen) == 1
+    assert first.invoke(edits) == ""
+    assert len(Edit.seen) == 1 and edits[0] is Edit.seen[0]
+    assert edits[0].model_fields_set == first.supplied
+    second = notes.resolve(
+        CREATE, {"path": "notes/edit", "old": "a", "new": "", "rev": None}
+    )
+    assert isinstance(second, Bound) and second.params == first.params
+    assert second.supplied == {"old", "new", "rev"}
+    assert second.run(edits) == ""
+    assert edits[1].model_fields_set == second.supplied
+
+
+def test_help_examples_and_checks_read_the_same_model(notes: Registry) -> None:
+    """Each field has a flat path and its own constraints and examples."""
+    assert "minLength 1" in notes.help("notes/edit/old")
+    assert 'Unique passage. e.g. "red"' in notes.help("notes/edit")
+    assert "at least 1 or null" in notes.help("notes/edit/rev")
+    assert 'one of "one", "all"' in notes.help("notes/edit/mode")
+    assert 'default "one"' in notes.help("notes/edit/mode")
+    assert "required" in notes.help("notes/edit/new")
+    assert "Replacement text." in notes.terminal_help("notes/edit/new", 90)
+    assert "Words to find." in notes.help("search/q")
+    assert not Edit.seen
+    assert not integrity({"notes": Notes}, call=list)
+    entry = notes.action("notes", "edit")
+    doc = replace(entry.doc, example='create {"path":"notes/edit","old":"red"}')
+    assert "new" in action_problems(notes, replace(entry, doc=doc))[0]
+
+
+@pytest.mark.parametrize(
+    ("args", "reason"),
+    [
+        ({"old": "x"}, "new"),
+        ({"old": "x", "new": None}, "new"),
+        ({"old": "", "new": "x"}, "old"),
+        ({"old": "x", "new": "x"}, "Choose different text"),
+        ({"old": "x", "new": "", "rev": 0}, "rev"),
+        ({"old": "a", "new": "b", "extra": 1}, "unknown argument"),
+        ({"request": {"old": "a", "new": "b"}}, "unknown argument"),
+    ],
+)
+def test_invalid_requests_are_refused_at_binding(
+    notes: Registry, args: dict[str, Any], reason: str
+) -> None:
+    """Whole-model rules and unexpected fields are checked before invocation."""
+    with pytest.raises(DispatchError, match=reason) as caught:
+        notes.resolve(CREATE, {"path": "notes/edit", **args})
+    assert caught.value.code == "BadInput"
+    assert caught.value.hint and "notes/edit?" in caught.value.hint
+
+
+def test_typed_search_supports_the_kind_and_an_unqualified_query(
+    notes: Registry,
+) -> None:
+    """The routing key is a field only for providers that accept it."""
+    for args in ({"q": "sun", "t": "note"}, {"q": "sun"}):
+        bound = notes.resolve("search", args)
+        assert isinstance(bound, Bound)
+        assert bound.supplied == args.keys()
+        assert bound.invoke(None) == f"{args.get('t')} sun"
+
+
+def test_replacing_scoped_help_retains_the_model(notes: Registry) -> None:
+    """A visibility projection may change documentation without losing validation."""
+    entry = notes.action("notes", "edit")
+    params = tuple(replace(p, text="") for p in entry.params)
+    scoped = replace(entry, doc=replace(entry.doc, body=""), params=params)
+    bound = notes.bind(scoped, {"old": "a", "new": "b", "rev": "3"})
+    assert bound.params["rev"] == 3
+    assert bound.run([]) == "b"
+    assert len(Edit.seen) == 1
+
+
+def _plugin(function: Any) -> type[Plugin]:
+    module = ModuleType("handlers")
+    function.__name__ = "apply"
+    function.__module__ = module.__name__
+    vars(module)["apply"] = action(GET)(function)
+    return type("Worker", (Plugin,), {"modules": (module,)})
+
+
+def test_typed_module_functions_receive_the_host_context(notes: Registry) -> None:
+    """A plain function has the same flat contract as a plugin method."""
+
+    def handler(call: str, request: Edit) -> str:
+        return call + request.new
+
+    notes.register("worker", _plugin(handler))
+    bound = notes.resolve(GET, {"path": "worker/apply", "old": "a", "new": "b"})
+    assert isinstance(bound, Bound)
+    assert bound.invoke("context: ") == "context: b"
+
+
+class WithAlias(BaseModel):
+    name: str = Field(alias="alternative")
+
+
+class WithInputAlias(BaseModel):
+    name: str = Field(validation_alias="alternative")
+
+
+class Reserved(BaseModel):
+    calls: int
+
+
+class Empty(BaseModel):
+    pass
+
+
+class Dynamic(BaseModel):
+    value: str = Field(default_factory=str)
+
+
+class NotJSON(BaseModel):
+    limit: float = float("inf")
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        WithAlias,
+        WithInputAlias,
+        Reserved,
+        Empty,
+        BaseModel,
+        RootModel[int],
+        Dynamic,
+        NotJSON,
+        str,
+        None,
+    ],
+)
+def test_unsupported_request_declarations_fail_at_registration(model: object) -> None:
+    """Unsupported models and defaults never publish a partial package."""
+
+    def handler(call: Any, request: Any) -> str:
+        return "unused"
+
+    handler.__annotations__["request"] = model
+    registry = Registry()
+    with pytest.raises(TypeError, match="worker/apply"):
+        registry.register("worker", _plugin(handler))
+    assert "worker" not in registry.names()
+
+
+def test_each_action_has_only_one_source_of_arguments() -> None:
+    """Reject ambiguous injection, duplicate documentation and mixed declarations."""
+
+    def mixed(call: Any, request: Edit, *, other: str) -> str:
+        return other
+
+    def multiple(call: Any, request: Edit, other: Query) -> str:
+        return request.new
+
+    def wrong(call: Any, data: Edit) -> str:
+        return data.new
+
+    def keyword(call: Any, *, request: Edit) -> str:
+        return request.new
+
+    def ambiguous(viewer: str, request: Edit) -> str:
+        return viewer
+
+    def repeated(call: Any, request: Edit) -> str:
+        """Edit.
+
+        Args:
+            old: Other text.
+        """
+        return request.old
+
+    for handler in (mixed, multiple, wrong, keyword, ambiguous, repeated):
+        with pytest.raises(TypeError, match="worker/apply"):
+            Registry().register("worker", _plugin(handler))
+
+
+class Undescribed(BaseModel):
+    value: int
+
+
+def test_a_missing_description_is_reported_at_the_model_field() -> None:
+    """A model owns its descriptions even if the handler has no Args section."""
+
+    def handler(call: Any, request: Undescribed) -> str:
+        return str(request.value)
+
+    registry = Registry()
+    registry.register("worker", _plugin(handler))
+    problems = action_problems(registry, registry.action("worker", "apply"))
+    assert any("field `value`" in issue and "model" in issue for issue in problems)
+
+
+class Nested(BaseModel):
+    ids: list[int]
+
+
+class Bulk(BaseModel):
+    changes: list[Nested] = Field(description="Sets of note IDs.")
+
+
+def test_typed_authorization_freezes_nested_normalized_fields() -> None:
+    """The original submission and nested policy views cannot affect execution."""
+
+    def handler(call: Any, request: Bulk) -> str:
+        return str(request.changes[0].ids)
+
+    registry = Registry()
+    registry.register("worker", _plugin(handler))
+    ids = ["1"]
+    bound = registry.resolve(GET, {"path": "worker/apply", "changes": [{"ids": ids}]})
+    assert isinstance(bound, Bound)
+    ids.append("2")
+    with pytest.raises(TypeError):
+        bound.params["changes"][0]["ids"] = ()
+    assert bound.params["changes"][0]["ids"] == (1,)
+    assert bound.invoke(None) == "[1]"

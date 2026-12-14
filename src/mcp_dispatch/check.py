@@ -134,6 +134,12 @@ def _argument_problems(action: Action) -> list[str]:
     where, doc = _where(action), action.doc
     out: list[str] = []
     names = [p.name for p in action.params]
+    if any(p.typed for p in action.params):
+        return [
+            f"{where}: describe the field `{p.name}` on the request model"
+            for p in action.params
+            if not p.text
+        ]
     if names != list(doc.args):
         out.append(
             f"{where}: `Args:` has {', '.join(doc.args) or 'no entry'}; the"
