@@ -257,6 +257,7 @@ def test_the_paths_the_guides_name_are_the_actions_of_the_plugin_guides_plugin(b
 
 
 def test_every_call_a_guide_shows_is_accepted_by_the_plugin_guides_plugin(built):
+    """Exercise the optional host registration before resolving the examples from the guides."""
     dispatch = built.checked()
     # Enable the optional reader exactly as the host guide shows.
     (registration,) = [

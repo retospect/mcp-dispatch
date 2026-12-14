@@ -70,6 +70,7 @@ def hit(name=NAME, text=BODY):
 
 
 def test_an_inherited_declaration_has_one_root_and_qualified_names(root):
+    """Subclasses retain the source while the registration name disambiguates each path."""
     Wrapper = type("Wrapper", (source(root),), {"__module__": "other"})
 
     r = Registry()
@@ -94,6 +95,7 @@ def test_an_inherited_declaration_has_one_root_and_qualified_names(root):
 
 
 def test_only_the_requested_owner_loads_until_global_discovery(root, monkeypatch):
+    """An unrelated broken entry point stays deferred through a targeted read."""
     loaded = []
 
     def load(name):
@@ -139,6 +141,7 @@ def test_only_the_requested_owner_loads_until_global_discovery(root, monkeypatch
     ],
 )
 def test_invalid_names_cannot_escape_or_load_an_owner(name):
+    """Reject noncanonical names before any filesystem lookup."""
     with pytest.raises(ValueError):
         Registry().files.read_bytes(name)
 
@@ -147,6 +150,7 @@ def test_invalid_names_cannot_escape_or_load_an_owner(name):
     "error", ["symlink", "fifo", "missing", "selector", "overlap", "control", "invalid"]
 )
 def test_check_quarantines_only_the_bad_contribution(root, error):
+    """A malformed tree produces an operator diagnostic and leaves other owners readable."""
     d = Dispatch()
     other = root.parent / "good"
     other.mkdir()
@@ -183,6 +187,7 @@ def test_check_quarantines_only_the_bad_contribution(root, error):
 
 
 def test_a_changed_inventory_needs_registration_and_bad_text_cannot_publish(root):
+    """Edits are visible immediately and a changed file set invalidates the snapshot."""
     files = assemble(root).registry.files
     path = root / "reference/seasons.md"
     path.write_bytes(b"changed")
@@ -204,6 +209,7 @@ def test_a_changed_inventory_needs_registration_and_bad_text_cannot_publish(root
 
 @pytest.mark.parametrize("part", ["", "reference", "reference/seasons.md"])
 def test_open_does_not_follow_a_substitution(root, part):
+    """Directory descriptors and the final open reject substituted symlinks."""
     d = assemble(root)
     path = root / part
     moved = path.rename(root.parent / "moved")
@@ -218,6 +224,7 @@ def test_open_does_not_follow_a_substitution(root, part):
 
 
 def test_the_guide_and_the_reader_are_optional_and_use_the_host_tool(root):
+    """A host can opt into just the reader on a custom tool without a search service."""
     d = Dispatch([Tool("open", "Read.", writes=False)], skill_search="words")
     d.add("almanac", source(root))
     assert "package-file" not in d.registry.names()
@@ -236,6 +243,7 @@ def test_the_guide_and_the_reader_are_optional_and_use_the_host_tool(root):
 
 
 def test_scope_is_private_filters_before_limits_and_cannot_publish(root):
+    """Concurrent request views restrict names before ranking and cannot export snapshots."""
     seen = []
     second = "other/reference/seasons.md"
 
@@ -267,6 +275,7 @@ def test_scope_is_private_filters_before_limits_and_cannot_publish(root):
 
 
 def test_hidden_and_absent_files_are_indistinguishable(root):
+    """Neither a lookup nor the search callback can reveal an inaccessible name."""
     d = assemble(root, lambda *a, **kw: pytest.fail("called"))
     private = host(lambda tool, path: "/files/" not in path)
     for name in (NAME, "none/absent", "almanac", "none"):
@@ -281,6 +290,8 @@ def test_hidden_and_absent_files_are_indistinguishable(root):
 
 
 def test_scope_and_current_content_are_checked_again_on_provider_results(root):
+    """Drop duplicates, unauthorized names and hits for outdated bytes."""
+
     def find(call, *, q, names, limit):
         assert names == {NAME}
         return [hit("other/hidden"), hit(text="obsolete"), hit(), hit()]
@@ -297,6 +308,8 @@ def test_scope_and_current_content_are_checked_again_on_provider_results(root):
 
 
 def test_failures_have_safe_refusals_and_preserve_untyped_results(root):
+    """Explicit failures reveal no private paths and unrelated searches still answer."""
+
     def fail(*a, **kw):
         raise RuntimeError("private path")
 
@@ -323,6 +336,7 @@ def test_failures_have_safe_refusals_and_preserve_untyped_results(root):
     ],
 )
 def test_direct_terminal_and_mcp_agree(root, tool, request_args, capsys, monkeypatch):
+    """Compare the same read, refusal or search through all three transports."""
     d = assemble(root, lambda *a, **kw: [hit()])
     expected = d.execute(tool, request_args, host=host())
     monkeypatch.setitem(
@@ -346,6 +360,7 @@ def test_direct_terminal_and_mcp_agree(root, tool, request_args, capsys, monkeyp
 
 
 def test_reader_registration_rejects_the_wrong_tool_and_name():
+    """The reader needs its documented path and the host's read-only tool."""
     r = Registry()
     with pytest.raises(ValueError, match="read tool"):
         r.register("package-file", package_file_plugin("create"))
@@ -354,6 +369,7 @@ def test_reader_registration_rejects_the_wrong_tool_and_name():
 
 
 def test_guide_steps_use_only_available_operations_and_permitted_names(root):
+    """Examples follow the caller's file visibility and search permissions."""
     d = assemble(root, lambda *a, **kw: [])
     request = {"path": "skill/get", "name": GUIDE}
 
@@ -367,11 +383,13 @@ def test_guide_steps_use_only_available_operations_and_permitted_names(root):
     assert guide("package-file/get").error == "NotFound"
     d = Dispatch()
     d.add("package-file", package_file_plugin("get"))
-    assert "package-file/get" in guide("none").payload
+    assert guide("none").payload.endswith('get {"path": "package-file/get"}')
     assert "search {" not in guide("none").payload
 
 
 def test_stale_or_removed_rows_cannot_supply_a_passage(root):
+    """A removed file stays absent even when the index still has a passage for it."""
+
     class Rows(list):
         degraded = True
 
@@ -384,6 +402,7 @@ def test_stale_or_removed_rows_cannot_supply_a_passage(root):
 def test_a_replacement_directory_and_a_moving_source_cannot_be_published(
     root, monkeypatch
 ):
+    """The importer must see the same directory and selected bytes throughout the scan."""
     from mcp_dispatch._resources import Root
 
     d = assemble(root)
@@ -404,6 +423,7 @@ def test_a_replacement_directory_and_a_moving_source_cannot_be_published(
 
 
 def test_whole_directory_selection_and_empty_snapshots_are_explicit(root):
+    """An explicit root selection covers nested files and an empty selector tuple selects nothing."""
     (root / "sample").unlink()
     r = Registry()
     r.register("a", source(root, ("",)))
@@ -417,6 +437,7 @@ def test_whole_directory_selection_and_empty_snapshots_are_explicit(root):
 
 
 def test_file_only_and_skill_only_hosts_keep_separate_search_inputs(root):
+    """A host can omit both built-in plugins and still use the Python directory."""
     d = Dispatch(builtin_skills=False)
     d.add("almanac", source(root))
     assert d.registry.files.read_text(NAME) == BODY
@@ -428,6 +449,7 @@ def test_file_only_and_skill_only_hosts_keep_separate_search_inputs(root):
 def test_relative_roots_follow_the_declaring_plugin_from_another_working_directory(
     root, monkeypatch
 ):
+    """The module that owns the declaration wins over a decoy working directory."""
     from pathlib import Path
     from types import ModuleType
 
@@ -454,6 +476,7 @@ def test_relative_roots_follow_the_declaring_plugin_from_another_working_directo
 def test_a_delegated_skill_shares_reading_and_keeps_one_set_of_index_inputs(
     root, monkeypatch
 ):
+    """Reading files from a wrapper leaves skill identities, vectors and current bodies intact."""
     from mcp_dispatch import _skill_meaning
 
     skills = root.parent / "skills"
@@ -507,6 +530,7 @@ def test_a_delegated_skill_shares_reading_and_keeps_one_set_of_index_inputs(
 def test_plain_files_are_served_verbatim_without_format_parsing(
     root, filename, original
 ):
+    """Preserve line endings, whitespace and headers across text formats."""
     (root / filename).write_bytes(original.encode())
     d = assemble(root)
     (out,) = d.execute("get", GET | {"id": "almanac/" + filename}, host=host())
@@ -515,6 +539,7 @@ def test_plain_files_are_served_verbatim_without_format_parsing(
 
 
 def test_transport_clipping_is_visible_and_leaves_the_source_intact(root):
+    """Only the bounded display truncates a long multibyte payload."""
     original = "☀" * 10000
     (root / "large.txt").write_bytes(original.encode())
     d = assemble(root)

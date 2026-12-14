@@ -80,7 +80,6 @@ class Plugin:
     #: the modules whose tagged functions are this package's actions
     modules: Sequence[ModuleType] = ()
     package_files: PackageFiles | None = None
-    _file_tool: str | None = None
 
     @staticmethod
     def _guide_steps(registry: Registry) -> str:
@@ -187,6 +186,8 @@ class Registry:
     action docstrings to ``doc_limit`` characters (default ``check.MAX_DOC``).
     """
 
+    files: FileDirectory
+
     def __init__(
         self,
         tools: Sequence[Tool] | None = None,
@@ -260,9 +261,8 @@ class Registry:
         _registration.plugin_name(name, self._packages, self._entries.pending)
         if not (isinstance(plugin_cls, type) and issubclass(plugin_cls, Plugin)):
             raise TypeError(f"package {name!r}: {plugin_cls!r} is not a Plugin class")
-        if plugin_cls._file_tool is not None and (
-            name != KIND or plugin_cls._file_tool != self.read_tool
-        ):
+        tool = getattr(plugin_cls, "_file_tool", None)
+        if tool is not None and (name != KIND or tool != self.read_tool):
             raise ValueError(
                 f"register {KIND} on the host read tool {self.read_tool!r}"
             )
