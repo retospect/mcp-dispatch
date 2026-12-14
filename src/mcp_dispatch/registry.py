@@ -40,19 +40,20 @@ skills itself; a plugin makes no register call.
 
 from __future__ import annotations
 
-import inspect
 import json
 import logging
 import re
 import threading
-import typing
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable as Callable
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from itertools import groupby
+from pathlib import Path as Path
 from typing import Any, Literal
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter as TypeAdapter
+from pydantic import ValidationError
 
 from mcp_dispatch import calltext, lenient, tables
 from mcp_dispatch import skills as skill_files
@@ -67,9 +68,9 @@ from mcp_dispatch._reflection import SEARCH_PATH as SEARCH_PATH
 from mcp_dispatch._reflection import Action as Action
 from mcp_dispatch._reflection import Package as Package
 from mcp_dispatch._reflection import Param as Param
-from mcp_dispatch._reflection import _json_default
+from mcp_dispatch._reflection import reflect_package
 from mcp_dispatch._reflection import sorted_by_name as sorted_by_name
-from mcp_dispatch.docs import parse
+from mcp_dispatch.docs import Doc as Doc
 from mcp_dispatch.errors import (
     BAD_INPUT,
     NOT_FOUND,
@@ -82,9 +83,7 @@ from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import (
     SEARCH,
     SEARCH_DESCRIPTION,
-    TAG_ATTR,
     Plugin,
-    Tag,
     Tool,
     standard_tools,
 )
@@ -226,106 +225,6 @@ class Batch:
     repairs: tuple[str, ...] = ()
 
 
-def _tagged(
-    package: str, plugin: Plugin
-) -> list[tuple[str, Callable[..., Any], Tag, Any]]:
-    """What a plugin publishes, by name: its tagged methods, and the tagged
-    functions that the modules it names define, each with where it is defined
-    (the plugin, or the module). One name is one function."""
-    found: dict[str, tuple[Callable[..., Any], Tag, Any]] = {}
-    for attr, member in inspect.getmembers(plugin, callable):
-        tag = getattr(member, TAG_ATTR, None)
-        if isinstance(tag, Tag):
-            found[attr] = (member, tag, plugin)
-    for module in plugin.modules:
-        if not inspect.ismodule(module):
-            raise TypeError(
-                f"package {package!r}: `modules` lists modules, not {module!r}"
-            )
-        for attr, member in vars(module).items():
-            tag = getattr(member, TAG_ATTR, None)
-            if not isinstance(tag, Tag) or not inspect.isfunction(member):
-                continue
-            if member.__module__ != module.__name__:
-                continue  # imported here, defined elsewhere
-            if attr != member.__name__:
-                raise TypeError(
-                    f"{package}/{member.__name__} has a second name, {attr!r}, in"
-                    f" {module.__name__}; an action has one name"
-                )
-            if attr in found:
-                raise TypeError(
-                    f"{package}/{attr} is defined twice: {module.__name__} has it,"
-                    " and so has the plugin class or another of its modules"
-                )
-            found[attr] = (member, tag, module)
-    return [(attr, *found[attr]) for attr in sorted(found)]
-
-
-def _reflect(
-    package: str, name: str, fn: Callable[..., Any], tag: Tag, owner: Any = None
-) -> Action:
-    """An action from a bound method or a plain function. What stands
-    before the `*` of its signature is the host's, handed over by name
-    (:func:`_handed`); what stands after it is an argument of the call."""
-    where = f"{package}/{name}"
-    if inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn):
-        raise TypeError(
-            f"{where} is `async def`; an action is a plain `def` that returns text"
-        )
-    if inspect.isgeneratorfunction(fn):
-        raise TypeError(
-            f"{where} has a `yield`; an action is a plain `def` that returns text"
-        )
-    declared = list(inspect.signature(fn).parameters.values())
-    hints = typing.get_type_hints(fn, include_extras=True)
-    doc = parse(fn.__doc__)
-    hands: list[str] = []
-    params = []
-    for p in declared:
-        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
-            raise TypeError(f"{where}: {p.name} must be a named parameter")
-        if p.kind is not p.KEYWORD_ONLY:
-            # before the `*`: the host's. One that the docstring describes as
-            # an argument was meant to stand after it
-            if p.name != CALL and p.name in doc.args:
-                raise TypeError(
-                    f"{where}: {p.name} stands before the `*`, where the host"
-                    " hands things over; an argument of the call stands after"
-                    f" it: def {name}({', '.join([*hands, '*', p.name])}, ...)"
-                )
-            hands.append(p.name)
-            continue
-        if p.name in RESERVED:
-            raise TypeError(f"{where}: no parameter may be called {p.name!r}")
-        if p.name not in hints:
-            raise TypeError(f"{where}: {p.name} needs a type hint")
-        adapter = TypeAdapter(hints[p.name])
-        try:
-            adapter.json_schema()
-        except Exception as exc:
-            # found here, not when an assistant asks for help and gets none
-            raise TypeError(
-                f"{where}: the type of {p.name}, {hints[p.name]!r}, cannot be"
-                " written as a JSON schema; an argument is one JSON key of the"
-                " call: a str, int, float, bool, a list or dict of those, a Literal"
-            ) from exc
-        default = _json_default(where, p, adapter)
-        params.append(Param(p.name, adapter, default, doc.args.get(p.name, "")))
-    return Action(
-        package,
-        name,
-        tag.tool,
-        tag.kinds,
-        fn,
-        tuple(params),
-        doc,
-        search=tag.search,
-        hands=tuple(hands),
-        owner=owner,
-    )
-
-
 class Registry:
     """The host's tools, the packages installed here, their actions and their
     skills.
@@ -446,25 +345,8 @@ class Registry:
             raise TypeError(f"package {name!r}: {plugin_cls!r} is not a Plugin class")
         plugin = plugin_cls()
         plugin.registry = self
-        actions: dict[str, Action] = {}
-        search: Action | None = None
-        for attr, member, tag, owner in _tagged(name, plugin):
-            if not tag.search and (tag.tool not in self.tools or tag.tool == SEARCH):
-                raise ValueError(
-                    f"{name}/{attr} is tagged for the tool {tag.tool!r}, which this"
-                    " host does not have; its tools are "
-                    + ", ".join(t.name for t in self.host_tools)
-                )
-            if not tag.search:
-                actions[attr] = _reflect(name, attr, member, tag, owner)
-            elif search is None:
-                search = _reflect(name, attr, member, tag, owner)
-            else:
-                raise TypeError(f"package {name!r} has two searches; it gets one")
-        directory = plugin_cls.skills_dir()
-        package = Package(
-            name, plugin, parse(plugin_cls.__doc__), actions, search, directory
-        )
+        package = reflect_package(self, name, plugin_cls, plugin)
+        directory = package.skills_dir
         found: list[Skill] = []
         if directory is not None:
             found, problems = skill_files.scan(name, directory, tuple(self.tools))

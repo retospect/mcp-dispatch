@@ -5,15 +5,16 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import typing
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import TypeAdapter
 
-from mcp_dispatch.docs import Doc
-from mcp_dispatch.tags import SEARCH, Plugin
+from mcp_dispatch.docs import Doc, parse
+from mcp_dispatch.tags import SEARCH, TAG_ATTR, Plugin, Tag, Tool
 
 PATH_KEY = "path"
 CALLS_KEY = "calls"
@@ -166,3 +167,141 @@ def _json_default(where: str, p: inspect.Parameter, adapter: TypeAdapter[Any]) -
 
 def sorted_by_name(things: Mapping[str, Any]) -> list[Any]:
     return [things[name] for name in sorted(things)]
+
+
+def _tagged(
+    package: str, plugin: Plugin
+) -> list[tuple[str, Callable[..., Any], Tag, Any]]:
+    """What a plugin publishes, by name: its tagged methods, and the tagged
+    functions that the modules it names define, each with where it is defined
+    (the plugin, or the module). One name is one function."""
+    found: dict[str, tuple[Callable[..., Any], Tag, Any]] = {}
+    for attr, member in inspect.getmembers(plugin, callable):
+        tag = getattr(member, TAG_ATTR, None)
+        if isinstance(tag, Tag):
+            found[attr] = (member, tag, plugin)
+    for module in plugin.modules:
+        if not inspect.ismodule(module):
+            raise TypeError(
+                f"package {package!r}: `modules` lists modules, not {module!r}"
+            )
+        for attr, member in vars(module).items():
+            tag = getattr(member, TAG_ATTR, None)
+            if not isinstance(tag, Tag) or not inspect.isfunction(member):
+                continue
+            if member.__module__ != module.__name__:
+                continue  # imported here, defined elsewhere
+            if attr != member.__name__:
+                raise TypeError(
+                    f"{package}/{member.__name__} has a second name, {attr!r}, in"
+                    f" {module.__name__}; an action has one name"
+                )
+            if attr in found:
+                raise TypeError(
+                    f"{package}/{attr} is defined twice: {module.__name__} has it,"
+                    " and so has the plugin class or another of its modules"
+                )
+            found[attr] = (member, tag, module)
+    return [(attr, *found[attr]) for attr in sorted(found)]
+
+
+def _parameter(
+    where: str, p: inspect.Parameter, hints: dict[str, Any], doc: Doc
+) -> Param:
+    if p.name in RESERVED:
+        raise TypeError(f"{where}: no parameter may be called {p.name!r}")
+    if p.name not in hints:
+        raise TypeError(f"{where}: {p.name} needs a type hint")
+    adapter = TypeAdapter(hints[p.name])
+    try:
+        adapter.json_schema()
+    except Exception as exc:
+        # found here, not when an assistant asks for help and gets none
+        raise TypeError(
+            f"{where}: the type of {p.name}, {hints[p.name]!r}, cannot be"
+            " written as a JSON schema; an argument is one JSON key of the"
+            " call: a str, int, float, bool, a list or dict of those, a Literal"
+        ) from exc
+    default = _json_default(where, p, adapter)
+    return Param(p.name, adapter, default, doc.args.get(p.name, ""))
+
+
+def _reflect(
+    package: str, name: str, fn: Callable[..., Any], tag: Tag, owner: Any = None
+) -> Action:
+    """An action from a bound method or a plain function. What stands
+    before the `*` of its signature is the host's, handed over by name
+    (:func:`_handed`); what stands after it is an argument of the call."""
+    where = f"{package}/{name}"
+    if inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn):
+        raise TypeError(
+            f"{where} is `async def`; an action is a plain `def` that returns text"
+        )
+    if inspect.isgeneratorfunction(fn):
+        raise TypeError(
+            f"{where} has a `yield`; an action is a plain `def` that returns text"
+        )
+    declared = list(inspect.signature(fn).parameters.values())
+    hints = typing.get_type_hints(fn, include_extras=True)
+    doc = parse(fn.__doc__)
+    hands: list[str] = []
+    params = []
+    for p in declared:
+        if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
+            raise TypeError(f"{where}: {p.name} must be a named parameter")
+        if p.kind is not p.KEYWORD_ONLY:
+            # before the `*`: the host's. One that the docstring describes as
+            # an argument was meant to stand after it
+            if p.name != CALL and p.name in doc.args:
+                raise TypeError(
+                    f"{where}: {p.name} stands before the `*`, where the host"
+                    " hands things over; an argument of the call stands after"
+                    f" it: def {name}({', '.join([*hands, '*', p.name])}, ...)"
+                )
+            hands.append(p.name)
+            continue
+        params.append(_parameter(where, p, hints, doc))
+    return Action(
+        package,
+        name,
+        tag.tool,
+        tag.kinds,
+        fn,
+        tuple(params),
+        doc,
+        search=tag.search,
+        hands=tuple(hands),
+        owner=owner,
+    )
+
+
+class _Host(Protocol):
+    tools: dict[str, Tool]
+
+    @property
+    def host_tools(self) -> list[Tool]: ...
+
+
+def reflect_package(
+    host: _Host,
+    name: str,
+    plugin_cls: type[Plugin],
+    plugin: Plugin,
+) -> Package:
+    actions: dict[str, Action] = {}
+    search: Action | None = None
+    for attr, member, tag, owner in _tagged(name, plugin):
+        if not tag.search and (tag.tool not in host.tools or tag.tool == SEARCH):
+            raise ValueError(
+                f"{name}/{attr} is tagged for the tool {tag.tool!r}, which this"
+                " host does not have; its tools are "
+                + ", ".join(t.name for t in host.host_tools)
+            )
+        if not tag.search:
+            actions[attr] = _reflect(name, attr, member, tag, owner)
+        elif search is None:
+            search = _reflect(name, attr, member, tag, owner)
+        else:
+            raise TypeError(f"package {name!r} has two searches; it gets one")
+    directory = plugin_cls.skills_dir()
+    return Package(name, plugin, parse(plugin_cls.__doc__), actions, search, directory)
