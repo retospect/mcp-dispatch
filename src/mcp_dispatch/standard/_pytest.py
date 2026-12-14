@@ -205,6 +205,85 @@ def _save(coverage: Coverage, sources: list[str]) -> None:
     coverage.save()
 
 
+def _options() -> list[str]:
+    return [
+        "-q",
+        "--import-mode=importlib",
+        "--rootdir=.",
+        "-o",
+        "addopts=",
+        "-o",
+        "pythonpath=",
+        "--ignore=" + _RESERVED,
+    ]
+
+
+class _Selected:
+    """Rerun only the unit IDs which covered the edited line."""
+
+    def __init__(self, ids: list[str]) -> None:
+        self.ids = frozenset(ids)
+        self.reports: dict[str, list[pytest.TestReport]] = {}
+        self.collected: list[str] = []
+        self.error = False
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if report.failed:
+            self.error = True
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        session.items[:] = [
+            item
+            for item in session.items
+            if item.nodeid in self.ids and not item.get_closest_marker("contract")
+        ]
+        self.collected = [item.nodeid for item in session.items]
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if report.nodeid not in self.ids:
+            raise ValueError(f"Unexpected mutation result for {report.nodeid}")
+        self.reports.setdefault(report.nodeid, []).append(report)
+
+    def outcomes(self) -> dict[str, str]:
+        output = {}
+        for name, rows in self.reports.items():
+            status, _ = _status(rows)
+            if status == "error" and not any(r.failed for r in rows):
+                status = "missing"
+            output[name] = status
+        return output
+
+
+def _rerun(job: Mapping[str, Any], events: Path) -> int:
+    """Record the exact module executed, even before a failing import or timeout."""
+    module = job["module"]
+    target = job["target"]
+    loaded = _output(job["loaded"])
+
+    def observe(event: str, args: tuple[Any, ...]) -> None:
+        if event != "exec" or getattr(args[0], "co_filename", None) != target:
+            return
+        if getattr(sys.modules.get(module), "__file__", None) == target:
+            loaded.write_text(target, encoding="utf-8")
+
+    # Ignore stale bytecode from the snapshot without discarding pytest's own caches.
+    sys.pycache_prefix = str(events.parent / "cache")
+    sys.addaudithook(observe)
+    selected = _Selected(job["selected"])
+    files = sorted({key.partition("::")[0] for key in selected.ids})
+    code = pytest.main([*_options(), "-x", *files], plugins=[selected])
+    record = {
+        "exit": int(code),
+        "collected": selected.collected,
+        "error": selected.error,
+        "outcomes": selected.outcomes(),
+        "origin": _origins(job["sources"]).get(module),
+    }
+    events.write_text(json.dumps(record), encoding="utf-8")
+    return int(code)
+
+
 def main(job: Mapping[str, Any]) -> int:
     """One collection, with no inherited test filter or project coverage settings."""
     for name in tuple(os.environ):
@@ -212,6 +291,9 @@ def main(job: Mapping[str, Any]) -> int:
             del os.environ[name]
     os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     events = _output(job["events"])
+    sys.path[:0] = job["paths"]
+    if "selected" in job:
+        return _rerun(job, events)
     data = _output(job["coverage"])
     if events == data:
         raise ValueError("The events and coverage files need distinct paths.")
@@ -221,23 +303,11 @@ def main(job: Mapping[str, Any]) -> int:
     )
     coverage.clear_exclude()
     coverage.clear_exclude("partial")
-    args = [
-        "-q",
-        "--continue-on-collection-errors",
-        "--import-mode=importlib",
-        "--rootdir=.",
-        "-o",
-        "addopts=",
-        "-o",
-        "pythonpath=",
-        "--ignore=" + _RESERVED,
-        "tests",
-    ]
+    args = [*_options(), "--continue-on-collection-errors", "tests"]
     with events.open("x", encoding="utf-8") as stream:
         plugin = Observer(
             stream, coverage, job["owners"], frozenset(job.get("exclude", ()))
         )
-        sys.path[:0] = job["paths"]
         coverage.start()
         try:
             code = pytest.main(args, plugins=[plugin, *job.get("plugins", ())])

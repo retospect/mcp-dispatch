@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
-from . import _analysis, _measurement, _stage, _watch
+from . import _analysis, _measurement, _mutation, _stage, _watch
 from ._measurement import STATIC_ID, Case, Measurement, Result, Run
 from ._records import Breach
 from ._static import Comparison, Observations
@@ -14,7 +14,16 @@ from ._tree import Tree
 
 def _incomplete(issues: tuple[Breach, ...], reason: str) -> Observations:
     measured = Measurement(issues, (), (), (reason,))
-    return Observations(measured, MappingProxyType({"incomplete": measured.incomplete}))
+    return Observations(
+        measured,
+        MappingProxyType(
+            {
+                "mutation_sites": None,
+                "mutation_seconds": None,
+                "incomplete": measured.incomplete,
+            }
+        ),
+    )
 
 
 def _with_static(run: Run, static: Result) -> Run:
@@ -23,7 +32,11 @@ def _with_static(run: Run, static: Result) -> Run:
 
 
 def _evidence(
-    tree: Tree, stage: _stage.Stage, result: _watch.Observed, measured: Measurement
+    tree: Tree,
+    stage: _stage.Stage,
+    result: _watch.Observed,
+    measured: Measurement,
+    mutation: _mutation.Evidence,
 ) -> Mapping[str, object]:
     resources = (
         stage.artifact.resources
@@ -45,8 +58,8 @@ def _evidence(
             "wheel_digest": stage.artifact.digest if stage.artifact else None,
             "integration_seconds": round(elapsed, 1),
             "total_seconds": round(result.seconds, 1),
-            "mutation_sites": None,
-            "mutation_seconds": None,
+            "mutation_sites": mutation.sites,
+            "mutation_seconds": mutation.seconds,
             "incomplete": measured.incomplete,
         }
     )
@@ -74,8 +87,6 @@ def _reconcile(
         + coverage.incomplete
         + tuple(b.text for b in issues)
     )
-    if data.delta is not None:
-        gaps += ("Mutation evidence unavailable in the bootstrap.",)
     return replace(
         measured, breaches=measured.breaches + issues + faults, incomplete=gaps
     )
@@ -100,4 +111,16 @@ def collect(data: Comparison, scratch: Path, wheel: Path | None) -> Observations
     errors = _stage.verify(stage, result.origins, tree)
     coverage = _analysis.analyze(result.data, stage.sources, scratch)
     measured = _reconcile(data, observed, coverage, errors, result.incomplete)
-    return Observations(measured, _evidence(tree, stage, result, measured))
+    if data.delta is not None and (
+        errors or coverage.incomplete or result.incomplete or observed.collection_errors
+    ):
+        mutation = _mutation.Evidence(
+            incomplete=(
+                "Restore complete import and coverage evidence before mutation.",
+            )
+        )
+    else:
+        mutation = _mutation.measure(data, coverage, observed, stage.python, scratch)
+    measured = replace(measured, incomplete=measured.incomplete + mutation.incomplete)
+    evidence = _evidence(tree, stage, result, measured, mutation)
+    return Observations(measured, evidence, mutation.findings)
