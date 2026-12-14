@@ -5,6 +5,7 @@
 - Actions and searches can accept one typed request. Callers still send flat keys. A request-scoped host authorizes the prepared batch and confirms each write with a receipt.
 - CLI and MCP share ordered outcomes and retry guidance. See [the upgrade instructions](docs/upgrading.md) for the new host callbacks, immutable inputs and trial settings.
 - The developer extra supplies package checks, installed scenarios and a wheel containing the searchable rule catalogue. Start with `mcp-dispatch guide package`.
+- `mcp_dispatch.tooling` exposes the CLI's guide lookup, project initialization and package checks. The command names and options stay the same.
 
 ## 0.3.2 (4 Dec 2026)
 

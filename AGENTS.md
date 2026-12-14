@@ -16,6 +16,8 @@ uv run mcp-dispatch guide testing
 uv run mcp-dispatch check package
 ```
 
+For a quick local pass, use `uv run --locked pytest -q -m "not contract"`. This includes the static standard check. The full suite also exercises subprocesses and the real search model. Run it before submitting changes. Ranking and calibration share model results only for identical input batches in the same fixture.
+
 ## Layout
 
 ```
@@ -23,6 +25,7 @@ src/mcp_dispatch/
   tags.py        Plugin (and its `modules`), @action, @searches, Tool, standard_tools: what a plugin author imports; no dependencies
   errors.py      DispatchError and how it reads to the caller; PluginError, an entry point that cannot be taken
   registry.py    Registry: the tools, the packages, resolve(tool, arguments) -> Help | Bound, argument checks from type hints, the search, help; a plugin found through its entry point is loaded at its first use
+  _registration.py   entry point discovery, deferred loading and registration checks
   skills.py      skill files (header, body), read when a package is registered; the guides as a kind of the store in memory and the bars a guide has to clear; the built-in package `skill`
   index.py       the one search's store in memory: MemoryIndex with put, remove, search over things of any kind and their pieces, by meaning or by words; `Registry.index`
   _skill_meaning.py   the model, which the process owns, and the bars measured for it
@@ -36,8 +39,10 @@ src/mcp_dispatch/
   _reflection.py, _binding.py   typed requests, presence and captured invocations
   _execution.py, _scope.py      Host, Outcome, batch preflight and scoped discovery
   _scenarios.py, _workflows.py  isolated cases and observation in the measured test run
+  _action_checks.py   argument documentation and example validation
   standard/      package rules, comparison and measurement
   cli.py         guide, init, check, help and call
+  tooling.py     public interface for guide lookup, project initialization and package checks
   _review.py     package and release evidence
   trials.py      run_session: one headless assistant session with the tools it is given, its transcript read into calls and counts; what a project's trial kit builds on
   agent_instructions/   package, plugin, host, spec and testing guides
@@ -60,6 +65,8 @@ trials/          the library's own kit: trials of its guides with assistants tha
 ## Working on 1.0
 
 Read `docs/upgrading.md` before changing the host or call contract. The CLI and MCP share batch preflight and ordered outcomes. Preserve receipts across failures and judge results by status. Keep the standard and its development dependencies out of runtime imports. Keep generated catalogues, inventories and reports out of Git.
+
+The CLI in the dispatch unit uses `mcp_dispatch.tooling` and supplies the default plugin group. Tooling loads `mcp_dispatch.standard` only for measured checks. Each has its own source and test ownership in `pyproject.toml`. Trials remain independent. They all ship in one wheel.
 
 ## Historical notes through 0.3.2
 
