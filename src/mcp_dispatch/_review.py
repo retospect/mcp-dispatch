@@ -201,8 +201,8 @@ def _measure(args: argparse.Namespace, root: Path, folder: Path) -> Data:
         "lock": _digest((root / "uv.lock").read_bytes()),
         "wheel": evidence.get("wheel_digest"),
         "tools": {
-            name: version(name)
-            for name in ("mcp-dispatch", "pytest", "coverage", "ruff")
+            "checker": report.standard,
+            **{name: version(name) for name in ("pytest", "coverage", "ruff")},
         },
         "host": selection,
         "capabilities": capabilities,

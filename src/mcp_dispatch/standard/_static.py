@@ -269,9 +269,11 @@ def report(
 
 def identifier() -> str:
     """Fingerprint the checker itself, independently of the files under review."""
-    from importlib.metadata import version
+    from ._form import _literals
 
-    return "mcp-dispatch==" + version("mcp-dispatch")
+    initializer = Path(__file__).resolve().parents[1] / "__init__.py"
+    (version,) = _literals(initializer.read_bytes())
+    return f"mcp-dispatch=={version}"
 
 
 def release_inputs(data: Comparison) -> Mapping[str, object]:
