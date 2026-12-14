@@ -125,24 +125,16 @@ markers = [
 layers = [
     ["__main__"],
     ["cli"],
-    ["check", "command"],
+    ["check"],
     ["dispatch"],
-    ["mcp_tools"],
+    ["command", "mcp_tools"],
     ["registry"],
-    ["skills"],
-    ["calltext", "index"],
-    ["tags", "tables", "docs", "errors", "lenient", "_skill_meaning", "trials"],
-]
-
-[tool.mcp-dispatch.standard.legacy]
-files = [
-    "src/mcp_dispatch/check.py",
-    "src/mcp_dispatch/cli.py",
-    "src/mcp_dispatch/dispatch.py",
-    "src/mcp_dispatch/errors.py",
-    "src/mcp_dispatch/mcp_tools.py",
-    "src/mcp_dispatch/registry.py",
-    "src/mcp_dispatch/skills.py",
-    "src/mcp_dispatch/tags.py",
-    "src/mcp_dispatch/trials.py",
+    ["_binding"],
+    ["_help", "_registration"],
+    ["_batch", "skills"],
+    ["_reflection", "calltext"],
+    ["tags"],
+    ["_guide"],
+    ["index"],
+    ["_skill_meaning", "docs", "errors", "lenient", "tables", "trials"],
 ]
