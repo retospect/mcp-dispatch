@@ -10,6 +10,7 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from mcp_dispatch import calltext, lenient
+from mcp_dispatch._guide import Skill
 from mcp_dispatch._help import several_kinds
 from mcp_dispatch._reflection import (
     CALL,
@@ -25,7 +26,6 @@ from mcp_dispatch._reflection import (
 )
 from mcp_dispatch._tags import SEARCH, Tool
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, UNAVAILABLE, DispatchError
-from mcp_dispatch.skills import Skill
 
 log = logging.getLogger("mcp_dispatch")
 

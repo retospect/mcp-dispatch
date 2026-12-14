@@ -23,9 +23,6 @@ _KEY_RE = re.compile(r"^([A-Za-z][\w-]*):(.*)$")
 class Skill:
     """A guide with its searchable header and the path to its full text."""
 
-    # Keep the original module path for serialization.
-    __module__ = "mcp_dispatch.skills"
-
     name: str  # the file's name without .md
     package: str
     title: str
@@ -179,5 +176,5 @@ class Registry(Protocol):
     def best_skills(self, q: str, limit: int = 2) -> list[Skill]: ...
 
 
-# Preserve the original import path for callers that serialize these functions.
-split.__module__ = "mcp_dispatch.skills"
+# Preserve the original import path for serialization after dataclass processing.
+Skill.__module__ = split.__module__ = "mcp_dispatch.skills"

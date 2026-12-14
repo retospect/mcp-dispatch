@@ -8,10 +8,10 @@ from collections.abc import Mapping, Sequence
 from importlib.metadata import EntryPoint
 from typing import Any
 
-from mcp_dispatch import skills as skill_files
+from mcp_dispatch import _skill_files as skill_files
+from mcp_dispatch._guide import Skill
 from mcp_dispatch._reflection import SEARCH_PATH, Package
 from mcp_dispatch.errors import PluginError
-from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import SEARCH, SEARCH_DESCRIPTION, Plugin, Tool, standard_tools
 
 log = logging.getLogger("mcp_dispatch")

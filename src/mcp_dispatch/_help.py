@@ -8,6 +8,7 @@ from itertools import groupby
 from typing import Protocol
 
 from mcp_dispatch import calltext, tables
+from mcp_dispatch._guide import Skill
 from mcp_dispatch._reflection import (
     CALLS_KEY,
     KIND_KEY,
@@ -20,7 +21,6 @@ from mcp_dispatch._reflection import (
 )
 from mcp_dispatch._tags import SEARCH, Tool
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError
-from mcp_dispatch.skills import Skill
 
 
 class _Index(Protocol):
