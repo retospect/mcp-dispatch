@@ -177,3 +177,7 @@ class Registry(Protocol):
     def skills(self) -> dict[str, Skill]: ...
 
     def best_skills(self, q: str, limit: int = 2) -> list[Skill]: ...
+
+
+# Preserve the original import path for callers that serialize these functions.
+split.__module__ = "mcp_dispatch.skills"

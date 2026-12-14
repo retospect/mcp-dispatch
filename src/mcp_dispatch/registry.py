@@ -40,24 +40,34 @@ skills itself; a plugin makes no register call.
 
 from __future__ import annotations
 
+# Keep imports from this module working after moving the implementations.
+import inspect as inspect
+import json as json
 import logging
+import math as math
+import re as re
 import threading
+import typing as typing
 from collections.abc import Callable as Callable
+from collections.abc import Iterable as Iterable
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import entry_points
+from itertools import groupby as groupby
 from pathlib import Path as Path
 from typing import Any, Literal
 
 from pydantic import TypeAdapter as TypeAdapter
+from pydantic import ValidationError as ValidationError
 
-from mcp_dispatch import _binding, _registration
-from mcp_dispatch import _help as pages
+from mcp_dispatch import _batch, _binding, _help, _reflection, _registration
+from mcp_dispatch import calltext as calltext
+from mcp_dispatch import lenient as lenient
 from mcp_dispatch import skills as skill_files
+from mcp_dispatch import tables as tables
 from mcp_dispatch._batch import Batch as Batch
 from mcp_dispatch._batch import failed as failed
 from mcp_dispatch._batch import label as label
-from mcp_dispatch._batch import parse_batch
 from mcp_dispatch._batch import repaired as repaired
 from mcp_dispatch._batch import report as report
 from mcp_dispatch._binding import Help as Help
@@ -72,14 +82,16 @@ from mcp_dispatch._reflection import SEARCH_PATH as SEARCH_PATH
 from mcp_dispatch._reflection import Action as Action
 from mcp_dispatch._reflection import Package as Package
 from mcp_dispatch._reflection import Param as Param
-from mcp_dispatch._reflection import reflect_package
 from mcp_dispatch._reflection import sorted_by_name as sorted_by_name
 from mcp_dispatch.docs import Doc as Doc
+from mcp_dispatch.docs import parse as parse
+from mcp_dispatch.errors import BAD_INPUT as BAD_INPUT
 from mcp_dispatch.errors import (
     NOT_FOUND,
     UNAVAILABLE,
     DispatchError,
 )
+from mcp_dispatch.errors import PluginError as PluginError
 from mcp_dispatch.index import MemoryIndex
 from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import (
@@ -87,6 +99,10 @@ from mcp_dispatch.tags import (
     Plugin,
     Tool,
 )
+from mcp_dispatch.tags import SEARCH_DESCRIPTION as SEARCH_DESCRIPTION
+from mcp_dispatch.tags import TAG_ATTR as TAG_ATTR
+from mcp_dispatch.tags import Tag as Tag
+from mcp_dispatch.tags import standard_tools as standard_tools
 
 log = logging.getLogger("mcp_dispatch")
 
@@ -239,7 +255,7 @@ class Registry:
         """Reflect a plugin class under ``name``, the first part of its paths."""
         plugin = _registration.plugin(name, plugin_cls, self._packages, self._pending)
         plugin.registry = self
-        package = reflect_package(self, name, plugin_cls, plugin)
+        package = _reflection.reflect_package(self, name, plugin_cls, plugin)
         found = _registration.guides(
             package, self.tools, self._skills, self.skill_problems
         )
@@ -358,7 +374,7 @@ class Registry:
         a refusal shows the form of that tool's calls (a search has no path)."""
         if CALLS_KEY not in arguments:
             return None
-        return parse_batch(arguments, tool)
+        return _batch.parse_batch(arguments, tool)
 
     def resolve(self, tool: str, arguments: Mapping[str, Any]) -> Help | Bound:
         """What a call on ``tool`` asks for: help, or a checked call to run."""
@@ -431,14 +447,14 @@ class Registry:
     def help(self, path: str) -> str:
         """Help for a path without its question mark: everything installed,
         one package, one action, or one parameter of an action."""
-        return pages.render(self, path, width=None)
+        return _help.render(self, path, width=None)
 
     def terminal_help(self, path: str, width: int) -> str:
         """Lay out the same help for a person reading it at a terminal."""
-        return pages.render(self, path, width=width)
+        return _help.render(self, path, width=width)
 
-    def _action_lines(self, page: pages.Page, action: Action) -> None:
-        pages.action_lines(page, action, self.used_by)
+    def _action_lines(self, page: _help.Page, action: Action) -> None:
+        _help.action_lines(page, action, self.used_by)
 
 
 def build_registry(

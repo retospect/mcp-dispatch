@@ -305,3 +305,7 @@ def reflect_package(
             raise TypeError(f"package {name!r} has two searches; it gets one")
     directory = plugin_cls.skills_dir()
     return Package(name, plugin, parse(plugin_cls.__doc__), actions, search, directory)
+
+
+# Preserve the original import path for callers that serialize these functions.
+sorted_by_name.__module__ = "mcp_dispatch.registry"

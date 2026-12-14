@@ -115,3 +115,10 @@ def repaired(repairs: tuple[str, ...], answer: str) -> str:
         f"{_REPAIRED}{'; '.join(repairs)}."
         " Check that the call below did what you meant.\n" + answer
     )
+
+
+# Preserve the original import path for callers that serialize these functions.
+label.__module__ = "mcp_dispatch.registry"
+report.__module__ = "mcp_dispatch.registry"
+failed.__module__ = "mcp_dispatch.registry"
+repaired.__module__ = "mcp_dispatch.registry"

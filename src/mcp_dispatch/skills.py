@@ -28,7 +28,9 @@ generated from them: ``mcp-dispatch check`` reads the same files.
 from __future__ import annotations
 
 import re
+import threading as threading
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass as dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -38,9 +40,13 @@ from mcp_dispatch._guide import UNASKED as UNASKED
 from mcp_dispatch._guide import Skill as Skill
 from mcp_dispatch._guide import _SkillSearch as _SkillSearch
 from mcp_dispatch._guide import split as split
+from mcp_dispatch._skill_meaning import UNASKED_SIMILARITY as UNASKED_SIMILARITY
+from mcp_dispatch._skill_meaning import UNASKED_WITHIN as UNASKED_WITHIN
+from mcp_dispatch._skill_meaning import UNASKED_WORDS as UNASKED_WORDS
 from mcp_dispatch.calltext import _scan
 from mcp_dispatch.errors import NOT_FOUND, DispatchError
 from mcp_dispatch.index import MemoryIndex
+from mcp_dispatch.index import words as words
 from mcp_dispatch.tags import (
     SEARCH,
     Plugin,
