@@ -1,9 +1,6 @@
-"""The check: what an assistant will read about a host's plugins is checked,
-not reviewed.
+"""Check the plugin descriptions, examples and help an assistant reads.
 
-``problems(dispatch)`` returns one line per thing that is wrong, each saying
-what to change; an empty list means the plugins are fit to ship. Run it in CI
-(``mcp-dispatch check``) or as a test::
+Run ``mcp-dispatch check`` in CI or check a host directly in a test::
 
     from mcp_dispatch.check import problems
 
@@ -33,6 +30,7 @@ from typing import Any, Unpack
 
 from mcp_dispatch import calltext
 from mcp_dispatch import skills as skill_files
+from mcp_dispatch._scenarios import check_scenarios as check_scenarios
 from mcp_dispatch.dispatch import Dispatch, PluginOptions, _check_keywords
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
 from mcp_dispatch.registry import (
@@ -49,6 +47,8 @@ from mcp_dispatch.registry import (
 )
 from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import Plugin, Tool
+
+__all__ = ["check_scenarios", "integrity", "problems", "run_problems"]
 
 MAX_SUMMARY = 100  # characters of a docstring's first line (its first paragraph)
 MAX_DOC = 2000  # characters of one action's docstring
