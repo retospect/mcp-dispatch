@@ -5,10 +5,8 @@ from __future__ import annotations
 # Keep imports from this module working after moving the implementations.
 import inspect as inspect
 import json as json
-import logging
 import math as math
 import re as re
-import threading
 import typing as typing
 from collections.abc import Callable as Callable
 from collections.abc import Iterable as Iterable
@@ -68,7 +66,6 @@ from mcp_dispatch.errors import NOT_FOUND, UNAVAILABLE, DispatchError
 from mcp_dispatch.errors import PluginError as PluginError
 from mcp_dispatch.index import MemoryIndex
 
-log = logging.getLogger("mcp_dispatch")
 _active: ContextVar[Registry | None] = ContextVar("active_registry", default=None)
 
 #: the entry point group plugins are found under unless the host names its own
@@ -221,14 +218,9 @@ class Registry:
         self.tools, self.read_tool = _registration.tools(tools, search)
         self._packages: dict[str, Package] = {}
         self._skills: dict[str, Skill] = {}
-        #: plugins found through their entry points and not loaded yet
-        self._pending: dict[str, Any] = {}
-        #: the entry point each such package came from, as it is written
-        self._found: dict[str, str] = {}
+        self._entries = _registration.EntryPoints()
         #: the packages that could not be loaded, each with what is wrong
-        self.unavailable: dict[str, str] = {}
-        # calls come in on several threads: a package is loaded once
-        self._loading = threading.RLock()
+        self.unavailable = self._entries.unavailable
         if builtin_skills:
             self.register(SKILL_PACKAGE, skills_plugin(self.read_tool))
 
@@ -247,7 +239,7 @@ class Registry:
 
     def names(self) -> list[str]:
         """The names of the packages installed here, loaded or not."""
-        return sorted({*self._packages, *self._found, *self.unavailable})
+        return sorted({*self._packages, *self._entries.found, *self.unavailable})
 
     @property
     def host_tools(self) -> list[Tool]:
@@ -262,7 +254,7 @@ class Registry:
 
     def register(self, name: str, plugin_cls: type[Plugin]) -> Package:
         """Reflect a plugin class under ``name``, the first part of its paths."""
-        _registration.plugin_name(name, self._packages, self._pending)
+        _registration.plugin_name(name, self._packages, self._entries.pending)
         if not (isinstance(plugin_cls, type) and issubclass(plugin_cls, Plugin)):
             raise TypeError(f"package {name!r}: {plugin_cls!r} is not a Plugin class")
         plugin = plugin_cls()
@@ -286,29 +278,10 @@ class Registry:
         when the package is first used. What can be known without loading
         stops the start: a name that is no package's name, and one name for
         two plugins."""
-        for ep in sorted(entry_points(group=group), key=lambda e: e.name):
-            _registration.remember(ep, self._packages, self._pending, self._found)
-
-    def _load(self, name: str) -> None:
-        """Load one package that was found and not used yet. One that cannot
-        be loaded is kept in ``unavailable`` with what is wrong, and logged."""
-        with self._loading:
-            ep = self._pending.pop(name, None)
-            if ep is None:
-                return  # loaded meanwhile, by another call
-            try:
-                self.register(name, ep.load())
-            except Exception as exc:
-                said = f"the plugin {name!r} ({ep.value}) cannot be loaded: {exc}"
-                self.unavailable[name] = said
-                log.error("%s", said)
+        self._entries.discover(entry_points(group=group), self._packages)
 
     def _load_all(self) -> None:
-        # always through the lock: a package another call is loading right now
-        # is no longer pending and not yet there
-        with self._loading:
-            for name in sorted(self._pending):
-                self._load(name)
+        self._entries.load(self.register)
 
     # ------------------------------------------------------------------ lookup
 
@@ -323,8 +296,8 @@ class Registry:
 
     def package(self, name: str) -> Package:
         """One package, loaded if this is its first use; no other is."""
-        if name in self._found and name not in self._packages:
-            self._load(name)  # waits where another call is loading it
+        if name in self._entries.found and name not in self._packages:
+            self._entries.load(self.register, name)
         found = self._packages.get(name)
         if found is None and name in self.unavailable:
             raise DispatchError(

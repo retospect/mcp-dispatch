@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Container, Mapping, Sequence
+import threading
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
@@ -60,26 +61,44 @@ def plugin_name(
         raise ValueError(f"{SEARCH_PATH!r} is the search, not a package")
 
 
-def remember(
-    ep: EntryPoint,
-    packages: Container[str],
-    pending: dict[str, Any],
-    found: dict[str, str],
-) -> None:
-    name = ep.name
-    if found.get(name) == ep.value:
-        return  # found before: looking twice adds nothing
-    wrong = None
-    if not _NAME_RE.match(name):
-        wrong = f"a package name is lower case, a-z 0-9 _ -: {name!r}"
-    elif name == SEARCH_PATH:
-        wrong = f"{SEARCH_PATH!r} is the search, not a package"
-    elif name in packages or name in found:
-        wrong = f"package {name!r} is registered already"
-    if wrong:
-        raise PluginError(f"the plugin {name!r} ({ep.value}) cannot be loaded: {wrong}")
-    pending[name] = ep
-    found[name] = ep.value
+class EntryPoints:
+    """Keep discovered names visible while a plugin is loading or unavailable."""
+
+    def __init__(self) -> None:
+        self.found: dict[str, str] = {}
+        self.pending: dict[str, EntryPoint] = {}
+        self.unavailable: dict[str, str] = {}
+        self._lock = threading.RLock()
+
+    def discover(self, entries: Iterable[EntryPoint], packages: Container[str]) -> None:
+        for ep in sorted(entries, key=lambda e: e.name):
+            name = ep.name
+            if self.found.get(name) == ep.value:
+                continue
+            try:
+                plugin_name(name, packages, self.found)
+            except ValueError as exc:
+                raise PluginError(
+                    f"the plugin {name!r} ({ep.value}) cannot be loaded: {exc}"
+                ) from exc
+            self.pending[name] = ep
+            self.found[name] = ep.value
+
+    def load(
+        self, register: Callable[[str, Any], object], name: str | None = None
+    ) -> None:
+        """Wait for an in-flight plugin even after its pending entry was claimed."""
+        with self._lock:
+            for key in sorted(self.pending) if name is None else [name]:
+                ep = self.pending.pop(key, None)
+                if ep is None:
+                    continue
+                try:
+                    register(key, ep.load())
+                except Exception as exc:
+                    said = f"the plugin {key!r} ({ep.value}) cannot be loaded: {exc}"
+                    self.unavailable[key] = said
+                    log.error("%s", said)
 
 
 def guides(
