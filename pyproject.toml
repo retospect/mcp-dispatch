@@ -129,14 +129,14 @@ scenarios = "tests.test_scenarios:scenarios"
 
 [tool.mcp-dispatch.standard]
 layers = [
-    ["__main__"],
+    ["__main__", "_workflows"],
     ["cli"],
     ["check"],
     ["_scenarios"],
     ["dispatch"],
     ["command", "mcp_tools"],
     ["_render"],
-    ["_execution"],
+    ["_execution", "_review"],
     ["_scope", "skills", "tags"],
     ["registry"],
     ["_invocation"],
@@ -144,7 +144,7 @@ layers = [
     ["_help", "_skill_files"],
     ["_batch", "_guide"],
     ["_reflection", "calltext", "index"],
-    ["_guides", "_request", "_skill_meaning", "_tags", "docs", "errors", "lenient", "tables", "trials"],
+    ["_baseline", "_guides", "_request", "_skill_meaning", "_tags", "docs", "errors", "lenient", "tables", "trials"],
     ["standard"],
     ["standard._controller"],
     ["standard._mutation"],
@@ -159,6 +159,7 @@ layers = [
 sources = [
     "src/mcp_dispatch/__init__.py",
     "src/mcp_dispatch/__main__.py",
+    "src/mcp_dispatch/_baseline.py",
     "src/mcp_dispatch/_batch.py",
     "src/mcp_dispatch/_binding.py",
     "src/mcp_dispatch/_execution.py",
@@ -170,11 +171,13 @@ sources = [
     "src/mcp_dispatch/_registration.py",
     "src/mcp_dispatch/_render.py",
     "src/mcp_dispatch/_request.py",
+    "src/mcp_dispatch/_review.py",
     "src/mcp_dispatch/_scenarios.py",
     "src/mcp_dispatch/_scope.py",
     "src/mcp_dispatch/_skill_files.py",
     "src/mcp_dispatch/_skill_meaning.py",
     "src/mcp_dispatch/_tags.py",
+    "src/mcp_dispatch/_workflows.py",
     "src/mcp_dispatch/calltext.py",
     "src/mcp_dispatch/check.py",
     "src/mcp_dispatch/cli.py",
@@ -224,8 +227,8 @@ tests = [
     "tests/test_trials.py",
     "tests/test_typed_requests.py",
 ]
-exports = ["mcp_dispatch"]
-requires = []
+exports = ["mcp_dispatch", "mcp_dispatch.check"]
+requires = ["standard"]
 
 [tool.mcp-dispatch.standard.units.standard]
 sources = [
