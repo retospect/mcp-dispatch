@@ -39,8 +39,8 @@
      uv run pytest -v -rs
      rm -rf dist
      uv build
-     uvx --from dist/*.whl mcp-dispatch guide | head -1 | grep -q '^# Write a plugin'
-     uvx --from dist/*.whl mcp-dispatch guide host | head -1 | grep -q '^# Set up a host'
+     uvx --exclude-newer P2D --from dist/*.whl mcp-dispatch guide | head -1 | grep -q '^# Write a plugin'
+     uvx --exclude-newer P2D --from dist/*.whl mcp-dispatch guide host | head -1 | grep -q '^# Set up a host'
      ```
 
 4. **Tag the verified SHA**:

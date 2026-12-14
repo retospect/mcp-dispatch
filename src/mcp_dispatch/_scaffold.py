@@ -67,6 +67,9 @@ dependencies = []
 [dependency-groups]
 dev = ["{_PIN}"]
 
+[tool.uv]
+exclude-newer = "P2D"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/{module}"]
 
@@ -88,6 +91,7 @@ def _instructions(name: str) -> str:
     return f"""# Working on {name}
 
 - Start with `uv run mcp-dispatch guide package`.
+- Wait at least 48 hours for third-party uploads. Review lock changes before `uv sync --locked`.
 - Expose an action with `uv run mcp-dispatch guide plugin`.
 - Mount plugins with `uv run mcp-dispatch guide host`.
 - Plan changes with `uv run mcp-dispatch guide spec`.

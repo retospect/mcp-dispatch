@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Use a 48-hour cooldown for third-party uploads in this project's uv configuration, generated projects, trial environments and standalone CI wheel checks. The package guide explains how to adopt the same policy and test a verified first-party wheel immediately.
+
 ## 1.0.0 (14 Dec 2026)
 
 - Actions and searches can accept one typed request. Callers still send flat keys. A request-scoped host authorizes the prepared batch and confirms each write with a receipt.

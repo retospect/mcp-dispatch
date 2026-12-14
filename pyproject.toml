@@ -49,6 +49,9 @@ Homepage = "https://github.com/retospect/mcp-dispatch"
 Repository = "https://github.com/retospect/mcp-dispatch"
 Issues = "https://github.com/retospect/mcp-dispatch/issues"
 
+[tool.uv]
+exclude-newer = "P2D"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_dispatch"]
 

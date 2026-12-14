@@ -6,6 +6,8 @@ If you are here to BUILD ON the library (write a plugin, set up a host), you do 
 
 ## Set up, test
 
+Keep the 48-hour cooldown for third-party uploads in `[tool.uv]`. Review lock changes before installing. Use `--exclude-newer P2D` for standalone uv commands. Test this checkout or its freshly built wheel immediately. For another first-party wheel verify the exact file against its independent release digest before using it early. Keep the cooldown for its dependencies.
+
 ```
 uv sync --locked --extra dev
 uv run pytest

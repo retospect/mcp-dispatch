@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import nullcontext
 from dataclasses import dataclass
 from importlib.metadata import EntryPoint
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -37,11 +38,15 @@ from mcp_dispatch.check import MAX_DOC, MAX_SUMMARY, problems, summary
 from mcp_dispatch.skills import STANDARD_NAMES, example_calls, split
 
 README = Path(__file__).parent.parent / "README.md"
+# Read the shipped text even in a source checkout where the package guide's
+# generated rule index is absent. Installed catalogue tests cover that index.
 TEXTS = {
-    "plugin": cli.guide("plugin"),
-    "host": cli.guide("host"),
-    "README": README.read_text(encoding="utf-8"),
+    name: (files("mcp_dispatch") / "agent_instructions" / f"{name}.md").read_text(
+        encoding="utf-8"
+    )
+    for name in cli.GUIDES
 }
+TEXTS["README"] = README.read_text(encoding="utf-8")
 #: a tool's name and an opening brace: what the library takes for an example call
 CALL = re.compile(rf"\b(?:{'|'.join(STANDARD_NAMES)}) \{{")
 #: a fenced block: its language, what it holds
@@ -97,14 +102,18 @@ def test_the_calls_a_guide_shows_for_the_skills_are_calls_a_host_accepts():
 
 @pytest.mark.parametrize("name", list(TEXTS))
 def test_every_command_a_guide_names_is_a_command(name):
+    """Resolve the commands in all five guides and the README through the CLI."""
     # as it is typed, not where a sentence begins with the library's name
-    named = re.findall(r"(?:uv run |`)mcp-dispatch ([a-z]+)(?: (host)\b)?", TEXTS[name])
+    named = re.findall(r"(?:uv run |`)mcp-dispatch ([\w-]+)(?: ([\w-]+))?", TEXTS[name])
     assert named
-    for command, which in named:
+    for command, which in set(named):
+        with pytest.raises(SystemExit) as result:
+            cli.main([command, "--help"])
+        assert result.value.code == 0
         if command == "guide":
-            assert cli.guide(which or "plugin").startswith("# ")
-        else:
-            assert command in ("check", "help", "call")
+            assert which in ("", "rule", *cli.GUIDES)
+            if which not in ("rule", "package"):
+                assert cli.guide(which or "plugin").startswith("# ")
 
 
 def test_the_limits_and_the_names_the_guides_give_are_the_librarys():
@@ -231,6 +240,7 @@ def test_the_plugin_of_the_plugin_guide_passes_the_check_as_it_is_written(built)
 
 
 def test_the_paths_the_guides_name_are_the_actions_of_the_plugin_guides_plugin(built):
+    """All guides use real paths from the example plugin."""
     found = built.checked().registry.resolve("get", {"path": f"{built.package}/?"})
     assert isinstance(found, Help)
     listed = re.findall(
@@ -243,7 +253,7 @@ def test_the_paths_the_guides_name_are_the_actions_of_the_plugin_guides_plugin(b
     # the plugin guide names every action it builds and no path it does not build
     assert sorted(named["plugin"]) == sorted(listed) != []
     # and no other text names a path of that package that is not there
-    assert named["README"] <= set(listed) and named["host"] <= set(listed)
+    assert all(paths <= set(listed) for paths in named.values())
 
 
 def test_every_call_a_guide_shows_is_accepted_by_the_plugin_guides_plugin(built):
