@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack
 
 from mcp_dispatch.errors import DispatchError
 from mcp_dispatch.registry import GROUP, Bound, Registry
@@ -44,6 +44,20 @@ SKILL_SEARCH = (
 )
 
 
+class PluginOptions(TypedDict, total=False):
+    """Plugin settings accepted by both integrity checks and dispatch."""
+
+    builtin_skills: bool
+    doc_limit: int | None
+
+
+class RegistryOptions(PluginOptions, total=False):
+    """Keyword arguments passed through to the host's registry."""
+
+    search: str | None
+    skill_search: Literal["meaning", "words"]
+
+
 class Dispatch:
     """One host: its tools, its plugins and what it tells an assistant first.
 
@@ -63,20 +77,11 @@ class Dispatch:
         self,
         tools: Sequence[Tool] | None = None,
         *,
-        search: str | None = None,
         group: str = GROUP,
         initial_limit: int | None = INITIAL_LIMIT,
-        skill_search: Literal["meaning", "words"] = "meaning",
-        builtin_skills: bool = True,
-        doc_limit: int | None = None,
+        **registry: Unpack[RegistryOptions],
     ) -> None:
-        self.registry = Registry(
-            tools,
-            search=search,
-            skill_search=skill_search,
-            builtin_skills=builtin_skills,
-            doc_limit=doc_limit,
-        )
+        self.registry = Registry(tools, **registry)
         self.group = group
         self.initial_limit = initial_limit
         self._initial: list[str] = []

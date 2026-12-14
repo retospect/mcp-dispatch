@@ -17,20 +17,10 @@ A package's own tests hand over its plugin classes and need no host::
     def test_the_package_is_fit_to_ship():
         assert integrity({"shelf": Shelf}) == []
 
-The check walks as an assistant does: it asks for ``?``, then the help of each
-package, each action and each argument, and has every page made. It runs when
-a package is released, as that test, and when a host is deployed, on what is
-installed there (``mcp-dispatch check``). It runs no action: it has nothing to
-hand to one, and where a host is deployed it must not write.
-
-A package's tests do have something to hand over, and run every call that is
-shown to an assistant once (``integrity(..., call=...)``,
-:func:`run_problems`): the example of each action and each call a skill
-names. That is where a function that asks its host for a thing the host does
-not have is found.
-
-Nothing is generated and nothing is pinned in a file: the check reads the
-functions and the skill files that a running host reads.
+The check walks every page of help without running actions. A package test
+can pass a context factory to `integrity(..., call=...)` to run the examples
+from each docstring and skill. The checker reads the registered functions and
+the skill files directly.
 """
 
 from __future__ import annotations
@@ -39,11 +29,11 @@ import inspect
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Unpack
 
 from mcp_dispatch import calltext
 from mcp_dispatch import skills as skill_files
-from mcp_dispatch.dispatch import Dispatch
+from mcp_dispatch.dispatch import Dispatch, PluginOptions
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
 from mcp_dispatch.registry import (
     KIND_KEY,
@@ -405,8 +395,7 @@ def integrity(
     texts: Mapping[str, str] | None = None,
     call: Make = _NO_CALL,
     refusals: tuple[type[BaseException], ...] = (),
-    builtin_skills: bool = True,
-    doc_limit: int | None = None,
+    **options: Unpack[PluginOptions],
 ) -> list[str]:
     """The check for a package's own tests: its plugin classes by the names
     they are installed under, on a host with the standard tools, or with
@@ -422,12 +411,9 @@ def integrity(
             "no plugin was handed over, so nothing would be checked:"
             ' integrity({"<package>": <the plugin class>})'
         )
-    dispatch = Dispatch(
-        tools,
-        skill_search="words",
-        builtin_skills=builtin_skills,
-        doc_limit=doc_limit,
-    )
+    if unexpected := options.keys() - PluginOptions.__optional_keys__:
+        raise TypeError(f"Unknown integrity option {min(unexpected)!r}")
+    dispatch = Dispatch(tools, skill_search="words", **options)
     for name, plugin in plugins.items():
         dispatch.add(name, plugin)
     out = problems(dispatch, texts=texts)
