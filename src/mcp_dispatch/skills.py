@@ -27,289 +27,44 @@ generated from them: ``mcp-dispatch check`` reads the same files.
 
 from __future__ import annotations
 
-import re
-import threading
-from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+import re as re
+import threading as threading
+from collections.abc import Iterable
+from collections.abc import Iterator as Iterator
+from collections.abc import Sequence as Sequence
+from dataclasses import dataclass as dataclass
+from pathlib import Path as Path
+from typing import TYPE_CHECKING as TYPE_CHECKING
+from typing import Any as Any
 
-from mcp_dispatch import calltext
-from mcp_dispatch._skill_meaning import (
-    UNASKED_SIMILARITY,
-    UNASKED_WITHIN,
-    UNASKED_WORDS,
-)
-from mcp_dispatch.calltext import _scan
-from mcp_dispatch.errors import NOT_FOUND, DispatchError
-from mcp_dispatch.index import MemoryIndex, words
-from mcp_dispatch.tags import (
-    SEARCH,
-    Plugin,
-    action,
-    searches,
-)
-
-if TYPE_CHECKING:
-    from mcp_dispatch.registry import Registry
-
-
-#: the tools whose calls are looked for in a text unless a registry says
-#: which it has (``Registry.example_calls``)
-STANDARD_NAMES = calltext.STANDARD_NAMES
-_KEY_RE = re.compile(r"^([A-Za-z][\w-]*):(.*)$")
-#: a skill's name, which is its file's: it is asked for in lower case
-_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-NAME_RULE = (
-    "a skill's name is its file's name: lower case words with hyphens (a-z, 0-9,"
-    " - and _), e.g. lend-a-book.md"
-)
-
-
-@dataclass(frozen=True)
-class Skill:
-    name: str  # the file's name without .md
-    package: str
-    title: str
-    summary: str
-    answers: tuple[str, ...]
-    #: the paths its example calls name ("search" for a search)
-    uses: tuple[str, ...]
-    file: Path
-
-    @property
-    def text(self) -> str:
-        """The guide itself, without its header; read when asked for."""
-        return split(self.file.read_text(encoding="utf-8"))[1]
-
-
-# ------------------------------------------------------------------ the header
-
-
-def _plain(value: str) -> str:
-    value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        return value[1:-1]
-    return value
-
-
-def split(text: str) -> tuple[dict[str, str | list[str]], str]:
-    """A skill file as (header, body).
-
-    The header is the small part of YAML that skill files use: ``key: value``,
-    ``key: [a, b]``, and ``key:`` followed by ``- item`` lines. Anything else
-    raises ``ValueError`` naming the line.
-    """
-    # a byte order mark or an empty line before the header is no part of it
-    lines = text.lstrip("\ufeff").lstrip().splitlines()
-    if not lines or lines[0].strip() != "---":
-        raise ValueError("the file does not start with a header (a line `---`)")
-    try:
-        end = next(n for n in range(1, len(lines)) if lines[n].strip() == "---")
-    except StopIteration:
-        raise ValueError("the header is not closed (a second line `---`)") from None
-    header: dict[str, str | list[str]] = {}
-    key: str | None = None
-    for number, line in enumerate(lines[1:end], 2):
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        found = _KEY_RE.match(line)
-        if found:
-            key, value = found.group(1), found.group(2).strip()
-            if value.startswith("[") and value.endswith("]"):
-                header[key] = [_plain(v) for v in value[1:-1].split(",") if v.strip()]
-            else:
-                header[key] = _plain(value) if value else []
-        elif line.lstrip().startswith("- ") and key is not None:
-            items = header[key]
-            if not isinstance(items, list):
-                raise ValueError(f"line {number}: `{key}` has a value and a list")
-            items.append(_plain(line.lstrip()[2:]))
-        else:
-            raise ValueError(f"line {number} of the header is not understood: {line!r}")
-    return header, "\n".join(lines[end + 1 :]).strip()
-
-
-def read(
-    package: str, file: Path, tools: Sequence[str]
-) -> tuple[Skill | None, list[str]]:
-    """One skill file: the skill, or what is wrong with the file."""
-    where = f"{package}: skills/{file.name}"
-    problems = []
-    if not _NAME_RE.match(file.stem):
-        problems.append(f"{where}: {NAME_RULE}; rename the file")
-    try:
-        header, body = split(file.read_text(encoding="utf-8"))
-    except ValueError as exc:
-        return None, [*problems, f"{where}: {exc}"]
-    for key in ("title", "summary"):
-        if not isinstance(header.get(key), str) or not header[key]:
-            problems.append(f"{where}: the header needs `{key}: <one line>`")
-    answers = header.get("answers")
-    if not isinstance(answers, list) or not answers or not all(answers):
-        problems.append(
-            f"{where}: the header needs `answers:` with one or more `- <question>`"
-            " lines, the questions this skill answers"
-        )
-    uses: list[str] = []
-    try:
-        for tool, arguments in example_calls(body, tools):
-            path = SEARCH if tool == SEARCH else str(arguments["path"])
-            if path not in uses:
-                uses.append(path)
-    except ValueError as exc:
-        problems.append(f"{where}: {exc}")
-    if problems:
-        return None, problems
-    assert isinstance(answers, list)
-    return (
-        Skill(
-            file.stem,
-            package,
-            str(header["title"]),
-            str(header["summary"]),
-            tuple(answers),
-            tuple(uses),
-            file,
-        ),
-        [],
-    )
-
-
-def files(directory: Path) -> list[Path]:
-    """The skill files of a directory, by the skills' names."""
-    return sorted(directory.glob("*.md"), key=lambda file: file.stem)
-
-
-def scan(
-    package: str, directory: Path, tools: Sequence[str]
-) -> tuple[list[Skill], list[str]]:
-    """Every skill file of a directory, read from its header, and what is
-    wrong with those that cannot be read."""
-    skills, problems = [], []
-    for file in files(directory):
-        skill, wrong = read(package, file, tools)
-        problems += wrong
-        if skill is not None:
-            skills.append(skill)
-    return skills, problems
-
-
-# ------------------------------------------------------------- calls in a text
-
-
-def example_calls(
-    text: str, tools: Iterable[str] = STANDARD_NAMES
-) -> Iterator[tuple[str, dict[str, Any]]]:
-    """Every ``<tool> {...json...}`` in a text, as (tool, arguments).
-
-    What follows a tool's name and an opening brace must be a JSON object: a
-    call with its ``path`` (the search tool takes none), or ``calls``, a list
-    of such objects, which gives one example per call. Anything else raises
-    ``ValueError``, so a broken example fails the build and is not skipped.
-    """
-    for found in _scan(text, tuple(tools), "example", False):
-        tool, value = found.tool, found.arguments
-        # several calls in one: each is an example of its own
-        if "calls" in value and len(value) > 1:
-            raise ValueError(
-                f'"calls" stands alone in an example, each call inside it with'
-                f" its own arguments: {value!r}"
-            )
-        calls = value.get("calls", [value])
-        if (
-            not isinstance(calls, list)
-            or not calls
-            or not all(isinstance(c, dict) for c in calls)
-        ):
-            raise ValueError(
-                f'"calls" in an example is a list of one or more calls: {value!r}'
-            )
-        for one in calls:
-            if tool != SEARCH and "path" not in one:
-                raise ValueError(f"an example call has no path: {one!r}")
-            yield tool, one
-
+from mcp_dispatch import calltext as calltext
+from mcp_dispatch._guide import KIND as KIND
+from mcp_dispatch._guide import UNASKED as UNASKED
+from mcp_dispatch._guide import Skill as Skill
+from mcp_dispatch._guide import _SkillSearch as _SkillSearch
+from mcp_dispatch._guide import split as split
+from mcp_dispatch._skill_files import NAME_RULE as NAME_RULE
+from mcp_dispatch._skill_files import STANDARD_NAMES as STANDARD_NAMES
+from mcp_dispatch._skill_files import _guide_answer as _guide_answer
+from mcp_dispatch._skill_files import example_calls as example_calls
+from mcp_dispatch._skill_files import files as files
+from mcp_dispatch._skill_files import line as line
+from mcp_dispatch._skill_files import read as read
+from mcp_dispatch._skill_files import scan as scan
+from mcp_dispatch._skill_meaning import UNASKED_SIMILARITY as UNASKED_SIMILARITY
+from mcp_dispatch._skill_meaning import UNASKED_WITHIN as UNASKED_WITHIN
+from mcp_dispatch._skill_meaning import UNASKED_WORDS as UNASKED_WORDS
+from mcp_dispatch._tags import SEARCH as SEARCH
+from mcp_dispatch._tags import action as action
+from mcp_dispatch._tags import searches as searches
+from mcp_dispatch.errors import NOT_FOUND as NOT_FOUND
+from mcp_dispatch.errors import DispatchError as DispatchError
+from mcp_dispatch.index import MemoryIndex
+from mcp_dispatch.index import words as words
+from mcp_dispatch.registry import Plugin as Plugin
+from mcp_dispatch.registry import skills_plugin as skills_plugin
 
 # ------------------------------------------------------------------ the search
-
-
-#: the kind a search names to ask for the guides alone
-KIND = "skill"
-#: how many guides a search for something else names at most
-UNASKED = 3
-
-_FALLBACK = "Guide search used shared words because the meaning model was unavailable."
-
-
-class _SkillSearch:
-    """The guides as a kind of the store in memory (index.py), and the bars a
-    guide has to clear to be named. A guide is a thing of its package, of the
-    kind ``skill``, with its file's name as ref; its pieces are its title, its
-    summary and each of its ``answers``."""
-
-    def __init__(self, index: MemoryIndex) -> None:
-        self.index = index
-        self.words_only = index.by == "words"
-        #: the guides as they were put into the store, by package and name
-        self._put: dict[tuple[str, str], Skill] = {}
-        self._lock = threading.Lock()
-
-    def keep(self, guides: Iterable[Skill]) -> dict[tuple[str, str], Skill]:
-        """Bring the store in step with the guides installed now. The
-        registry holds them, in a dict that a host or a test may add to: so
-        this is done when a package is registered and before each search for
-        guides, and the store is no second list to maintain."""
-        now = {(s.package, s.name): s for s in guides}
-        with self._lock:
-            for key in [k for k, s in self._put.items() if now.get(k) != s]:
-                self.index.remove(key[0], KIND, key[1])
-                del self._put[key]
-            for key, skill in now.items():
-                if key in self._put:
-                    continue
-                texts = (skill.title, skill.summary, *skill.answers)
-                for piece, text in enumerate(texts):
-                    self.index.put(skill.package, KIND, skill.name, text, piece)
-                self._put[key] = skill
-        return now
-
-    def matches(
-        self, skills: Iterable[Skill], q: str, *, beside: bool = False
-    ) -> tuple[list[Skill], str]:
-        """The guides for ``q``, best first, and a line to add when the model
-        could not be used. ``beside``: the search named no kind and other
-        packages answer too, so a guide is named only when it fits well."""
-        guides = tuple(skills)
-        if not guides or not q.strip():
-            return [], ""
-        asked = words(q)
-        if beside and not self.words_only and len(asked) < UNASKED_WORDS:
-            # a word alone is close to every guide that has it: say
-            # nothing, and do not load the model for it
-            return [], ""
-        put = self.keep(guides)
-        hits = self.index.search(q, kind=KIND, limit=None)
-        found = [
-            (put[h.package, h.ref], h.score) for h in hits if (h.package, h.ref) in put
-        ]
-        if hits.by == "meaning":
-            if beside and found:
-                bar = max(UNASKED_SIMILARITY, found[0][1] - UNASKED_WITHIN)
-                found = [pair for pair in found if pair[1] > bar][:UNASKED]
-            return [skill for skill, _ in found], ""
-        if beside:
-            # one shared word is too little: a search for notes about a hub
-            # would bring every guide that has "hub" in its name
-            found = [
-                (s, score)
-                for s, score in found
-                if len(
-                    asked & words(" ".join((s.name, s.title, s.summary, *s.answers)))
-                )
-                >= 2
-            ]
-        return [skill for skill, _ in found], "" if self.words_only else _FALLBACK
 
 
 def rank(skills: Iterable[Skill], q: str) -> list[Skill]:
@@ -317,126 +72,3 @@ def rank(skills: Iterable[Skill], q: str) -> list[Skill]:
     the name or title counts three, in the best matching answer two, in the
     summary one."""
     return _SkillSearch(MemoryIndex("words")).matches(skills, q)[0]
-
-
-def line(skill: Skill) -> str:
-    return f"- {skill.name} ({skill.package}): {skill.title}: {skill.summary}"
-
-
-_LIST_DOC = """List every how-to guide installed here.
-
-Returns:
-    One line per guide: its name, the package it came with, its title and
-    what it is for.
-
-Example:
-    {read} {{"path": "skill/list"}}
-"""
-
-_GET_DOC = """Read one how-to guide.
-
-Args:
-    name: The guide's name, as `skill/list` and the search show it,
-        e.g. "share-a-hub".
-
-Returns:
-    The guide's text. Its example calls are checked against the actions.
-
-Example:
-    {read} {{"path": "skill/get", "name": "share-a-hub"}}
-"""
-
-
-def _guide_answer(
-    registry: Registry,
-    q: str,
-    t: str | None = None,
-    limit: int = 5,
-    *,
-    beside: bool = False,
-) -> str:
-    if not registry.skills:
-        return "No skills are installed here."
-    read = registry.read_tool
-    get_one = calltext.render(read, {"path": "skill/get", "name": "<name>"})
-    list_all = calltext.render(read, {"path": "skill/list"})
-    # where the guides alone answer, the search is one for guides, with or
-    # without `t`
-    found, note = registry._skill_search.matches(
-        registry.skills.values(), q, beside=beside
-    )
-    lines = []
-    if found and beside:
-        lines.append(
-            f"How-to guides that fit what you asked for (read one with {get_one}):"
-        )
-        lines.extend(line(s) for s in found[:UNASKED])
-    elif found:
-        lines.extend(line(s) for s in found[: max(1, limit)])
-        lines.append(f"next: {get_one} reads one")
-    elif not beside:
-        lines.extend(
-            [
-                "No skill matches.",
-                f"next: {list_all} lists them all",
-            ]
-        )
-    if note:
-        lines.append(note)
-    return "\n".join(lines)
-
-
-def skills_plugin(read: str) -> type[Plugin]:
-    """The skill package of a host whose reading tool is called ``read``."""
-    get_one = calltext.render(read, {"path": "skill/get", "name": "<name>"})
-    read_one = f"next: {get_one} reads one"
-    list_all = calltext.render(read, {"path": "skill/list"})
-
-    class Skills(Plugin):
-        """How-to guides: which calls to make for a task, in which order, and why."""
-
-        @action(read)
-        def list(self, call: Any) -> str:
-            skills = self.registry.skills
-            if not skills:
-                return "No skills are installed here."
-            return "\n".join([*(line(s) for s in skills.values()), read_one])
-
-        list.__doc__ = _LIST_DOC.format(read=read)
-
-        @action(read)
-        def get(self, call: Any, *, name: str) -> str:
-            skill = self.registry.skills.get(name.strip().lower())
-            if skill is None:
-                raise DispatchError(
-                    NOT_FOUND,
-                    f"no skill is called {name!r}",
-                    hint=f"{list_all} lists them",
-                )
-            return skill.text
-
-        get.__doc__ = _GET_DOC.format(read=read)
-
-        @searches(kinds=[KIND])
-        def search(
-            self, call: Any, *, q: str, t: str | None = None, limit: int = 5
-        ) -> str:
-            """Find how-to guides for a task described in your own words.
-
-            Args:
-                q: The task in plain words, e.g. "share a hub with a colleague".
-                t: Ask for the guides alone, e.g. "skill". Left out, everything
-                    installed is searched, and up to three closely matching guides
-                    are shown alongside other results.
-                limit: How many guides at most, e.g. 3.
-
-            Returns:
-                The best matches, one line each: name, package, title and what
-                the guide is for.
-
-            Example:
-                search {"t": "skill", "q": "share a hub with a colleague"}
-            """
-            return _guide_answer(self.registry, q, t, limit)
-
-    return Skills

@@ -23,6 +23,7 @@ class DispatchError(Exception):
         self.hint = hint
 
     def render(self) -> str:
+        """Format the refusal and its optional hint for the caller."""
         text = f"[error:{self.code}] {self.message}"
         if self.hint:
             text += f"\nhint: {self.hint}"

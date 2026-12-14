@@ -295,3 +295,41 @@ def test_model_files_follow_fastembed_then_xdg_then_the_home_cache(
     monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(tmp_path / "image"))
     assert meaning._cache_dir() == tmp_path / "image"
     assert list(tmp_path.iterdir()) == []
+
+
+def test_scoped_search_keeps_the_embedding_cache_and_ranks_only_permitted_guides(
+    monkeypatch,
+):
+    """A hidden best match cannot push an allowed result below the relative bar."""
+    from mcp_dispatch import Host, Outcome
+
+    embedded = []
+    vectors = at_similarity({"private": 1.0, "visible": 0.7})
+
+    def embed(texts):
+        embedded.extend(texts)
+        return vectors(texts)
+
+    monkeypatch.setattr(meaning, "_load", lambda: embed)
+    host = Dispatch()
+    host.add("catalogue", Catalogue)
+    host.registry.skills.update(
+        {name: guide(name, name) for name in ("private", "visible")}
+    )
+
+    def ask(privileged):
+        def visible(tool, path):
+            return privileged or path != "howto/private"
+
+        policy = Host(
+            visible, lambda _: None, lambda bound: Outcome("read", bound.invoke(None))
+        )
+        (results,) = host.execute("search", {"q": "unseen task"}, host=policy)
+        assert results.status == "read"
+        return results.payload
+
+    assert "- private " in ask(True)
+    limited = ask(False)
+    assert "- visible " in limited and "private" not in limited
+    assert "- private " in ask(True)
+    assert embedded.count("private") == embedded.count("visible") == 1

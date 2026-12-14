@@ -14,9 +14,6 @@ def dispatch() -> Dispatch:
     d.add_initial_message(SKILL_SEARCH)
     return d
 
-
-if __name__ == "__main__":
-    dispatch().server("bookshelf").run()
 ```
 
 ```toml
@@ -56,33 +53,87 @@ The initial message, the tools' descriptions and their schemas are read in every
 - If one call has to come first, say so in the search's description as well: `Dispatch(search="Search the books, after the start call has begun the conversation. ...")`, with the start call written out as your first message writes it. A tool called `search` is an obvious first call. On a host whose first message named its start call, conversations that began with one plain request began with the search in a third of the cases, and in none once the search's description said what comes before it.
 - Every part here is a text an assistant acts on. Change one at a time and try the change with a real assistant before you ship it: `mcp_dispatch.trials.run_session` runs one that has your server's tools and nothing else, and reads what it called from the transcript.
 
-## What an action gets as `call`
+## Scope each request to its caller
 
-`server(name, call=make)` calls `make(ctx)` for every call and passes the result to the action as its first argument; `ctx` is the MCP context of the request. Left out, actions get `None`.
+The application builds one `Dispatch` for its installed plugins. It supplies a fresh `Host` for each authenticated request. The factory receives the MCP context and closes over the caller. Use the same scoped host for the entire batch.
 
-```python
-store = Store("books.db")
-dispatch().server("bookshelf", call=lambda ctx: store).run()
-```
-
-The server runs each call in a worker thread. An action's `DispatchError` reaches the assistant as `[error:Code] message` with a `hint:` line; any other exception is logged and answered as `[error:Internal]` without details.
-
-## A server of your own
-
-A host with its own sign-in, transactions or limits builds its FastMCP server itself and mounts the tools:
+The example assumes your application supplies an account with `visible` and `authorize` methods and a transaction context. The transaction exposes the book store, rechecks permission, records whether a refusal rolled back and supplies a durable receipt after commit.
 
 ```python
-mcp = FastMCP("notes", instructions=d.initial_message)  # and your own sign-in, routes, settings
+from mcp_dispatch import DispatchError, Host, Outcome
 
-async def run(ctx, bound):
-    # one call: open the transaction (bound.tool.writes says of which kind),
-    # build what the actions get as `call`, run, commit or roll back
-    return await in_a_transaction(ctx, lambda call: bound.run(call))
 
-d.mount(mcp, run)
+def scoped(account, storage):
+    def run(bound):
+        write = bound.tool.writes
+        tx = storage.transaction(account, writes=write)
+        try:
+            with tx:
+                tx.authorize(bound)
+                answer = bound.invoke(tx.books)
+        except DispatchError as exc:
+            if write and not tx.rolled_back:
+                return Outcome("unknown", retry="reconcile")
+            retry = "reread" if exc.code == "Conflict" else "fix"
+            return Outcome("refused", exc.render(), error=exc.code, retry=retry)
+        if write:
+            return Outcome("committed", answer, receipt=tx.receipt)
+        return Outcome("read", answer)
+
+    return Host(account.visible, account.authorize, run)
 ```
 
-`bound.action.path` names the call for a log; `bound.params` are its checked arguments. Let an action's `DispatchError` pass through `run`, so that your transaction rolls back: it reaches the assistant as `[error:Code] message` all the same. Any other exception is yours to log and to answer.
+`visible(tool, path)` controls discovery, including help. An empty path asks about the tool. `authorize(bound)` checks the normalized `bound.params` and explicitly supplied names in `bound.supplied` before any write starts. Raise `DispatchError` on refusal. Recheck mutable permissions in the transaction. The first argument of the action, `call`, is the object passed to `bound.invoke`.
+
+## Serve or mount the tools
+
+```python
+def serve(d, authenticate, storage):
+    def request_host(ctx):
+        return scoped(authenticate(ctx), storage)
+
+    d.server("bookshelf", host=request_host).run()
+
+
+def mount(d, mcp, authenticate, storage):
+    d.mount(mcp, host=lambda ctx: scoped(authenticate(ctx), storage))
+```
+
+For direct use, `d.execute(tool, arguments, host=scoped(account, storage))` returns one ordered outcome per position. A preflight refusal leaves every other write unstarted. If execution stops, keep earlier receipts. For an unknown commit reconcile with storage before retrying. Only replay an individual effect when its provider supports a stable operation key and confirms the same input. A conflict requires rereading the target. Independent reads may continue.
+
+### A local test server
+
+The `host=` factory returns a `Host`. Pass the per-item context to `bound.invoke` inside its `run` callback. For a single-user fixture with immediate effects, the application can supply a fresh `State()` for each call.
+
+```python
+from uuid import uuid4
+
+from mcp_dispatch import DispatchError, Host, Outcome
+
+
+def local_request(ctx):
+    def run(bound):
+        state = State()
+        try:
+            value = bound.invoke(state)
+        except DispatchError as exc:
+            return Outcome("refused", exc.render(), error=exc.code, retry="fix")
+        if bound.tool.writes:
+            return Outcome("committed", value, receipt=f"local-{uuid4().hex}")
+        return Outcome("read", value)
+
+    return Host(visible=lambda tool, path: True, authorize=lambda bound: None, run=run)
+
+
+def server():
+    return dispatch().server("lab", host=local_request)
+```
+
+This fixture assumes refusal leaves state unchanged. A local receipt confirms the immediate effect only. Use the transaction example for shared or persistent data.
+
+### Read decisions separately from the answer
+
+An action can successfully return the literal payload `[error:Message]`. Read the outcome's `status`, even when the text looks like an error. MCP sets `isError` on any unsuccessful position and returns each decision under `structuredContent.items`. The CLI exits with 1 for an unsuccessful execution. If write two of three loses confirmation, keep the first receipt, reconcile the second write and leave the third unstarted. Never repeat the entire batch.
 
 ## A call as text
 
@@ -110,7 +161,9 @@ uv run mcp-dispatch call search q=herbert t=book
 uv run mcp-dispatch call create '{"path": "shelf/add", "title": "Dune"}'
 ```
 
-A value is passed as its text and read by the action's type hints. What the actions get as `call` there is what a function of yours returns, named in the same table: `call = "my_package.host:store"`. It is called once for each call that is made. If it returns a context manager, that is entered for the one call and left after it: open a transaction there, commit it when the block ends, and roll it back when it ends with an exception, which is how a refused call leaves it. The command returns 0 when the call went well and 1 when it was refused.
+For a scoped CLI host, set `request_host = "my_package.host:request_host"` under `[tool.mcp-dispatch]`. Implement this zero-argument factory to authenticate the local user and return `scoped(account, storage)`. It also controls terminal help. Keep `call` and `--call` unset with this factory.
+
+For a simple local adapter, a value is passed as its text and read by the action's type hints. What the actions get as `call` there is what a function of yours returns, named in the same table: `call = "my_package.host:store"`. It is called once for each call that is made. If it returns a context manager, that is entered for the one call and left after it: open a transaction there, commit it when the block ends, and roll it back when it ends with an exception, which is how a refused call leaves it. The command returns 0 when the call went well and 1 when it was refused.
 
 ## Check
 

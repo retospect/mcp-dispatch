@@ -15,7 +15,9 @@ NOT_THE_PROJECT = (".git", ".venv", ".*_cache", "__pycache__", "dist", "runs")
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="the build is run with uv")
+@pytest.mark.contract
 def test_the_sdist_holds_what_the_tests_load_and_nothing_a_trial_run_left(tmp_path):
+    """The sdist holds what the tests load and nothing a trial run left."""
     project = shutil.copytree(
         ROOT, tmp_path / "project", ignore=shutil.ignore_patterns(*NOT_THE_PROJECT)
     )

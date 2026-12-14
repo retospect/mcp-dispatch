@@ -13,9 +13,17 @@ assistant before it acts.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
-from typing import TYPE_CHECKING, Any
+import logging
+from collections.abc import Awaitable, Callable
+from concurrent.futures import CancelledError
+from dataclasses import replace
+from functools import cache
+from inspect import isawaitable
+from typing import TYPE_CHECKING, Any, cast
 
+from mcp_dispatch._execution import Host, Outcome, execute
+from mcp_dispatch._render import render
+from mcp_dispatch._scope import scoped
 from mcp_dispatch.errors import DispatchError
 from mcp_dispatch.registry import (
     CALLS_KEY,
@@ -23,23 +31,16 @@ from mcp_dispatch.registry import (
     MAX_CALLS,
     PATH_KEY,
     Bound,
-    Help,
     Registry,
-    label,
-    repaired,
-    report,
 )
 from mcp_dispatch.tags import SEARCH, Tool
 
 if TYPE_CHECKING:
+    from mcp import types
     from mcp.server.fastmcp import FastMCP
     from mcp.types import ToolAnnotations
 
-#: What the host does with one checked call: ``run(ctx, bound)`` answers with
-#: its text. The host opens its transaction (``bound.tool.writes`` says of
-#: which kind), builds what its actions need about the call and returns
-#: ``bound.run(<that>)``, or the text of the error.
-Run = Callable[[Any, Bound], Awaitable[str]]
+log = logging.getLogger("mcp_dispatch")
 
 
 def tool_annotations(tool: Tool, *, open_world: bool = False) -> ToolAnnotations:
@@ -58,16 +59,24 @@ def hints(tool: Tool, *, open_world: bool = False) -> dict[str, Any]:
     return tool_annotations(tool, open_world=open_world).model_dump(exclude_none=True)
 
 
+def _calls(what: str, key: str) -> dict[str, Any]:
+    return {
+        "type": "array",
+        "items": {"type": "object"},
+        "description": (
+            f"In place of `{key}`, for several {what} at once: a list of up to"
+            f" {MAX_CALLS} calls, each an object with its own `{key}` and arguments."
+            " Each runs on its own; all are answered together."
+        ),
+    }
+
+
 def schema(tool: Tool, *, example_path: str | None = None) -> dict[str, Any]:
     """The input schema of a tool: ``path`` or ``calls`` (the search: ``q``,
     ``t`` or ``calls``), neither required, every other key let through. The
     dispatcher says what is missing."""
-    several = (
-        f"for several {{what}} at once: a list of up to {MAX_CALLS} calls, each an"
-        " object with its own {keys}. Each runs on its own; all are answered together."
-    )
     if tool.name == SEARCH:
-        first: dict[str, Any] = {
+        properties: dict[str, Any] = {
             "q": {
                 "type": "string",
                 "description": "What to look for, in plain words.",
@@ -77,38 +86,19 @@ def schema(tool: Tool, *, example_path: str | None = None) -> dict[str, Any]:
                 "description": 'Only this kind, e.g. "skill" for the how-to guides.'
                 " Left out: every kind.",
             },
+            CALLS_KEY: _calls("searches", "q"),
         }
-        calls = "In place of `q`, " + several.format(
-            what="searches", keys="`q` and arguments"
-        )
     else:
         example = f', e.g. "{example_path}"' if example_path else ""
-        first = {
+        properties = {
             PATH_KEY: {
                 "type": "string",
                 "description": f'Where the call goes: "<package>/<action>"{example}.'
                 " With a `?` at the end it returns help.",
-            }
-        }
-        calls = "In place of `path`, " + several.format(
-            what="calls", keys="`path` and arguments"
-        )
-    return {
-        "type": "object",
-        "properties": {
-            **first,
-            CALLS_KEY: {
-                "type": "array",
-                "items": {"type": "object"},
-                "description": calls,
             },
-        },
-        "additionalProperties": True,
-    }
-
-
-def _shape(path: str) -> str:  # only its metadata is used: text in, text out
-    return path
+            CALLS_KEY: _calls("calls", PATH_KEY),
+        }
+    return {"type": "object", "properties": properties, "additionalProperties": True}
 
 
 def listed(registry: Registry) -> list[Tool]:
@@ -117,79 +107,209 @@ def listed(registry: Registry) -> list[Tool]:
     host = registry.host_tools
     return [
         *(t for t in host if not t.writes),
-        registry.tools[SEARCH],
+        *(t for t in registry.tools.values() if t.name == SEARCH),
         *(t for t in host if t.writes),
+    ]
+
+
+async def _await(value: Awaitable[Any]) -> Any:
+    return await value
+
+
+def _complete(value: Any) -> Any:
+    """Finish an async operation on its owning loop before the next item."""
+    if isawaitable(value):
+        from anyio import from_thread
+
+        return from_thread.run(_await, value)
+    return value
+
+
+def _worker_host(host: Host, cancelled: type[BaseException]) -> Host:
+    from anyio import from_thread
+
+    if not isinstance(host, Host):
+        raise TypeError("The request factory must return a Host.")
+
+    @cache
+    def visible(tool: str, path: str) -> bool:
+        return _complete(host.visible(tool, path)) is True
+
+    def authorize(bound: Bound) -> None:
+        check: Callable[[Bound], object] = host.authorize
+        if _complete(check(bound)) is not None:
+            raise TypeError("authorize must return None or raise DispatchError.")
+
+    def run(bound: Bound) -> Outcome:
+        try:
+            from_thread.check_cancelled()
+            return cast(Outcome, _complete(host.run(bound)))
+        except (cancelled, CancelledError):
+            if bound.tool.writes:
+                return Outcome("unknown", error="Cancelled", retry="reconcile")
+            return Outcome("failed", error="Cancelled")
+
+    return Host(visible, authorize, run)
+
+
+def _content(result: Outcome, blocks: list[types.ContentBlock]) -> Outcome:
+    """Keep native attachments in the response and label their position in text."""
+    from mcp import types
+
+    value = result.payload
+    values = value if isinstance(value, list | tuple) else (value,)
+    if not values or not all(isinstance(v, types.ContentBlock) for v in values):
+        return result
+    parts = []
+    for block in values:
+        if isinstance(block, types.TextContent):
+            parts.append(block.text)
+        else:
+            blocks.append(block)
+            parts.append(f"[{block.type} attachment {len(blocks)}]")
+    return replace(result, payload="\n".join(parts))
+
+
+def _response(results: list[Outcome]) -> types.CallToolResult:
+    from mcp import types
+
+    blocks: list[types.ContentBlock] = []
+    display = render([_content(result, blocks) for result in results])
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=display.text), *blocks],
+        structuredContent={"items": display.items},
+        isError=not display.success,
+    )
+
+
+async def _request(
+    registry: Registry,
+    params: types.CallToolRequestParams,
+    factory: Callable[[Any], Host],
+    context: Any,
+) -> types.CallToolResult:
+    import anyio
+    from mcp import types
+
+    def work() -> list[Outcome] | None:
+        host = _worker_host(_complete(factory(context)), cancelled)
+        results = execute(registry, params.name, params.arguments or {}, host=host)
+        # Reuse the visibility decision made inside execute after its snapshot.
+        return results if host.visible(params.name, "") else None
+
+    cancelled = anyio.get_cancelled_exc_class()
+    try:
+        results = await anyio.to_thread.run_sync(work)
+    except DispatchError as exc:
+        results = [Outcome("refused", exc.render(), error=exc.code, retry="fix")]
+    except Exception:
+        log.exception("Cannot establish a request host")
+        error = DispatchError("Internal", "cannot establish a request host")
+        results = [Outcome("failed", error.render(), error=error.code)]
+    if results is None:
+        return types.CallToolResult(
+            content=[
+                types.TextContent(type="text", text=f"Unknown tool: {params.name}")
+            ],
+            isError=True,
+        )
+    return _response(results)
+
+
+def _discovery(
+    registry: Registry, host: Host, example_path: str | None, open_world: bool
+) -> list[types.Tool]:
+    from mcp import types
+
+    view = scoped(registry, host.visible)
+    if example_path and not any(a.path == example_path for a in view.actions()):
+        example_path = None
+
+    def inputs(tool: Tool) -> dict[str, Any]:
+        fields = schema(tool, example_path=example_path)
+        if tool.name == SEARCH and not view.suggest_skills:
+            fields["properties"][KIND_KEY]["description"] = (
+                "Restrict the search to one listed kind."
+            )
+        return fields
+
+    return [
+        types.Tool(
+            name=tool.name,
+            description=tool.description,
+            inputSchema=inputs(tool),
+            annotations=tool_annotations(tool, open_world=open_world),
+        )
+        for tool in listed(view)
     ]
 
 
 def register(
     mcp: FastMCP,
     registry: Registry,
-    run: Run,
+    host: Callable[[Any], Host],
     *,
     example_path: str | None = None,
     open_world: bool = False,
 ) -> None:
-    """Add the registry's tools to ``mcp``. ``run`` makes each checked call
-    (see :data:`Run`). ``example_path`` is a path to name in the schema of
-    ``path``; ``open_world`` says whether the tools reach beyond the host."""
-    from mcp.server.fastmcp.tools.base import Tool as McpTool
-    from mcp.server.fastmcp.utilities.func_metadata import func_metadata
+    """Keep request-specific listings out of the SDK's shared tool cache."""
+    import anyio
+    from mcp import types
 
-    class PathTool(McpTool):
-        """A tool whose arguments are not a fixed signature: the whole object
-        goes to the dispatcher."""
+    handlers = mcp._mcp_server.request_handlers
+    previous_list = handlers[types.ListToolsRequest]
+    previous_call = handlers[types.CallToolRequest]
 
-        async def run(
-            self,
-            arguments: dict[str, Any],
-            context: Any = None,
-            convert_result: bool = False,
-        ) -> Any:
-            result = await self.fn(arguments, context)
-            return self.fn_metadata.convert_result(result) if convert_result else result
+    async def discover(request: types.ListToolsRequest | None) -> types.ServerResult:
+        original = await previous_list(request)
+        page = original.root
+        if request is None or not isinstance(page, types.ListToolsResult):
+            return original
+        tools = [t for t in page.tools if t.name not in registry.tools]
+        context = mcp.get_context()
+        cancelled = anyio.get_cancelled_exc_class()
 
-    for tool in listed(registry):
-        mcp._tool_manager._tools[tool.name] = PathTool(
-            fn=_caller(registry, run, tool.name),
-            name=tool.name,
-            title=None,
-            description=tool.description,
-            parameters=schema(tool, example_path=example_path),
-            fn_metadata=func_metadata(_shape, structured_output=False),
-            is_async=True,
-            context_kwarg=None,
-            annotations=tool_annotations(tool, open_world=open_world),
+        def visible() -> list[types.Tool]:
+            actor = _worker_host(_complete(host(context)), cancelled)
+            return _discovery(registry, actor, example_path, open_world)
+
+        try:
+            tools.extend(await anyio.to_thread.run_sync(visible))
+        except Exception:
+            log.exception("Cannot establish a discovery host")
+        return types.ServerResult(page.model_copy(update={"tools": tools}))
+
+    async def call(request: types.CallToolRequest) -> types.ServerResult:
+        if request.params.name not in registry.tools:
+            return await previous_call(request)
+        result = await _request(registry, request.params, host, mcp.get_context())
+        return types.ServerResult(result)
+
+    handlers[types.ListToolsRequest] = discover
+    handlers[types.CallToolRequest] = call
+    _direct(mcp, registry)
+
+
+def _direct(mcp: FastMCP, registry: Registry) -> None:
+    """Expose the same views to direct SDK callers of a mounted server."""
+    from mcp import types
+
+    native = mcp.call_tool
+    handlers = mcp._mcp_server.request_handlers
+
+    async def list_tools() -> list[types.Tool]:
+        result = await handlers[types.ListToolsRequest](types.ListToolsRequest())
+        assert isinstance(result.root, types.ListToolsResult)
+        return result.root.tools
+
+    async def call_tool(name: str, arguments: dict[str, Any]) -> Any:
+        if name not in registry.tools:
+            return await native(name, arguments)
+        params = types.CallToolRequestParams(name=name, arguments=arguments)
+        result = await handlers[types.CallToolRequest](
+            types.CallToolRequest(params=params)
         )
+        return result.root
 
-
-def _caller(
-    registry: Registry, run: Run, tool: str
-) -> Callable[[Mapping[str, Any], Any], Awaitable[str]]:
-    async def call(arguments: Mapping[str, Any], ctx: Any) -> str:
-        try:
-            batch = registry.batch(arguments, tool)
-        except DispatchError as exc:
-            return exc.render()
-        if batch is None:
-            return await one(arguments, ctx)
-        # one after the other, each as if it had come alone
-        answers = [(label(item, tool), await one(item, ctx)) for item in batch.calls]
-        return repaired(batch.repairs, report(answers))
-
-    async def one(arguments: Mapping[str, Any], ctx: Any) -> str:
-        try:
-            found = registry.resolve(tool, arguments)
-        except DispatchError as exc:
-            return exc.render()
-        if isinstance(found, Help):
-            return found.text
-        try:
-            answer = await run(ctx, found)
-        except DispatchError as exc:
-            # a refusal the host's `run` let through, e.g. so that its
-            # transaction rolls back: it reads like every other
-            answer = exc.render()
-        return repaired(found.repairs, answer)
-
-    return call
+    setattr(mcp, "list_tools", list_tools)
+    setattr(mcp, "call_tool", call_tool)

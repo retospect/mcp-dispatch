@@ -6,7 +6,7 @@ import datetime
 import enum
 import json
 from collections.abc import AsyncIterator, Callable
-from typing import Any, Literal
+from typing import Any, Literal, assert_type, get_type_hints
 
 import pytest
 
@@ -150,6 +150,23 @@ def refused(registry: Registry, tool: str, arguments: dict) -> DispatchError:
         registry.resolve(tool, arguments)
     assert CALLS == []  # a refused call reaches no function
     return caught.value
+
+
+def test_a_plugin_can_use_the_full_registry_that_registered_it() -> None:
+    """The runtime and the public type must agree on the concrete registry."""
+
+    class Reader(Plugin):
+        def host(self) -> Registry:
+            return self.registry
+
+    host = Registry()
+    plugin = host.register("reader", Reader).plugin
+    assert isinstance(plugin, Reader)
+    assert plugin.host() is host
+    assert_type(plugin.registry, Registry)
+    assert plugin.registry.package("reader").plugin is plugin
+    assert plugin.registry.resolve(GET, {"path": "?"}) == Help(host.help(""))
+    assert get_type_hints(Plugin)["registry"] is Registry
 
 
 def test_a_path_calls_the_function_with_flat_arguments(registry):
@@ -1295,11 +1312,12 @@ def test_json_as_text_that_would_need_a_guess_is_refused(text):
 
 
 def test_an_argument_sent_as_json_text_is_repaired_and_noted(registry):
+    """The read-only view shows the repaired values and records each repair."""
     found = registry.resolve(
         "create", {"path": "flipper/flip", "side": "heads", "tags": "['a', b]"}
     )
     assert isinstance(found, Bound)
-    assert found.params["tags"] == ["a", "b"]
+    assert found.params["tags"] == ("a", "b")
     assert found.repairs == ("`tags` (single quotes, unquoted text `b`)",)
     # a text argument is never read as JSON, whatever it looks like
     found = registry.resolve("get", {"path": "flipper/look", "thing": "{'a': b}"})
@@ -1463,6 +1481,20 @@ def test_what_asks_for_everything_installed_loads_every_plugin_once(installed, a
     ask(registry)
     assert (flipper.loads, coins.loads) == (1, 1)
     assert sorted(registry.packages) == ["coins", "flipper", "skill"]
+
+
+def test_lazy_loads_report_failures_in_the_registry_current_mapping(installed):
+    """A host can replace its failure log before either form of lazy loading."""
+    installed(Point("one", ImportError("one")), Point("two", ImportError("two")))
+    registry = Registry()
+    registry.load_entry_points("anything")
+    previous = registry.unavailable
+    registry.unavailable = {}
+    with pytest.raises(DispatchError) as error:
+        registry.package("one")
+    assert error.value.code == "Unavailable" and set(registry.unavailable) == {"one"}
+    assert "two" not in registry.packages
+    assert set(registry.unavailable) == {"one", "two"} and not previous
 
 
 def test_a_plugin_that_cannot_be_loaded_answers_unavailable_and_stops_nothing(
