@@ -1,10 +1,12 @@
 """Small subprocesses exercise the controller independently of the pytest plugin."""
 
+import json
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -20,7 +22,6 @@ from mcp_dispatch.standard._measurement import (
     measure,
 )
 
-pytestmark = pytest.mark.contract
 A = Case("tests/test_a.py::test_a", "alpha", "unit")
 B = Case("tests/test_b.py::test_b", "beta", "unit")
 C = Case("tests/test_b.py::test_service", "beta", "contract")
@@ -150,6 +151,7 @@ def runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     return launch
 
 
+@pytest.mark.contract
 def test_a_failure_never_stops_the_remaining_owners_or_integration(runner: Any) -> None:
     """The emergency clock belongs to each unit, and integration has its own time."""
     contracts = [replace(c, suite="contract") for c in (A, B, D)]
@@ -172,6 +174,7 @@ def test_a_failure_never_stops_the_remaining_owners_or_integration(runner: Any) 
     assert (failure.check, failure.symbol) == ("tests.failed", A.id)
 
 
+@pytest.mark.contract
 def test_the_contract_clock_keeps_unit_time_and_siblings_resume_once(
     runner: Any, tmp_path: Path
 ) -> None:
@@ -193,6 +196,7 @@ def test_the_contract_clock_keeps_unit_time_and_siblings_resume_once(
     assert [r["id"] for r in report.tests if r["outcome"] == "missing"] == [C.id]
 
 
+@pytest.mark.contract
 def test_two_stops_still_preserve_results_and_advance_to_integration(
     runner: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -216,6 +220,7 @@ def test_two_stops_still_preserve_results_and_advance_to_integration(
     assert {r["id"] for r in report.tests if r["outcome"] == "missing"} == {B.id, C.id}
 
 
+@pytest.mark.contract
 def test_a_stopped_owner_does_not_restart_for_its_own_contract(
     runner: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -227,6 +232,7 @@ def test_a_stopped_owner_does_not_restart_for_its_own_contract(
     assert failure.unit == "beta" and failure.symbol == "unit"
 
 
+@pytest.mark.contract
 def test_recovery_rejects_inventory_drift_and_keeps_the_initial_ids(
     runner: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -240,6 +246,7 @@ def test_recovery_rejects_inventory_drift_and_keeps_the_initial_ids(
     assert measured(observed.run).incomplete
 
 
+@pytest.mark.contract
 def test_an_interrupted_shared_suite_is_one_failure_with_all_its_missing_ids(
     runner: Any,
 ) -> None:
@@ -261,6 +268,7 @@ def test_an_interrupted_shared_suite_is_one_failure_with_all_its_missing_ids(
     ]
 
 
+@pytest.mark.contract
 def test_collection_and_deselection_are_reconciled_even_on_an_empty_suite(
     runner: Any,
 ) -> None:
@@ -272,6 +280,7 @@ def test_collection_and_deselection_are_reconciled_even_on_an_empty_suite(
     assert measured(observed.run).incomplete
 
 
+@pytest.mark.contract
 def test_a_partial_line_is_not_parsed_until_complete(runner: Any) -> None:
     """A package without behavioral cases still has a valid empty inventory."""
     observed = runner(["partial", finish(5)])
@@ -279,36 +288,62 @@ def test_a_partial_line_is_not_parsed_until_complete(runner: Any) -> None:
 
 
 @pytest.mark.parametrize(
+    ("rows", "reason"),
+    [
+        ([start(A)], "Missing inventory"),
+        ([inventory(), inventory()], "Expected one inventory"),
+        ([inventory(A, A)], "Duplicate pytest ID"),
+        ([inventory(replace(A, unit="beta"))], "Unexpected pytest owner"),
+        ([inventory(Case(STATIC_ID, None, "static"))], "Invalid pytest ID"),
+        ([inventory(), finish(), finish()], "Unexpected pytest event"),
+        ([inventory(), finish(1)], "Unexplained pytest failure"),
+        ([inventory(), finish(3)], "Abnormal pytest exit"),
+        (
+            [inventory(), dict(finish(), origins={"example": "relative"})],
+            "Invalid import origins",
+        ),
+        ([inventory(A), *suite(A), finish(5)], "Unexpected empty suite"),
+        ([inventory(A), result(A)], "Test reported outside"),
+        ([inventory(A), start(A), start(A)], "Unexpected suite"),
+        ([inventory(A), *suite(A), start(A)], "Suite repeated"),
+        ([inventory(A), *suite(A), result(A, "deselected")], "Repeated result"),
+        ([inventory(A), start(A), dict(result(A), call=True)], "Elapsed seconds"),
+        (
+            [inventory(A), start(A), dict(result(A), call=float("nan"))],
+            "Elapsed seconds",
+        ),
+        ([inventory(A), start(A), dict(result(A), reason=[])], "Invalid reason"),
+        ([inventory(A), start(A), result(A, "invented")], "Invalid outcome"),
+        (
+            [inventory(A), start(A), dict(start(B), event="end", seconds=1)],
+            "Unexpected pytest event",
+        ),
+        ([inventory(A), *suite(A, -1), finish()], "Elapsed seconds"),
+    ],
+)
+def test_malformed_events_are_rejected_at_the_offending_row(
+    tmp_path: Path, rows: list[Event], reason: str
+) -> None:
+    """Check the protocol violation itself before any process exit can mask it."""
+    events = tmp_path / "events.jsonl"
+    events.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    attempt = _watch._Attempt(_watch._Ledger(OWNERS))
+    with pytest.raises(ValueError, match=reason):
+        attempt.read(events, done=True)
+
+
+@pytest.mark.contract
+@pytest.mark.parametrize(
     "rows",
     [
         [],
         ["broken"],
         [None],
-        [start(A)],
-        [inventory(), inventory()],
-        [inventory(A, A)],
-        [inventory(replace(A, unit="beta"))],
-        [inventory(Case(STATIC_ID, None, "static"))],
         [inventory(), "truncate", "exit"],
-        [inventory(), finish(), finish()],
         [inventory(), finish(), "exit"],
         [inventory(), finish(), "missing"],
-        [inventory(), finish(1)],
-        [inventory(), finish(3)],
-        [inventory(), dict(finish(), origins={"example": "relative"})],
-        [inventory(A), *suite(A), finish(5)],
-        [inventory(A), result(A)],
         [inventory(A), start(A), result(A), result(A)],
-        [inventory(A), start(A), start(A)],
-        [inventory(A), *suite(A), start(A)],
-        [inventory(A), *suite(A), result(A, "deselected")],
-        [inventory(A), start(A), dict(result(A), call=True)],
-        [inventory(A), start(A), dict(result(A), call=float("nan"))],
         [inventory(A), start(A), dict(result(A), call=1e308, teardown=1e308)],
-        [inventory(A), start(A), dict(result(A), reason=[])],
-        [inventory(A), start(A), result(A, "invented")],
-        [inventory(A), start(A), dict(start(B), event="end", seconds=1)],
-        [inventory(A), *suite(A, -1), finish()],
     ],
 )
 def test_incomplete_or_inconsistent_process_evidence_cannot_pass(
@@ -320,12 +355,25 @@ def test_incomplete_or_inconsistent_process_evidence_cannot_pass(
     assert any(b.check == "tests.failed" for b in measured(observed.run).breaches)
 
 
+def test_stopping_an_exiting_process_group_is_harmless() -> None:
+    """Only an ambiguous permission error requires confirming the worker exited."""
+    worker = Mock(pid=42)
+    with patch("os.killpg", side_effect=[ProcessLookupError, PermissionError]):
+        _watch._stop(worker)
+        worker.wait.assert_not_called()
+        _watch._stop(worker)
+        worker.wait.assert_called_once()
+    worker.kill.assert_not_called()
+
+
+@pytest.mark.contract
 def test_a_missing_interpreter_is_a_host_failure(tmp_path: Path) -> None:
     """A process which cannot start never supplies a candidate verdict."""
     with pytest.raises(FileNotFoundError):
         _watch.watch(tmp_path / "missing", tmp_path, {"owners": {}}, tmp_path)
 
 
+@pytest.mark.contract
 def test_an_exhausted_clock_cannot_start_a_contract_suite(runner: Any) -> None:
     """A complete unit wall clock at the cutoff leaves no contract budget."""
     observed = runner([inventory(B, C), *suite(B, 600), *suite(C), finish()])
@@ -334,6 +382,7 @@ def test_an_exhausted_clock_cannot_start_a_contract_suite(runner: Any) -> None:
     assert len(failures) == 1 and failures[0].symbol == "unit"
 
 
+@pytest.mark.contract
 @pytest.mark.parametrize("changed", [False, True])
 def test_previously_removed_tests_stay_in_the_inventory_only_once(
     runner: Any, monkeypatch: pytest.MonkeyPatch, changed: bool

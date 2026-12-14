@@ -27,15 +27,8 @@ generated from them: ``mcp-dispatch check`` reads the same files.
 
 from __future__ import annotations
 
-import re as re
-import threading as threading
 from collections.abc import Iterable
-from collections.abc import Iterator as Iterator
-from collections.abc import Sequence as Sequence
-from dataclasses import dataclass as dataclass
-from pathlib import Path as Path
-from typing import TYPE_CHECKING as TYPE_CHECKING
-from typing import Any as Any
+from pathlib import Path as Path  # Skill's annotations resolve here.
 
 from mcp_dispatch import calltext as calltext
 from mcp_dispatch._guide import KIND as KIND

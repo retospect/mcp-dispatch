@@ -29,5 +29,5 @@ jobs:
       - run: uv build
       - name: The wheel holds the guides and its command prints them
         run: |
-          uvx --from dist/*.whl mcp-dispatch guide | head -1 | grep -q '^# Write a plugin'
-          uvx --from dist/*.whl mcp-dispatch guide host | head -1 | grep -q '^# Set up a host'
+          uvx --exclude-newer P2D --from dist/*.whl mcp-dispatch guide | head -1 | grep -q '^# Write a plugin'
+          uvx --exclude-newer P2D --from dist/*.whl mcp-dispatch guide host | head -1 | grep -q '^# Set up a host'

@@ -53,6 +53,7 @@ def test_new_distribution_is_complete_except_for_owner_inputs(
     assert data["project"]["name"] == "Stock-Room"
     assert data["dependency-groups"]["dev"] == ["mcp-dispatch[dev]>=1,<2"]
     assert data["project"]["dependencies"] == []
+    assert data["tool"]["uv"] == {"exclude-newer": "P2D"}
     assert data["tool"]["mcp-dispatch"]["standard"]["units"]["stock_room"]["tests"] == [
         "tests"
     ]
@@ -63,11 +64,33 @@ def test_new_distribution_is_complete_except_for_owner_inputs(
     guide = (project / "AGENTS.md").read_text()
     assert all(f"guide {name}" in guide for name in cli.GUIDES)
     assert "check release --help" in guide and "check package" in guide
+    assert "at least 48 hours" in guide and "uv sync --locked" in guide
     monkeypatch.chdir(project)
     assert cli.main(["init", "--existing"]) == 0
     out, err = capsys.readouterr()
     assert not err and out.count("unchanged ") == len(files)
     assert contents(project) == files
+
+
+def test_dispatch_and_trial_projects_keep_the_dependency_cooldown():
+    """A local trial wheel still resolves third-party dependencies under the policy."""
+    root = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    template = root / "trials/guide/template/pyproject.toml"
+    trial = tomllib.loads(template.read_text(encoding="utf-8"))
+    assert project["tool"]["uv"] == {"exclude-newer": "P2D"}
+    assert trial["tool"]["uv"] == {
+        "exclude-newer": "P2D",
+        "sources": {"mcp-dispatch": {"path": "__MCP_DISPATCH__"}},
+    }
+
+
+def test_existing_project_can_retain_a_longer_delay():
+    """The suggested patch must never relax a stricter local cooldown."""
+    template = _scaffold.templates("sample")["pyproject.toml"]
+    current = template.replace('"P2D"', '"P7D"')
+    assert current != template
+    assert _scaffold.patch("pyproject.toml", current, template) == ""
 
 
 @pytest.mark.contract

@@ -348,28 +348,32 @@ def test_a_malformed_marker_and_silent_removal_do_not_hide_an_item() -> None:
     assert observer.pytest_ignore_collect(item.path) is None
 
 
-def test_configuration_ignores_ambient_filters_and_rejects_reused_outputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The staged checkout never receives runner observations."""
-    root = project(tmp_path)
+@pytest.fixture
+def job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    root = tmp_path / "snapshot"
+    root.mkdir()
     monkeypatch.chdir(root)
     monkeypatch.setattr(sys, "path", sys.path.copy())
-    monkeypatch.setattr(
-        os, "environ", {"COVERAGE_FILE": "bad", "PYTEST_ADDOPTS": "-x", "LANG": "C"}
-    )
-    file = tmp_path / "events"
-    job = {
-        "events": str(file),
+    monkeypatch.setattr(os, "environ", {})
+    return {
+        "events": str(tmp_path / "events"),
         "coverage": str(tmp_path / "data"),
         "paths": [str(root)],
         "sources": [str(root / "src/example")],
         "owners": {},
     }
+
+
+def test_configuration_ignores_ambient_filters_and_rejects_reused_outputs(
+    job: dict[str, Any],
+) -> None:
+    """The staged checkout never receives runner observations."""
+    os.environ.update(COVERAGE_FILE="bad", PYTEST_ADDOPTS="-x", LANG="C")
+    file = Path(job["events"])
     with pytest.raises(ValueError, match="distinct"):
         runner.main({**job, "coverage": str(file)})
     with pytest.raises(ValueError, match="outside"):
-        runner.main({**job, "events": str(root / "bad")})
+        runner.main({**job, "events": str(Path.cwd() / "bad")})
     with (
         patch.object(runner, "Coverage") as coverage,
         patch.object(pytest, "main", return_value=0) as execute,
@@ -388,14 +392,9 @@ def test_configuration_ignores_ambient_filters_and_rejects_reused_outputs(
         runner.main(job)
 
 
-def test_observer_resolves_before_the_checkout_is_visible(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_observer_resolves_before_the_checkout_is_visible(job: dict[str, Any]) -> None:
     """A project with a lookalike package cannot replace the workflow observer."""
-    root = project(tmp_path)
-    monkeypatch.chdir(root)
-    monkeypatch.setattr(sys, "path", sys.path.copy())
-    monkeypatch.setattr(os, "environ", {})
+    root = Path.cwd()
     observer = object()
 
     def resolve(name: str) -> object:
@@ -403,14 +402,7 @@ def test_observer_resolves_before_the_checkout_is_visible(
         assert str(root) not in sys.path
         return observer
 
-    job = {
-        "events": str(tmp_path / "events"),
-        "coverage": str(tmp_path / "data"),
-        "paths": [str(root)],
-        "sources": [str(root / "src/example")],
-        "owners": {},
-        "observations": "{}",
-    }
+    job["observations"] = "{}"
     with (
         patch.object(runner, "Coverage"),
         patch.object(runner, "importlib", import_module=resolve),

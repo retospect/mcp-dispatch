@@ -1,5 +1,13 @@
 # Upgrading mcp-dispatch
 
+## 1.1
+
+Existing hosts keep their tools and registration choices. To offer package defaults, use `PackageFiles` on the client and register `package_file_plugin` as `package-file` on the host. Read `mcp-dispatch guide` and `mcp-dispatch guide host` for the declaration, permissions and optional search callback. Package files have no agent write action.
+
+Skill bodies and package files use the same safe file reader. Replace symlinked guides with regular files. Keep the guide directory outside the published file tree. Skill headers, names and the guide index retain their existing meaning.
+
+The uv upload cooldown and source distribution cleanup planned for 1.0.1 ship in 1.1.0. See `mcp-dispatch guide package` for the 48-hour cooldown.
+
 ## 1.0
 
 Existing calls to `Dispatch` and `check.integrity` keep their keyword names. If you inspect signatures, use `typing.get_type_hints(RegistryOptions)` for the registry keywords that `Dispatch` forwards and `inspect.signature(Registry)` for their defaults. The check helper accepts `builtin_skills` and `doc_limit` from that set.

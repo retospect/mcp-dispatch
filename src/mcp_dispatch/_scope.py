@@ -9,6 +9,7 @@ from functools import cache
 from typing import Any
 
 from mcp_dispatch._guide import PATH, References, Skill, _SkillSearch
+from mcp_dispatch._package_files import GET_PATH
 from mcp_dispatch._skill_files import references
 from mcp_dispatch._tags import SEARCH
 from mcp_dispatch.docs import Doc
@@ -57,6 +58,7 @@ class Scope(Registry):
         self.builtin_skills = source.builtin_skills
         self.doc_limit = source.doc_limit
         self.tools = {k: v for k, v in source.tools.items() if self._visible(k, "")}
+        self.files = source.files._scope(self._file_allowed)
         self.suggest_skills = (
             self.builtin_skills is not None
             and SEARCH in self.tools
@@ -73,7 +75,20 @@ class Scope(Registry):
                     tool, description=f"Use {key} for visible operations."
                 )
 
+    def _file_allowed(self, name: str) -> bool:
+        owner, _, relative = name.partition("/")
+        return (
+            self.read_tool in self.tools
+            and self._visible(self.read_tool, GET_PATH)
+            and self._visible(self.read_tool, f"{owner}/files/{relative}")
+        )
+
     def _permitted(self, action: Action) -> bool:
+        if action.search and getattr(action.owner, "_file_tool", None) is not None:
+            if self.read_tool not in self.tools or not self._visible(
+                self.read_tool, GET_PATH
+            ):
+                return False
         path = f"{action.package}/{SEARCH}" if action.search else action.path
         return action.tool in self.tools and self._visible(action.tool, path)
 

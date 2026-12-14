@@ -15,17 +15,11 @@ there.
 
 from __future__ import annotations
 
-import inspect as inspect
-from collections.abc import Callable as Callable
-from collections.abc import Mapping as Mapping
+# Plugin's annotations resolve in this module.
 from collections.abc import Sequence as Sequence
-from dataclasses import dataclass as dataclass
-from pathlib import Path as Path
 from types import ModuleType as ModuleType
-from typing import TYPE_CHECKING as TYPE_CHECKING
-from typing import Any as Any
-from typing import TypeVar as TypeVar
 
+from mcp_dispatch._package_files import PackageFiles as PackageFiles
 from mcp_dispatch._tags import CREATE as CREATE
 from mcp_dispatch._tags import DESTROY as DESTROY
 from mcp_dispatch._tags import GET as GET

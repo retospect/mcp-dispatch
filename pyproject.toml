@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-dispatch"
-version = "1.0.0"
+version = "1.1.0"
 description = "A few MCP tools with paths behind them: plugins publish actions and skills, help comes from signatures and docstrings, and a check keeps what an assistant reads in order."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -49,6 +49,9 @@ Homepage = "https://github.com/retospect/mcp-dispatch"
 Repository = "https://github.com/retospect/mcp-dispatch"
 Issues = "https://github.com/retospect/mcp-dispatch/issues"
 
+[tool.uv]
+exclude-newer = "P2D"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_dispatch"]
 
@@ -57,7 +60,7 @@ path = "hatch_build.py"
 
 [tool.hatch.build.targets.sdist]
 # the tests load the trial kit's template and reference answer
-include = ["hatch_build.py", "src", "tests", "trials", "README.md", "CHANGELOG.md", "AGENTS.md", "docs/upgrading.md"]
+include = ["hatch_build.py", "src", "tests", "trials/guide", "trials/README.md", "README.md", "CHANGELOG.md", "AGENTS.md", "docs/upgrading.md"]
 
 [tool.ruff]
 target-version = "py312"
@@ -136,13 +139,13 @@ layers = [
     ["command", "mcp_tools"],
     ["_render"],
     ["_execution", "_review"],
-    ["_scope", "skills", "tags"],
+    ["_scope", "_file_plugin", "skills", "tags"],
     ["registry"],
     ["_invocation"],
     ["_binding", "_registration"],
     ["_help", "_skill_files"],
-    ["_batch", "_guide"],
-    ["_init", "_reflection", "calltext", "index"],
+    ["_batch", "_guide", "_package_files"],
+    ["_init", "_resources", "_reflection", "calltext", "index"],
     ["_baseline", "_guides", "_request", "_scaffold", "_skill_meaning", "_tags", "docs", "errors", "lenient", "tables", "trials"],
     ["standard"],
     ["standard._controller"],
@@ -162,6 +165,9 @@ sources = [
     "src/mcp_dispatch/_batch.py",
     "src/mcp_dispatch/_binding.py",
     "src/mcp_dispatch/_execution.py",
+    "src/mcp_dispatch/_file_plugin.py",
+    "src/mcp_dispatch/_resources.py",
+    "src/mcp_dispatch/_package_files.py",
     "src/mcp_dispatch/_guide.py",
     "src/mcp_dispatch/_help.py",
     "src/mcp_dispatch/_invocation.py",
@@ -209,6 +215,7 @@ tests = [
     "tests/test_invocation.py",
     "tests/test_mcp.py",
     "tests/test_package.py",
+    "tests/test_package_files.py",
     "tests/test_registry.py",
     "tests/test_registry_options.py",
     "tests/test_registry_skills.py",

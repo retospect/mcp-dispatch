@@ -95,6 +95,9 @@ def test_topics_are_available_before_a_project_exists(installed, capsys):
         if name == "package":
             assert "size.demo" in out and "mcp-dispatch init stock-room" in out
             assert all(f"guide {topic}" in out for topic in cli.GUIDES)
+            assert '[tool.uv]\nexclude-newer = "P2D"' in out
+            assert "--uploaded-prior-to P2D" in out
+            assert "SHA-256" in out and "verified local file" in out
         if name == "spec":
             assert "me8889541" in out and "slice.full" in out
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 (14 Dec 2026)
+
+- Plugins can declare read-only defaults with `PackageFiles`. Browse and read them through `Registry.files` or the optional `package-file/get` action. The existing skill loader shares safe file access.
+- Hosts can publish selected text to their own index and return scoped `package-file` results through ordinary search. A Postgres example demonstrates version checks, stable link targets and withdrawal.
+- Use a 48-hour cooldown for third-party uploads in this project's uv configuration, generated projects, trial environments and standalone CI wheel checks. The package guide explains how to adopt the same policy and test a verified first-party wheel immediately.
+- Keep trial results out of source archives. The archive still includes the trial guide, project template and reference answer needed by the tests.
+
 ## 1.0.0 (14 Dec 2026)
 
 - Actions and searches can accept one typed request. Callers still send flat keys. A request-scoped host authorizes the prepared batch and confirms each write with a receipt.

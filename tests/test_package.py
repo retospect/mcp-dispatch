@@ -40,6 +40,10 @@ def test_the_sdist_holds_what_the_tests_load_and_nothing_a_trial_run_left(tmp_pa
         "LICENSE",
         "README.md",
         "src/mcp_dispatch/agent_instructions/plugin.md",
+        "src/mcp_dispatch/file_guides/find-package-files.md",
+        "tests/data/package_files/reference/old.md",
+        "tests/data/package_files/reference/seasons.md",
+        "tests/data/package_files/templates/calendar.json",
         "tests/conftest.py",
         "tests/helpers.py",
         "trials/guide/reference/skills/keep-stock.md",
@@ -48,7 +52,9 @@ def test_the_sdist_holds_what_the_tests_load_and_nothing_a_trial_run_left(tmp_pa
         "trials/guide/template/src/labkit/store.py",
     }
     assert sorted(loaded - held) == []
-    assert sorted(name for name in held if name.startswith("trials/runs")) == []
+    assert not any(
+        name.startswith(("trials/runs/", "trials/results/")) for name in held
+    )
 
 
 def test_the_version_is_said_once_and_the_same_in_both_places():

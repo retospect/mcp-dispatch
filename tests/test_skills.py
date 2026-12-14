@@ -486,15 +486,9 @@ def test_an_example_that_is_not_closed_is_said_to_stop_where_the_text_ends():
 def test_calls_in_an_example_that_are_no_list_of_calls_are_a_problem(
     tmp_path, call, shown
 ):
+    """Both the parser and the skill reader reject invalid batch contents."""
     said = f'"calls" in an example is a list of one or more calls: {shown}'
-    with pytest.raises(ValueError) as caught:
-        list(example_calls(call))
-    assert str(caught.value) == said
-    file = write_skill(tmp_path, "lend-a-book", body=f"Lend it: {call}")
-    assert read("shelf", file, STANDARD_NAMES) == (
-        None,
-        [f"shelf: skills/lend-a-book.md: {said}"],
-    )
+    _assert_example_problem(tmp_path, call, said)
 
 
 @pytest.mark.parametrize(
@@ -520,11 +514,15 @@ def test_calls_in_an_example_that_are_no_list_of_calls_are_a_problem(
     ],
 )
 def test_calls_in_an_example_stand_alone(tmp_path, call, shown):
-    # the dispatcher refuses such a call whole: its inner calls are not run
+    """Sibling keys invalidate the whole batch before inner calls are checked."""
     said = (
         '"calls" stands alone in an example, each call inside it with its own'
         f" arguments: {shown}"
     )
+    _assert_example_problem(tmp_path, call, said)
+
+
+def _assert_example_problem(tmp_path, call, said):
     with pytest.raises(ValueError) as caught:
         list(example_calls(call))
     assert str(caught.value) == said

@@ -35,10 +35,14 @@ uv run mcp-dispatch guide          # how to write a plugin
 uv run mcp-dispatch guide host     # how to set up a host
 ```
 
+This project and new `mcp-dispatch init` projects use a 48-hour cooldown for third-party uploads. For an existing uv project, set `exclude-newer = "P2D"` under `[tool.uv]` at the workspace root. Review the updated lock before syncing. For an individual install with pip 26.1 or later, use `python -m pip install --uploaded-prior-to P2D mcp-dispatch`. An installer decides which files it accepts. Installing this library leaves the machine's settings alone.
+
 New projects get an `AGENTS.md` from the package initializer. For an existing plugin project, add these instructions to `AGENTS.md` after installing the development extra.
 
 ```
 Read `uv run mcp-dispatch guide package` for the standard and `uv run mcp-dispatch guide` before changing a plugin.
+
+Wait at least 48 hours for third-party uploads and review lock changes before syncing.
 Read `uv run mcp-dispatch guide testing` for the test helpers and installed scenarios.
 Run `uv run mcp-dispatch check` and `uv run mcp-dispatch check package` before submitting changes.
 ```
@@ -56,6 +60,12 @@ dispatch.server("bookshelf").run()
 ```
 
 Install with `pip install "mcp-dispatch[mcp]"` for a host, `pip install mcp-dispatch` for a plugin.
+
+## Package defaults in 1.1
+
+Plugins can ship templates and reference text in a read-only directory. An opted-in host exposes `get {"path":"package-file/get"}` to list them. Give `id` a package to narrow the list or a full name such as `almanac/templates/calendar.json` to open a file.
+
+An author can select UTF-8 files for a host's shared index. With a search provider installed, `search {"q":"solstice"}` finds published text alongside other results. The [Postgres host example](examples/pg_host) shows how to publish, update and withdraw files while preserving incoming links.
 
 ## Batches and scoped hosts in 1.0
 

@@ -185,6 +185,30 @@ answers:
 
 An assistant finds a skill with `search {"q": "lend a book", "t": "skill"}` and reads it with `get {"path": "skill/get", "name": "lend-a-book"}`.
 
+### Ship read-only defaults
+
+Declare one directory beside your plugin. Include it in the wheel and keep it separate from `skills/`. Every regular file under it can be read in full. Keep private inputs outside it.
+
+```python
+from pathlib import Path
+from mcp_dispatch import PackageFiles, Plugin
+
+class Almanac(Plugin):
+    """Seasonal references and calendar templates."""
+
+    package_files = PackageFiles(
+        Path(__file__).with_name("files"), indexed=("reference/",)
+    )
+```
+
+TXT, JSON, TOML and Markdown are served as written, including headers and line endings. Large replies follow the host's display limit. If a format needs interpretation or validation, provide that behavior in the owning plugin. Skill files continue to use their existing header and body rules.
+
+A relative root such as `Path("files")` starts beside the module that declares `package_files`. Changing the working directory or subclassing the plugin in a host leaves that location unchanged. An absolute root is used as given.
+
+By default nothing is indexed. Select a literal file, a subtree ending in `/`, or `""` for the entire tree. Select only UTF-8 text. A missing selector fails the package check. Remove obsolete selectors with their targets. To withdraw all indexed files, ship an existing directory with `indexed=()`.
+
+Names start with the registered plugin name, even if a host subclasses the plugin. Assert the exact expected `registry.files.names("almanac")` in an installed test. Read a template with `self.registry.files.read_bytes("almanac/templates/calendar.json")`. Use `read_text` for UTF-8. Rebuild the registry after adding or removing files. A body edit is visible on the next read.
+
 ## 5. Check, read it as the assistant will
 
 ```

@@ -47,9 +47,13 @@ def repo(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def commit(root: Path) -> str:
+def commit(root: Path) -> None:
     git(root, "add", "-A")
     git(root, "commit", "--allow-empty", "-m", "fixture")
+
+
+def commit_revision(root: Path) -> str:
+    commit(root)
     return git(root, "rev-parse", "HEAD")
 
 
@@ -58,7 +62,6 @@ def test_the_working_tree_combines_the_index_and_nonignored_new_files(
 ) -> None:
     """Read current bytes, keeping index membership distinct from existence."""
     (repo / ".gitignore").write_bytes(b"*.tmp\n")
-    git(repo, "add", ".gitignore")
     (repo / "ignored.tmp").write_bytes(b"not tracked")
     (repo / "kept.tmp").write_bytes(b"tracked")
     git(repo, "add", "-f", "kept.tmp")
@@ -100,7 +103,7 @@ def test_a_revision_uses_raw_blobs_even_when_archiving_would_change_them(
     }
     for name, blob in original.items():
         (repo / name).write_bytes(blob)
-    sha = commit(repo)
+    sha = commit_revision(repo)
     (repo / "excluded").unlink()
     (repo / "new").write_bytes(b"new")
     commit(repo)
@@ -115,7 +118,7 @@ def test_a_revision_uses_raw_blobs_even_when_archiving_would_change_them(
 def test_git_views_are_relative_to_the_requested_project(repo: Path) -> None:
     """A project inside a repository excludes siblings, even before creation."""
     (repo / "sibling.py").touch()
-    older = commit(repo)
+    older = commit_revision(repo)
     project = repo / "sub"
     project.mkdir()
     (project / "x.py").write_bytes(b"first")
@@ -165,16 +168,17 @@ def test_symlinks_never_load_their_targets(repo: Path) -> None:
     (repo / "sub").mkdir()
     (repo / "sub" / "data").write_bytes(b"inside")
     (repo / "file").symlink_to(outside / "data")
-    sha = commit(repo)
+    commit(repo)
     (repo / "sub" / "data").unlink()
     (repo / "sub").rmdir()
     (repo / "sub").symlink_to(outside, target_is_directory=True)
-    for view in (snapshot(repo), snapshot(repo, sha)):
+    current = snapshot(repo)
+    assert "sub/data" not in current.files
+    for view in (current, snapshot(repo, "HEAD")):
         assert "file" not in view.files
         assert b"outside" not in view.files.values()
         assert {b.check for b in view.breaches} == {"form.layout"}
         assert "file" in {b.file for b in view.breaches}
-    assert "sub/data" not in snapshot(repo).files
 
 
 def test_non_git_inputs_reject_links_and_pipes_without_opening_them(
@@ -209,7 +213,7 @@ def test_release_is_the_highest_prior_ancestral_version(repo: Path) -> None:
     commit(repo)
     git(repo, "tag", "v10.0.0")
     git(repo, "switch", "main")
-    best = commit(repo)
+    best = commit_revision(repo)
     git(repo, "tag", "-a", "v2.10.0", "-m", "prior")
     commit(repo)
     git(repo, "tag", "v2.9.10")
@@ -224,11 +228,11 @@ def test_release_is_the_highest_prior_ancestral_version(repo: Path) -> None:
 
 def test_a_tag_on_the_initial_commit_is_not_its_own_predecessor(repo: Path) -> None:
     """There is no release baseline at the very first candidate."""
-    commit(repo)
+    revision = commit_revision(repo)
     git(repo, "tag", "v1.0.0")
     assert release(repo) is None
     (repo / "new.py").write_bytes(b"added")
-    assert release(repo) == ("1.0.0", git(repo, "rev-parse", "HEAD"))
+    assert release(repo) == ("1.0.0", revision)
 
 
 def test_unstaged_file_directory_swaps_are_additions_and_deletions(repo: Path) -> None:
@@ -251,7 +255,7 @@ def test_unstaged_file_directory_swaps_are_additions_and_deletions(repo: Path) -
 
 def test_a_gitlink_cannot_masquerade_as_a_regular_package_input(repo: Path) -> None:
     """Only plain files can be compared with the wheel, never submodule commits."""
-    revision = commit(repo)
+    revision = commit_revision(repo)
     git(repo, "update-index", "--add", "--cacheinfo", f"160000,{revision},vendor")
     view = snapshot(repo)
     assert view.tracked == {"vendor"}
