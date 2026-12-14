@@ -40,12 +40,11 @@ skills itself; a plugin makes no register call.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import threading
 from collections.abc import Callable as Callable
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from itertools import groupby
@@ -55,7 +54,8 @@ from typing import Any, Literal
 from pydantic import TypeAdapter as TypeAdapter
 from pydantic import ValidationError
 
-from mcp_dispatch import calltext, lenient, tables
+from mcp_dispatch import _help as pages
+from mcp_dispatch import calltext, lenient
 from mcp_dispatch import skills as skill_files
 from mcp_dispatch._reflection import CALL as CALL
 from mcp_dispatch._reflection import CALLS_KEY as CALLS_KEY
@@ -102,40 +102,6 @@ class Help:
     """The answer to a path that ends in ``?``: nothing was called."""
 
     text: str
-
-
-class _HelpPage:
-    """Collect help in the compact form, or lay it out at a terminal width."""
-
-    def __init__(self, width: int | None) -> None:
-        self.width = width
-        self.lines: list[str] = []
-
-    def prose(self, *lines: str) -> None:
-        if self.width is None:
-            self.lines.extend(lines)
-        else:
-            for block in lines:
-                for line in block.split("\n"):
-                    self.lines.extend(tables.wrap_line(line, self.width))
-
-    def verbatim(self, line: str) -> None:
-        self.lines.append(line)
-
-    def gap(self) -> None:
-        if self.width is not None and self.lines and self.lines[-1]:
-            self.lines.append("")
-
-    def table(
-        self,
-        headings: tuple[str, ...],
-        rows: Sequence[tuple[str, ...]],
-        compact: Iterable[str],
-    ) -> None:
-        if self.width is None:
-            self.lines.extend(compact)
-        else:
-            self.lines.extend(tables.render(headings, rows, self.width))
 
 
 @dataclass(frozen=True)
@@ -629,7 +595,7 @@ class Registry:
                     BAD_INPUT,
                     f'`{KIND_KEY}` is one kind, e.g. "note"',
                     hint="for several kinds send several calls: "
-                    + self._several_kinds(searchers),
+                    + pages.several_kinds(searchers),
                 )
             key = kind.strip().lower()
             rest = {k: v for k, v in args.items() if k != KIND_KEY}
@@ -742,12 +708,12 @@ class Registry:
         return self._help(path, width=width)
 
     def _help(self, path: str, width: int | None) -> str:
-        page = _HelpPage(width)
+        page = pages.Page(width)
         parts = [part for part in path.strip().split("/") if part]
         if not parts:
             self._help_root(page)
         elif parts[0] == SEARCH_PATH and len(parts) <= 2:
-            self._help_search(page, parts[1] if len(parts) == 2 else None)
+            pages.search(self, page, parts[1] if len(parts) == 2 else None)
         elif len(parts) == 1:
             self._help_package(page, self.package(parts[0]))
         else:
@@ -758,7 +724,7 @@ class Registry:
             elif len(parts) == 3:
                 for p in action.params:
                     if p.name == parts[2]:
-                        _help_param(page, f"{action.path}/{p.name}", p)
+                        pages.parameter(page, f"{action.path}/{p.name}", p)
                         break
                 else:
                     raise DispatchError(
@@ -773,7 +739,10 @@ class Registry:
                 )
         return "\n".join(page.lines)
 
-    def _help_root(self, page: _HelpPage) -> None:
+    def _action_lines(self, page: pages.Page, action: Action) -> None:
+        pages.action_lines(page, action, self.used_by)
+
+    def _help_root(self, page: pages.Page) -> None:
         shown = self.shown()
         page.prose(
             "Packages installed here:" if shown else "No package is installed here."
@@ -805,7 +774,7 @@ class Registry:
             " shows its arguments. A path ending in ? runs nothing.",
         )
 
-    def _help_package(self, page: _HelpPage, package: Package) -> None:
+    def _help_package(self, page: pages.Page, package: Package) -> None:
         page.prose(f"{package.name}: {package.doc.summary}")
         rows = [
             (a.path, a.tool, a.doc.summary)
@@ -830,88 +799,6 @@ class Registry:
         if own:
             page.prose("skills: " + ", ".join(own))
         page.prose(f'next: "{package.name}/<action>?" shows an action\'s arguments')
-
-    def _help_search(self, page: _HelpPage, param: str | None) -> None:
-        searchers = self.searchers()
-        if not searchers:
-            raise DispatchError(NOT_FOUND, "nothing installed here can be searched")
-        kinds = [
-            (a.kinds or ("any other",), a.package)
-            for a in sorted(searchers, key=lambda a: (not a.kinds, a.package))
-        ]
-        kinds_line = "Kinds: " + "; ".join(
-            f"{', '.join(names)} ({package})" for names, package in kinds
-        )
-        if param is not None:
-            if param == KIND_KEY:
-                page.prose(kinds_line)
-            for a in searchers:
-                for p in a.params:
-                    if p.name == param:
-                        page.gap()
-                        _help_param(page, f"{SEARCH_PATH}/{p.name} for {a.package}", p)
-            if not page.lines:
-                raise DispatchError(
-                    NOT_FOUND,
-                    f"{SEARCH_PATH} has no argument {param!r}",
-                    hint="; ".join(a.signature() for a in searchers),
-                )
-            return
-        page.prose(
-            f"{SEARCH_PATH} (a tool of its own, it takes no path): one search over"
-            f" everything installed. `{KIND_KEY}` names one kind and the package that"
-            f" finds it answers; without `{KIND_KEY}` every package answers whose"
-            " search takes the arguments given.",
-        )
-        page.gap()
-        page.table(
-            ("kind", "package"),
-            [(name, package) for names, package in kinds for name in names],
-            [kinds_line],
-        )
-        page.gap()
-        page.verbatim(
-            "For several kinds send several calls: " + self._several_kinds(searchers)
-        )
-        for action in searchers:
-            page.gap()
-            page.prose(f"[{action.package}] {action.doc.summary}")
-            self._action_lines(page, action)
-
-    def _several_kinds(self, searchers: list[Action]) -> str:
-        """Two kinds in one call, as it is sent: with kinds that are found
-        here where a package names some, with blanks where none does."""
-        kinds = [kind for a in searchers for kind in a.kinds][:2]
-        kinds += ["<kind>", "<another kind>"][len(kinds) :]
-        calls = [{"q": "<words>", KIND_KEY: kind} for kind in kinds]
-        return calltext.render(SEARCH, {CALLS_KEY: calls})
-
-    def _action_lines(self, page: _HelpPage, action: Action) -> None:
-        if action.doc.body:
-            page.gap()
-            page.prose(action.doc.body)
-        if action.kinds and not action.search:
-            page.prose("Works on: " + ", ".join(action.kinds))
-        page.gap()
-        if action.params:
-            rows = [_param_row(p) for p in action.params]
-
-            def compact() -> Iterator[str]:
-                yield "Arguments:"
-                yield from (f"- {row[0]} {_param_text(row)}" for row in rows)
-
-            page.table(("argument", "type", "default", "what it is"), rows, compact())
-        else:
-            page.prose("Arguments: none")
-        used = self.used_by(action.path) if not action.search else []
-        if action.doc.returns or action.doc.example or used:
-            page.gap()
-        if action.doc.returns:
-            page.prose(f"Returns: {action.doc.returns}")
-        if action.doc.example:
-            page.verbatim(f"Example: {action.doc.example}")
-        if used:
-            page.prose("Skills that use it: " + ", ".join(used))
 
 
 def label(arguments: Mapping[str, Any], tool: str = "") -> str:
@@ -964,32 +851,6 @@ def repaired(repairs: tuple[str, ...], answer: str) -> str:
         f"{_REPAIRED}{'; '.join(repairs)}."
         " Check that the call below did what you meant.\n" + answer
     )
-
-
-def _param_row(p: Param) -> tuple[str, str, str, str]:
-    return (
-        p.name,
-        p.type_text(),
-        "required" if p.required else json.dumps(p.default),
-        p.text,
-    )
-
-
-def _param_text(row: tuple[str, str, str, str]) -> str:
-    _, kind, default, description = row
-    need = default if default == "required" else f"default {default}"
-    return f"({kind}; {need}): {description}".rstrip()
-
-
-def _help_param(page: _HelpPage, heading: str, param: Param) -> None:
-    row = _param_row(param)
-    if page.width is None:
-        page.prose(f"{heading} {_param_text(row)}")
-    else:
-        _, kind, default, description = row
-        page.prose(heading, f"Type: {kind}", f"Default: {default}")
-        if description:
-            page.prose(f"Description: {description}")
 
 
 def _validate(p: Param, value: Any) -> tuple[Any, tuple[str, ...]]:
