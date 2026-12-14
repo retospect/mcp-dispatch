@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.1 (14 Dec 2026)
 
 - Compare pre-standard release tags whose package initializer contains only a docstring and a literal version assignment. New packages still need explicit exports.
 - The package guide and generated agent instructions direct readers to package metadata and the lockfile for version information.
