@@ -239,7 +239,12 @@ def _tests(run: Run, problems: Mapping[Key, Breach]) -> tuple[list[Row], list[Br
         text = f"Remove the unscheduled result or collect {name} before execution."
         issues.append(_failure(None, name.partition("::")[0], name, text))
     for file in set(run.collection_errors):
-        issues.append(_failure(None, file, "", f"Repair collection of {file}."))
+        msg = (
+            f"Repair collection of {file}."
+            if file
+            else "Restore complete pytest results and coverage."
+        )
+        issues.append(_failure(None, file, "", msg))
     return rows, issues
 
 

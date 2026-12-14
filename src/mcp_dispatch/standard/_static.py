@@ -265,3 +265,14 @@ def report(
         observed.measured.tests if observed else (),
         observed.evidence if observed else None,
     )
+
+
+def identifier() -> str:
+    """Fingerprint the checker itself, independently of the files under review."""
+    import hashlib
+
+    digest = hashlib.sha256()
+    for path in sorted(Path(__file__).parent.glob("*.py")):
+        digest.update(path.name.encode() + b"\x00")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return f"bootstrap:{digest.hexdigest()}"
