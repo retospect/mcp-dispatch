@@ -240,3 +240,27 @@ def test_trial_server_passes_a_scoped_host_to_the_adapter(stock, tmp_path, monke
     finally:
         for name in ("labkit.store", "labkit.host", "labkit"):
             sys.modules.pop(name, None)
+
+
+def test_local_example_supplies_the_fixture_at_invocation_and_keeps_payload_text():
+    """The MCP factory returns a Host and each invocation creates its own State."""
+    (code,) = [
+        part
+        for part in re.findall(
+            r"^```python\n(.*?)^```$", cli.guide("host"), re.S | re.M
+        )
+        if "def local_request" in part
+    ]
+    scope: dict[str, Any] = {"State": object, "dispatch": Mock()}
+    exec(code, scope)
+    scope["server"]()
+    factory = scope["dispatch"].return_value.server.call_args.kwargs["host"]
+    host = factory(None)
+    bound = Mock()
+    bound.tool.writes = False
+    bound.invoke.return_value = "[error:Message]"
+    first = host.run(bound)
+    assert (first.status, first.payload) == ("read", "[error:Message]")
+    bound.tool.writes = True
+    assert host.run(bound).receipt.startswith("local-")
+    assert bound.invoke.call_args_list[0].args[0] is not bound.invoke.call_args.args[0]

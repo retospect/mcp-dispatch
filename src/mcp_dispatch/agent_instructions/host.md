@@ -101,6 +101,40 @@ def mount(d, mcp, authenticate, storage):
 
 For direct use, `d.execute(tool, arguments, host=scoped(account, storage))` returns one ordered outcome per position. A preflight refusal leaves every other write unstarted. If execution stops, keep earlier receipts. For an unknown commit reconcile with storage before retrying. Only replay an individual effect when its provider supports a stable operation key and confirms the same input. A conflict requires rereading the target. Independent reads may continue.
 
+### A local test server
+
+The `host=` factory returns a `Host`. Pass the per-item context to `bound.invoke` inside its `run` callback. For a single-user fixture with immediate effects, the application can supply a fresh `State()` for each call.
+
+```python
+from uuid import uuid4
+
+from mcp_dispatch import DispatchError, Host, Outcome
+
+
+def local_request(ctx):
+    def run(bound):
+        state = State()
+        try:
+            value = bound.invoke(state)
+        except DispatchError as exc:
+            return Outcome("refused", exc.render(), error=exc.code, retry="fix")
+        if bound.tool.writes:
+            return Outcome("committed", value, receipt=f"local-{uuid4().hex}")
+        return Outcome("read", value)
+
+    return Host(visible=lambda tool, path: True, authorize=lambda bound: None, run=run)
+
+
+def server():
+    return dispatch().server("lab", host=local_request)
+```
+
+This fixture assumes refusal leaves state unchanged. A local receipt confirms the immediate effect only. Use the transaction example for shared or persistent data.
+
+### Read decisions separately from the answer
+
+An action can successfully return the literal payload `[error:Message]`. Read the outcome's `status`, even when the text looks like an error. MCP sets `isError` on any unsuccessful position and returns each decision under `structuredContent.items`. The CLI exits with 1 for an unsuccessful execution. If write two of three loses confirmation, keep the first receipt, reconcile the second write and leave the third unstarted. Never repeat the entire batch.
+
 ## A call as text
 
 An assistant is taught a call as text: the tool, one space, one JSON object. When your host writes one into a hint, or reads one out of a text, use `mcp_dispatch.calltext` (standard library only) and keep no copy of the form:
