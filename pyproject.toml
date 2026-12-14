@@ -228,6 +228,7 @@ tests = [
     "tests/test_tables.py",
     "tests/test_transports.py",
     "tests/test_typed_requests.py",
+    "tests/test_workflow_identity.py",
 ]
 exports = ["mcp_dispatch", "mcp_dispatch.check"]
 requires = ["standard"]
