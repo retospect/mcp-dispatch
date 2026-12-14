@@ -1,12 +1,4 @@
-"""Resolve calls and help against the host's installed plugins.
-
-A package is loaded on its first use. Listing packages or searching loads
-them all. A plugin that cannot be loaded is reported by the check, and
-its paths answer ``Unavailable`` without stopping other packages.
-
-A path ending in ``?`` asks for help and runs nothing. Other paths produce
-a checked call for the host to run inside its own transaction.
-"""
+"""Resolve help and bind calls against the host's lazily loaded plugins."""
 
 from __future__ import annotations
 
@@ -21,6 +13,7 @@ import typing as typing
 from collections.abc import Callable as Callable
 from collections.abc import Iterable as Iterable
 from collections.abc import Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, field
 from functools import partial
@@ -76,6 +69,7 @@ from mcp_dispatch.errors import PluginError as PluginError
 from mcp_dispatch.index import MemoryIndex
 
 log = logging.getLogger("mcp_dispatch")
+_active: ContextVar[Registry | None] = ContextVar("active_registry", default=None)
 
 #: the entry point group plugins are found under unless the host names its own
 GROUP = "mcp_dispatch.plugins"
@@ -85,22 +79,22 @@ SKILL_PACKAGE = "skill"
 class Plugin:
     """Parent of every plugin: a namespace for a package's actions.
 
-    One instance is made when the host starts and serves every caller, so it
-    holds nothing about any call. ``registry`` is the registry it was
-    registered with. Skills are markdown files in ``skills/`` beside the
-    module that defines the class.
-
-    An action is a tagged method of the class, ``def name(self, call, *,
-    ...)``, or a tagged function of a module the class names in ``modules``,
-    ``def name(call, *, ...)``. The tag marks a function and changes nothing
-    else: a test calls it as the dispatcher does. Only functions a module
-    defines itself are taken, not those it imports.
+    A shared instance serves every caller. During invocation, ``registry``
+    shows only that caller's view. Publish tagged methods of this class or
+    tagged functions defined in its ``modules``. Guides live in ``skills/``.
     """
 
     __module__ = "mcp_dispatch.tags"
     registry: Registry
     #: the modules whose tagged functions are this package's actions
     modules: Sequence[ModuleType] = ()
+
+    def __getattribute__(self, name: str) -> object:
+        value = super().__getattribute__(name)
+        if name == "registry" and (view := _active.get()) is not None:
+            if view._source is value:
+                return view
+        return value
 
     @classmethod
     def skills_dir(cls) -> Path | None:
@@ -171,10 +165,14 @@ class Bound:
 
     def invoke(self, call: Any) -> object:
         """Invoke the prepared target or search group with the host's context."""
-        if not self.others:
-            return self._operation.invoke(call)
-        operations = tuple(one._operation for one in (self, *self.others))
-        return _invoke.together(operations, call)
+        token = _active.set(self.registry)
+        try:
+            if not self.others:
+                return self._operation.invoke(call)
+            operations = tuple(one._operation for one in (self, *self.others))
+            return _invoke.together(operations, call)
+        finally:
+            _active.reset(token)
 
     def run(self, call: Any) -> str:
         """Run this invocation for a caller that expects a text answer."""
@@ -210,6 +208,7 @@ class Registry:
         #: characters one action's docstring may have in the check; None: the
         #: library's own limit (``check.MAX_DOC``)
         self.doc_limit = doc_limit
+        self._source: Registry | None = None
         #: the name of the library's guide package, or None on a host that owns
         #: the name ``skill`` itself
         self.builtin_skills: str | None = SKILL_PACKAGE if builtin_skills else None
@@ -247,7 +246,7 @@ class Registry:
 
     def names(self) -> list[str]:
         """The names of the packages installed here, loaded or not."""
-        return sorted({*self._packages, *self._pending, *self.unavailable})
+        return sorted({*self._packages, *self._found, *self.unavailable})
 
     @property
     def host_tools(self) -> list[Tool]:

@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from copy import copy
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from functools import cache
 
-from mcp_dispatch._guide import Skill
+from mcp_dispatch._guide import Skill, _SkillSearch
 from mcp_dispatch._tags import SEARCH
 from mcp_dispatch.docs import Doc
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
@@ -19,13 +18,28 @@ type Visible = Callable[[str, str], bool]
 _PATH = re.compile(r"(?<![\w/])([a-z][a-z0-9_-]*)/([a-z][a-z0-9_-]*)")
 
 
+class _Guides(_SkillSearch):
+    """Reuse the host's vectors while ranking and limiting only permitted hits."""
+
+    def __init__(self, source: Registry) -> None:
+        super().__init__(source.index)
+        self._source = source
+
+    def keep(self, guides: Iterable[Skill]) -> dict[tuple[str, str], Skill]:
+        self._source._skill_search.keep(self._source.skills.values())
+        return {(s.package, s.name): s for s in guides}
+
+
 class Scope(Registry):
-    """Reuse the host's lazy loader, never its mutable guide search or name lists."""
+    """Reuse the host's lazy loader and cached embeddings in a private view."""
+
+    _source: Registry
 
     def __init__(self, source: Registry, visible: Visible) -> None:
         super().__init__(builtin_skills=False, skill_search=source.index.by)
         self._source = source
-        self._visible = cache(visible)
+        self._visible = cache(lambda tool, path: visible(tool, path) is True)
+        self._skill_search = _Guides(source)
         self._seen: set[str] = set()
         self._complete = False
         self.read_tool = source.read_tool
@@ -71,18 +85,9 @@ class Scope(Registry):
         )
 
     def _project(self, package: Package) -> Package:
-        builtin = package.name == self.builtin_skills
-        plugin = package.plugin
-        if builtin:
-            plugin = copy(plugin)
-            plugin.registry = self
-
         def operation(action: Action) -> Action:
             params = tuple(replace(p, text=self._text(p.text)) for p in action.params)
-            view = replace(action, doc=self._doc(action.doc), params=params)
-            if builtin:
-                return replace(view, owner=plugin, fn=getattr(plugin, action.name))
-            return view
+            return replace(action, doc=self._doc(action.doc), params=params)
 
         actions = {
             k: operation(a) for k, a in package.actions.items() if self._permitted(a)
@@ -91,7 +96,6 @@ class Scope(Registry):
         selected = operation(search) if search and self._permitted(search) else None
         return replace(
             package,
-            plugin=plugin,
             doc=self._doc(package.doc),
             actions=actions,
             search=selected,
@@ -144,6 +148,11 @@ class Scope(Registry):
             else:
                 self._include(package)
         return super().package(name)
+
+    def names(self) -> list[str]:
+        """A plugin may ask for names before the first full listing."""
+        self._load_all()
+        return super().names()
 
 
 scoped = Scope
