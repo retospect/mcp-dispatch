@@ -18,13 +18,14 @@ from time import monotonic
 from typing import Any
 
 from mcp_dispatch._baseline import complete, history, verification
-from mcp_dispatch.registry import GROUP
 
 type Data = dict[str, Any]
 _KEY = "MCP_DISPATCH_OBSERVATIONS"
 
 
-def options(parser: argparse.ArgumentParser) -> None:
+def check_options(parser: argparse.ArgumentParser, *, default_group: str) -> None:
+    """Add package and release options to a parser with --host and --group."""
+    parser.set_defaults(default_group=default_group)
     parser.add_argument("mode", nargs="?", choices=("package", "release"))
     parser.add_argument("--root", type=Path, help="directory containing pyproject.toml")
     parser.add_argument("--base", help="development comparison revision")
@@ -52,12 +53,13 @@ def _selection(root: Path, args: argparse.Namespace) -> Data | None:
     config = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     project = config.get("project", {})
     settings = config.get("tool", {}).get("mcp-dispatch", {})
-    group = args.group or settings.get("group", GROUP)
+    configured = settings.get("group", args.default_group)
+    group = args.group or configured
     host = args.host or settings.get("host")
     provider = settings.get("scenarios")
     groups = project.get("entry-points", {})
     entries = groups.get(group, {})
-    required = any(groups.get(g) for g in (GROUP, settings.get("group", GROUP)))
+    required = any(groups.get(g) for g in (args.default_group, configured))
     if required and not entries:
         raise ValueError("Select the declared plugin group.")
     if not (host or entries or provider or project.get("name") == "mcp-dispatch"):
@@ -285,7 +287,10 @@ def _catalogue_digest() -> str:
 
 
 def check(args: argparse.Namespace) -> int:
-    """Emit exactly one JSON object. Usage or installation errors go to stderr."""
+    """Measure a package or release from check_options and print a JSON result."""
+    if getattr(args, "mode", None) not in ("package", "release"):
+        print("Choose check package or check release.", file=sys.stderr)
+        return 2
     if (args.mode == "release") != bool(args.wheel) or (
         args.initial_release and args.mode != "release"
     ):

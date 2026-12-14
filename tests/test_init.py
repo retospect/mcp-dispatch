@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from mcp_dispatch import _init, _scaffold, cli
+from mcp_dispatch import _init, _scaffold, cli, tooling
 
 
 @pytest.fixture
@@ -23,6 +23,15 @@ def contents(folder):
     return {
         f.relative_to(folder): f.read_bytes() for f in folder.rglob("*") if f.is_file()
     }
+
+
+def test_tooling_requires_an_explicit_initialization_target(root):
+    """Direct callers must make the same mutually exclusive choice as CLI users."""
+    with pytest.raises(ValueError, match="distribution name"):
+        tooling.initialize()
+    with pytest.raises(ValueError, match="distribution name"):
+        tooling.initialize("stock-room", existing=True)
+    assert not list(root.iterdir())
 
 
 def test_new_distribution_is_complete_except_for_owner_inputs(

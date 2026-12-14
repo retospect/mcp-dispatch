@@ -12,7 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from mcp_dispatch import _baseline, _review, _workflows, cli, standard
+from mcp_dispatch import _baseline, _review, _workflows, cli, standard, tooling
 from tests import test_scenarios as fixture
 
 
@@ -314,13 +314,38 @@ def test_group_selection_cannot_turn_a_declared_plugin_into_a_plain_library(tmp_
         '[project]\nname="demo"\n[project.entry-points."mcp_dispatch.plugins"]\nentry="pkg:Plugin"\n',
         encoding="utf-8",
     )
-    args = argparse.Namespace(group="absent", host=None, mode="package")
+    args = cli._parser().parse_args(["check", "package", "--group", "absent"])
     with pytest.raises(ValueError, match="group"):
         _review._selection(tmp_path, args)
     args.group = None
     selection = _review._selection(tmp_path, args)
     assert selection["entries"] == {"entry": "pkg:Plugin"}
     assert selection["distribution"] == "demo" and selection["provider"] is None
+
+
+def test_tooling_uses_the_callers_default_plugin_group(tmp_path):
+    """A host can supply its own group without importing the runtime registry."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--group")
+    parser.add_argument("--host")
+    tooling.check_options(parser, default_group="lab.plugins")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project.entry-points."lab.plugins"]\nnotes="demo:Plugin"\n',
+        encoding="utf-8",
+    )
+    args = parser.parse_args(["package"])
+    selection = _review._selection(tmp_path, args)
+    assert selection and selection["group"] == "lab.plugins"
+    assert selection["entries"] == {"notes": "demo:Plugin"}
+
+
+def test_tooling_requires_a_measured_mode_before_starting_a_check(package, capsys):
+    """Bare host inspection belongs to the CLI, outside package measurement."""
+    for args in (argparse.Namespace(), argparse.Namespace(mode="other")):
+        assert tooling.check(args) == 2
+    package.assert_not_called()
+    out, err = capsys.readouterr()
+    assert not out and "check package" in err
 
 
 def test_a_refused_only_workflow_does_not_prove_a_capability(tmp_path):

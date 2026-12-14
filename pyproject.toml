@@ -131,7 +131,7 @@ scenarios = "tests.test_scenarios:scenarios"
 layers = [
     ["__main__", "_workflows"],
     ["cli"],
-    ["check"],
+    ["check", "tooling"],
     ["_scenarios"],
     ["dispatch"],
     ["command", "mcp_tools"],
@@ -159,21 +159,16 @@ layers = [
 sources = [
     "src/mcp_dispatch/__init__.py",
     "src/mcp_dispatch/__main__.py",
-    "src/mcp_dispatch/_baseline.py",
     "src/mcp_dispatch/_batch.py",
     "src/mcp_dispatch/_binding.py",
     "src/mcp_dispatch/_execution.py",
     "src/mcp_dispatch/_guide.py",
-    "src/mcp_dispatch/_guides.py",
     "src/mcp_dispatch/_help.py",
-    "src/mcp_dispatch/_init.py",
     "src/mcp_dispatch/_invocation.py",
     "src/mcp_dispatch/_reflection.py",
     "src/mcp_dispatch/_registration.py",
     "src/mcp_dispatch/_render.py",
     "src/mcp_dispatch/_request.py",
-    "src/mcp_dispatch/_review.py",
-    "src/mcp_dispatch/_scaffold.py",
     "src/mcp_dispatch/_scenarios.py",
     "src/mcp_dispatch/_scope.py",
     "src/mcp_dispatch/_skill_files.py",
@@ -208,18 +203,15 @@ tests = [
     "tests/test_doc_limit.py",
     "tests/test_execution.py",
     "tests/test_functions.py",
-    "tests/test_guide_topics.py",
     "tests/test_guides.py",
     "tests/test_host_skill.py",
     "tests/test_index.py",
-    "tests/test_init.py",
     "tests/test_invocation.py",
     "tests/test_mcp.py",
     "tests/test_package.py",
     "tests/test_registry.py",
     "tests/test_registry_options.py",
     "tests/test_registry_skills.py",
-    "tests/test_review.py",
     "tests/test_scenarios.py",
     "tests/test_skill_meaning.py",
     "tests/test_skill_relevance.py",
@@ -231,6 +223,23 @@ tests = [
     "tests/test_workflow_identity.py",
 ]
 exports = ["mcp_dispatch", "mcp_dispatch.check"]
+requires = ["tooling"]
+
+[tool.mcp-dispatch.standard.units.tooling]
+sources = [
+    "src/mcp_dispatch/tooling.py",
+    "src/mcp_dispatch/_baseline.py",
+    "src/mcp_dispatch/_guides.py",
+    "src/mcp_dispatch/_init.py",
+    "src/mcp_dispatch/_review.py",
+    "src/mcp_dispatch/_scaffold.py",
+]
+tests = [
+    "tests/test_guide_topics.py",
+    "tests/test_init.py",
+    "tests/test_review.py",
+]
+exports = ["mcp_dispatch.tooling"]
 requires = ["standard"]
 
 [tool.mcp-dispatch.standard.units.standard]

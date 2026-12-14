@@ -199,8 +199,10 @@ def apply(result: Plan) -> int:
     return 0
 
 
-def initialize(name: str | None, existing: bool) -> int:
-    """Initialize a named subdirectory or complete the current distribution."""
+def initialize(name: str | None = None, *, existing: bool = False) -> int:
+    """Create a named subdirectory or use existing=True in the project root."""
+    if existing != (name is None):
+        raise ValueError("Supply either a distribution name or existing=True.")
     root = Path.cwd()
     if name is not None:
         _scaffold.package(name)

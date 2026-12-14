@@ -37,16 +37,16 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, cast
 
-from mcp_dispatch import _init, _review, command
 from mcp_dispatch import check as checks
+from mcp_dispatch import command, tooling
 from mcp_dispatch._execution import Host, local_host
-from mcp_dispatch._guides import GUIDES as GUIDES
-from mcp_dispatch._guides import guide as guide
-from mcp_dispatch._guides import rule
 from mcp_dispatch._scope import scoped
 from mcp_dispatch.dispatch import Dispatch
 from mcp_dispatch.errors import DispatchError, PluginError
 from mcp_dispatch.registry import GROUP
+from mcp_dispatch.tooling import GUIDES as GUIDES
+from mcp_dispatch.tooling import guide as guide
+from mcp_dispatch.tooling import rule as rule
 
 
 def settings(directory: Path | None = None) -> dict[str, Any]:
@@ -248,7 +248,7 @@ def _parser() -> argparse.ArgumentParser:
         one.add_argument("--host", help='"<module>:<name>" of a Dispatch')
         one.add_argument("--group", help=f"the entry point group (default {GROUP})")
         if name == "check":
-            _review.options(one)
+            tooling.check_options(one, default_group=GROUP)
         if name == "help":
             one.add_argument("path", nargs="?", default="")
             one.add_argument(
@@ -311,7 +311,7 @@ def _guide(args: argparse.Namespace) -> int:
 
 def _initialize(args: argparse.Namespace) -> int:
     try:
-        return _init.initialize(args.name, args.existing)
+        return tooling.initialize(args.name, existing=args.existing)
     except ValueError as exc:
         _parser().error(str(exc))
 
@@ -325,7 +325,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "check":
         if args.mode:
-            return _review.check(args)
+            return tooling.check(args)
         if any((args.base, args.root, args.wheel, args.initial_release)):
             _parser().error("Choose check package or check release.")
     return _configured(args)
