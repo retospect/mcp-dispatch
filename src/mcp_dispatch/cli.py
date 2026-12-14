@@ -37,7 +37,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, cast
 
-from mcp_dispatch import _review, command
+from mcp_dispatch import _init, _review, command
 from mcp_dispatch import check as checks
 from mcp_dispatch._execution import Host, local_host
 from mcp_dispatch._guides import GUIDES as GUIDES
@@ -216,6 +216,19 @@ def _development(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> No
     one.add_argument(
         "id", nargs="?", metavar="ID", help="for rule only, e.g. size.function"
     )
+    one = sub.add_parser(
+        "init",
+        help="create a distribution or complete the current one",
+        description="Preview all conflicts before writing missing files. "
+        "Read mcp-dispatch guide package for Git, licence, lock and first check.",
+    )
+    choice = one.add_mutually_exclusive_group(required=True)
+    choice.add_argument(
+        "name", metavar="NAME", nargs="?", help="new directory and distribution"
+    )
+    choice.add_argument(
+        "--existing", action="store_true", help="complete the current root safely"
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -296,10 +309,19 @@ def _guide(args: argparse.Namespace) -> int:
     return 0
 
 
+def _initialize(args: argparse.Namespace) -> int:
+    try:
+        return _init.initialize(args.name, args.existing)
+    except ValueError as exc:
+        _parser().error(str(exc))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "guide":
         return _guide(args)
+    if args.command == "init":
+        return _initialize(args)
 
     if args.command == "check":
         if args.mode:
