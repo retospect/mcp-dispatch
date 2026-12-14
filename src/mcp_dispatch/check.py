@@ -118,13 +118,18 @@ def _example(registry: Registry, action: Action) -> list[str]:
             registry.resolve(tool, arguments)
     except DispatchError as exc:
         return [f"{where}: the example is not a call it accepts: {exc.message}"]
-    kind = arguments.get(KIND_KEY)
-    if action.search and kind is not None and not isinstance(kind, str):
+    return _search_kind(action, arguments.get(KIND_KEY)) if action.search else []
+
+
+def _search_kind(action: Action, kind: object) -> list[str]:
+    """The example must reach the search handler that supplied it."""
+    where = _where(action)
+    if kind is not None and not isinstance(kind, str):
         return [
             f'{where}: the example searches with "{KIND_KEY}": {json.dumps(kind)};'
             f" `{KIND_KEY}` is one kind, written as text"
         ]
-    if action.search and action.kinds and kind is not None:
+    if action.kinds and kind is not None:
         if not isinstance(kind, str) or kind.strip().lower() not in action.kinds:
             # at run time `t` chooses the package: this one would not be asked
             return [
@@ -135,19 +140,9 @@ def _example(registry: Registry, action: Action) -> list[str]:
     return []
 
 
-def action_problems(registry: Registry, action: Action) -> list[str]:
-    """What is wrong with one action's docstring, which is what an assistant
-    reads about it."""
-    where, doc, out = _where(action), action.doc, []
-    if not doc.summary:
-        out.append(
-            f"{where}: the docstring needs a first line that says what the action does"
-        )
-    elif len(doc.summary) > MAX_SUMMARY:
-        out.append(
-            f"{where}: the docstring's first line, all the text before the first"
-            f" empty line, is {len(doc.summary)} characters; at most {MAX_SUMMARY}"
-        )
+def _argument_problems(action: Action) -> list[str]:
+    where, doc = _where(action), action.doc
+    out: list[str] = []
     names = [p.name for p in action.params]
     if names != list(doc.args):
         out.append(
@@ -163,6 +158,23 @@ def action_problems(registry: Registry, action: Action) -> list[str]:
                 f"{where}: the argument `{p.name}` needs an example value in its"
                 ' description, written as: e.g. "..."'
             )
+    return out
+
+
+def action_problems(registry: Registry, action: Action) -> list[str]:
+    """What is wrong with one action's docstring, which is what an assistant
+    reads about it."""
+    where, doc, out = _where(action), action.doc, []
+    if not doc.summary:
+        out.append(
+            f"{where}: the docstring needs a first line that says what the action does"
+        )
+    elif len(doc.summary) > MAX_SUMMARY:
+        out.append(
+            f"{where}: the docstring's first line, all the text before the first"
+            f" empty line, is {len(doc.summary)} characters; at most {MAX_SUMMARY}"
+        )
+    out.extend(_argument_problems(action))
     if not doc.returns:
         out.append(f"{where}: the docstring needs `Returns:`, what comes back")
     for name in doc.unprinted:
