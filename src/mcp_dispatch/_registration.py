@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from importlib.metadata import EntryPoint
+from pathlib import Path
 from typing import Any
 
 from mcp_dispatch import _skill_files as skill_files
 from mcp_dispatch._guide import Skill
-from mcp_dispatch._reflection import SEARCH_PATH, Package
+from mcp_dispatch._reflection import SEARCH_PATH
+from mcp_dispatch._tags import SEARCH, SEARCH_DESCRIPTION, Tool, standard_tools
 from mcp_dispatch.errors import PluginError
-from mcp_dispatch.tags import SEARCH, SEARCH_DESCRIPTION, Plugin, Tool, standard_tools
 
 log = logging.getLogger("mcp_dispatch")
 
@@ -46,26 +47,22 @@ def tools(
     return by_name, read_tool
 
 
-def plugin(
+def plugin_name(
     name: str,
-    plugin_cls: type[Plugin],
-    packages: Mapping[str, Package],
-    pending: Mapping[str, Any],
-) -> Plugin:
+    packages: Container[str],
+    pending: Container[str],
+) -> None:
     if not _NAME_RE.match(name):
         raise ValueError(f"a package name is lower case, a-z 0-9 _ -: {name!r}")
     if name in packages or name in pending:
         raise ValueError(f"package {name!r} is registered already")
     if name == SEARCH_PATH:
         raise ValueError(f"{SEARCH_PATH!r} is the search, not a package")
-    if not (isinstance(plugin_cls, type) and issubclass(plugin_cls, Plugin)):
-        raise TypeError(f"package {name!r}: {plugin_cls!r} is not a Plugin class")
-    return plugin_cls()
 
 
 def remember(
     ep: EntryPoint,
-    packages: Mapping[str, Package],
+    packages: Container[str],
     pending: dict[str, Any],
     found: dict[str, str],
 ) -> None:
@@ -86,13 +83,12 @@ def remember(
 
 
 def guides(
-    package: Package,
+    name: str,
+    directory: Path | None,
     tools: Mapping[str, Tool],
     skills: Mapping[str, Skill],
     skill_problems: list[str],
 ) -> list[Skill]:
-    name = package.name
-    directory = package.skills_dir
     found: list[Skill] = []
     if directory is not None:
         found, problems = skill_files.scan(name, directory, tuple(tools))

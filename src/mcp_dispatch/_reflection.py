@@ -6,15 +6,15 @@ import inspect
 import json
 import math
 import typing
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from types import ModuleType
 from typing import Any, Protocol
 
 from pydantic import TypeAdapter
 
+from mcp_dispatch._tags import SEARCH, TAG_ATTR, Tag, Tool
 from mcp_dispatch.docs import Doc, parse
-from mcp_dispatch.tags import SEARCH, TAG_ATTR, Plugin, Tag, Tool
 
 PATH_KEY = "path"
 CALLS_KEY = "calls"
@@ -99,16 +99,24 @@ class Action:
         return f"{self.path}({', '.join(parts)})"
 
 
-@dataclass(frozen=True)
-class Package:
-    __module__ = "mcp_dispatch.registry"
+class PackageView(Protocol):
+    """The package details needed to route calls and render help."""
 
-    name: str
-    plugin: Plugin
-    doc: Doc
-    actions: dict[str, Action]
-    search: Action | None = None  # its part of the one search
-    skills_dir: Path | None = None  # where its skill files are, if it has any
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def doc(self) -> Doc: ...
+
+    @property
+    def actions(self) -> Mapping[str, Action]: ...
+
+    @property
+    def search(self) -> Action | None: ...
+
+
+class _Plugin(Protocol):
+    modules: Sequence[ModuleType]
 
 
 def _type_text(schema: Mapping[str, Any]) -> str:
@@ -170,7 +178,7 @@ def sorted_by_name(things: Mapping[str, Any]) -> list[Any]:
 
 
 def _tagged(
-    package: str, plugin: Plugin
+    package: str, plugin: _Plugin
 ) -> list[tuple[str, Callable[..., Any], Tag, Any]]:
     """What a plugin publishes, by name: its tagged methods, and the tagged
     functions that the modules it names define, each with where it is defined
@@ -285,9 +293,8 @@ class _Host(Protocol):
 def reflect_package(
     host: _Host,
     name: str,
-    plugin_cls: type[Plugin],
-    plugin: Plugin,
-) -> Package:
+    plugin: _Plugin,
+) -> tuple[dict[str, Action], Action | None]:
     actions: dict[str, Action] = {}
     search: Action | None = None
     for attr, member, tag, owner in _tagged(name, plugin):
@@ -303,8 +310,7 @@ def reflect_package(
             search = _reflect(name, attr, member, tag, owner)
         else:
             raise TypeError(f"package {name!r} has two searches; it gets one")
-    directory = plugin_cls.skills_dir()
-    return Package(name, plugin, parse(plugin_cls.__doc__), actions, search, directory)
+    return actions, search
 
 
 # Preserve the original import path for callers that serialize these functions.

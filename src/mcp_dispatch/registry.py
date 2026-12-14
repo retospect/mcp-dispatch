@@ -1,41 +1,11 @@
-"""The dispatcher: a path names a package and an action; the call is made by
-reflection.
+"""Resolve calls and help against the host's installed plugins.
 
-The tools are the host's: it hands the registry its list (tags.py), and an
-action is tagged with the name of one of them.
+A package is loaded on its first use. Listing packages or searching loads
+them all. A plugin that cannot be loaded is reported by the check, and
+its paths answer ``Unavailable`` without stopping other packages.
 
-A plugin that is found through its entry point is loaded when it is first
-used: at the first call or help for one of its paths, or when everything
-installed is asked for (``?``, a search, the skills). One that cannot be
-loaded then, or is tagged for a tool the host does not have, does not stop
-the host: its paths answer ``Unavailable``, the log has the reason, and the
-check, run when the host is deployed, names it.
-
-``resolve(tool, arguments)`` takes what arrived on one of the tools. The
-reserved key ``path`` says where the call goes; every other key is a flat
-argument of the action. A path that ends in ``?`` is answered with help
-generated from the signatures and docstrings, on any tool, and calls nothing.
-Otherwise the arguments are checked against the action's type hints and the
-call is handed back, bound, for the caller to run inside its transaction.
-
-Several calls can come in one: ``{"calls": [{...}, {...}]}`` holds n full
-calls for the same tool. ``batch`` takes them apart and ``report`` puts their
-answers together; each is resolved and run as if it had come alone, so no
-action deals with lists of calls.
-
-There is one search, the tool ``search``, which the dispatcher brings itself
-and which takes no path: ``t`` names one kind and the call goes to the
-package that finds that kind; without ``t`` every package is asked whose
-search takes the arguments given. Several kinds are several calls. Short
-argument names (``t``, ``q``) are the only names: there are no aliases.
-
-JSON that arrives as text (a list of calls, a list argument) is read with
-the usual slips repaired (lenient.py), and the answer says what was repaired.
-
-Plugins are found through a Python entry point group that the host names:
-the entry point's name is the package, the first part of the path, and its
-value is the plugin class. The dispatcher reflects the tagged methods and the
-skills itself; a plugin makes no register call.
+A path ending in ``?`` asks for help and runs nothing. Other paths produce
+a checked call for the host to run inside its own transaction.
 """
 
 from __future__ import annotations
@@ -80,17 +50,12 @@ from mcp_dispatch._reflection import PATH_KEY as PATH_KEY
 from mcp_dispatch._reflection import RESERVED as RESERVED
 from mcp_dispatch._reflection import SEARCH_PATH as SEARCH_PATH
 from mcp_dispatch._reflection import Action as Action
-from mcp_dispatch._reflection import Package as Package
 from mcp_dispatch._reflection import Param as Param
 from mcp_dispatch._reflection import sorted_by_name as sorted_by_name
 from mcp_dispatch.docs import Doc as Doc
 from mcp_dispatch.docs import parse as parse
 from mcp_dispatch.errors import BAD_INPUT as BAD_INPUT
-from mcp_dispatch.errors import (
-    NOT_FOUND,
-    UNAVAILABLE,
-    DispatchError,
-)
+from mcp_dispatch.errors import NOT_FOUND, UNAVAILABLE, DispatchError
 from mcp_dispatch.errors import PluginError as PluginError
 from mcp_dispatch.index import MemoryIndex
 from mcp_dispatch.skills import Skill
@@ -109,6 +74,16 @@ log = logging.getLogger("mcp_dispatch")
 #: the entry point group plugins are found under unless the host names its own
 GROUP = "mcp_dispatch.plugins"
 SKILL_PACKAGE = "skill"
+
+
+@dataclass(frozen=True)
+class Package:
+    name: str
+    plugin: Plugin
+    doc: Doc
+    actions: dict[str, Action]
+    search: Action | None = None  # its part of the one search
+    skills_dir: Path | None = None  # where its skill files are, if it has any
 
 
 @dataclass(frozen=True)
@@ -253,11 +228,18 @@ class Registry:
 
     def register(self, name: str, plugin_cls: type[Plugin]) -> Package:
         """Reflect a plugin class under ``name``, the first part of its paths."""
-        plugin = _registration.plugin(name, plugin_cls, self._packages, self._pending)
+        _registration.plugin_name(name, self._packages, self._pending)
+        if not (isinstance(plugin_cls, type) and issubclass(plugin_cls, Plugin)):
+            raise TypeError(f"package {name!r}: {plugin_cls!r} is not a Plugin class")
+        plugin = plugin_cls()
         plugin.registry = self
-        package = _reflection.reflect_package(self, name, plugin_cls, plugin)
+        actions, search = _reflection.reflect_package(self, name, plugin)
+        directory = plugin_cls.skills_dir()
+        package = Package(
+            name, plugin, parse(plugin_cls.__doc__), actions, search, directory
+        )
         found = _registration.guides(
-            package, self.tools, self._skills, self.skill_problems
+            name, directory, self.tools, self._skills, self.skill_problems
         )
         self._packages[name] = package
         self._skills.update({skill.name: skill for skill in found})

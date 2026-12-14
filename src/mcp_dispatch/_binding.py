@@ -20,7 +20,7 @@ from mcp_dispatch._reflection import (
     PATH_KEY,
     SEARCH_PATH,
     Action,
-    Package,
+    PackageView,
     Param,
     sorted_by_name,
 )
@@ -49,7 +49,7 @@ class _Catalogue(Protocol):
     builtin_skills: str | None
 
     @property
-    def packages(self) -> dict[str, Package]: ...
+    def packages(self) -> Mapping[str, PackageView]: ...
 
     @property
     def skills(self) -> dict[str, Skill]: ...

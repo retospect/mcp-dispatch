@@ -15,7 +15,7 @@ from mcp_dispatch._reflection import (
     MAX_CALLS,
     SEARCH_PATH,
     Action,
-    Package,
+    PackageView,
     Param,
     sorted_by_name,
 )
@@ -30,11 +30,11 @@ class _Index(Protocol):
     @property
     def skills(self) -> dict[str, Skill]: ...
 
-    def shown(self) -> list[Package]: ...
+    def shown(self) -> Sequence[PackageView]: ...
 
     def action(self, package: str, name: str) -> Action: ...
 
-    def package(self, name: str) -> Package: ...
+    def package(self, name: str) -> PackageView: ...
 
     def _action_lines(self, page: Page, action: Action) -> None: ...
 
@@ -262,7 +262,7 @@ def _help_root(registry: _Index, page: Page) -> None:
     )
 
 
-def _help_package(registry: _Index, page: Page, package: Package) -> None:
+def _help_package(registry: _Index, page: Page, package: PackageView) -> None:
     page.prose(f"{package.name}: {package.doc.summary}")
     rows = [
         (a.path, a.tool, a.doc.summary)
