@@ -171,8 +171,9 @@ def test_guide_host_prints_the_guide_for_a_host(capsys):
 
 
 def test_each_guide_ships_in_the_package_and_names_the_other():
-    assert cli.GUIDES == ("plugin", "host")
-    for name in cli.GUIDES:
+    """The two original topics remain available without a generated catalogue."""
+    assert cli.GUIDES == ("plugin", "host", "package", "spec", "testing")
+    for name in ("plugin", "host"):
         assert cli.guide(name).startswith("# ") and len(cli.guide(name)) > 2000
     assert "`uv run mcp-dispatch guide host`" in cli.guide("plugin")
     assert "(`mcp-dispatch guide`)" in cli.guide("host")
@@ -186,7 +187,9 @@ def test_a_guide_that_is_not_there_and_a_command_that_is_not_one_are_refused(cap
         assert capsys.readouterr().err.startswith("usage: mcp-dispatch ")
 
 
+@pytest.mark.contract
 def test_the_module_runs_as_the_command():
+    """The module runs as the command."""
     done = subprocess.run(
         [sys.executable, "-m", "mcp_dispatch", "guide", "host"],
         capture_output=True,
@@ -390,6 +393,7 @@ def test_there_is_no_command_that_writes_and_no_flag_that_pins(arguments, capsys
 def test_a_plugin_that_cannot_be_loaded_fails_the_check_and_no_other_command(
     stock, installed, capsys, caplog
 ):
+    """The CLI keeps the refusal and the executor decision together."""
     installed(stock=stock, gone=ImportError("No module named 'gone'"))
     said = "the plugin 'gone' (gone:Plugin) cannot be loaded: No module named 'gone'"
     # the check loads every plugin: this is where a host that is deployed finds it
@@ -413,6 +417,7 @@ def test_a_plugin_that_cannot_be_loaded_fails_the_check_and_no_other_command(
         "[error:Unavailable] gone cannot be loaded on this server\n"
         "hint: no call repairs it, and you cannot: tell the person that the operator"
         " of this server has to look at its log\n"
+        '[1] refused error="Unavailable" retry=fix\n'
     )
     assert caplog.messages == [said]
 
@@ -428,7 +433,9 @@ def test_a_plugin_that_cannot_be_loaded_alone_is_not_told_that_none_was_found(
     ]
 
 
+@pytest.mark.contract
 def test_the_check_runs_where_the_mcp_extra_is_not_installed(project):
+    """The check runs where the mcp extra is not installed."""
     code = (
         "import sys\n"
         "sys.modules['mcp'] = None  # as where only mcp-dispatch is installed\n"
@@ -835,9 +842,11 @@ def test_a_plugin_the_projects_host_cannot_load_fails_its_check(
     assert lines(capsys) == [said, f"1{TO_FIX}"]
 
 
+@pytest.mark.contract
 def test_check_help_and_guide_never_import_fastembed(project):
     # Include a kindless example so that check has to resolve a search
     # with both the stock plugin and the built-in guides.
+    """Check help and guide never import fastembed."""
     skill = project / "skills" / "keep-stock.md"
     with skill.open("a", encoding="utf-8") as f:
         f.write('\nsearch {"q": "the last box of gloves"}\n')

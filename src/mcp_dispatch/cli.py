@@ -20,7 +20,8 @@ host of its own says where its ``Dispatch`` is, in ``pyproject.toml``::
 that is made. What it returns is handed to the action; if it is a context
 manager, it is entered for that one call and left after it, so that a host
 can open its transaction there, commit it, and roll it back when the action
-refuses. Left out, actions get ``None``.
+refuses. Left out, actions get None. For a scoped request, set request_host
+to a zero-argument Host factory in place of call. It also governs terminal help.
 """
 
 from __future__ import annotations
@@ -32,24 +33,20 @@ import shutil
 import sys
 import tomllib
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
-from importlib import resources
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from mcp_dispatch import check as checks
-from mcp_dispatch import command
+from mcp_dispatch import command, tooling
+from mcp_dispatch._execution import Host, local_host
+from mcp_dispatch._scope import scoped
 from mcp_dispatch.dispatch import Dispatch
 from mcp_dispatch.errors import DispatchError, PluginError
-from mcp_dispatch.registry import GROUP, Bound
-
-GUIDES = ("plugin", "host")
-
-
-def guide(name: str = "plugin") -> str:
-    """The text of a guide that ships in the package."""
-    folder = resources.files("mcp_dispatch") / "agent_instructions"
-    return (folder / f"{name}.md").read_text(encoding="utf-8")
+from mcp_dispatch.registry import GROUP
+from mcp_dispatch.tooling import GUIDES as GUIDES
+from mcp_dispatch.tooling import guide as guide
+from mcp_dispatch.tooling import rule as rule
 
 
 def settings(directory: Path | None = None) -> dict[str, Any]:
@@ -146,69 +143,103 @@ def _named(spec: str, what: str) -> Any:
         ) from exc
 
 
-def call(dispatch: Dispatch, tool: str, words: Sequence[str], made: str | None) -> int:
-    """Make one call from the words of a command line and print its answer.
-    Returns 0 when it went well, 1 when it was refused, 2 when the words
-    are no call."""
+def _request(found: dict[str, Any], override: str | None) -> Host:
+    if "request_host" in found:
+        if "call" in found or override is not None:
+            raise HostError("Use request_host alone. Remove call and --call.")
+        spec = found["request_host"]
+        if not isinstance(spec, str):
+            raise HostError('Set request_host to "<module>:<factory>".')
+        try:
+            host = _named(spec, "request_host")()
+        except Exception as exc:
+            raise HostError(f"Check the request_host factory {spec!r}.") from exc
+        if not isinstance(host, Host) or not all(
+            callable(fn) for fn in (host.visible, host.authorize, host.run)
+        ):
+            raise HostError(f"request_host {spec!r} must return a Host.")
+        return host
+
+    made = override if override is not None else found.get("call")
+    if made is None:
+        return local_host(lambda: nullcontext(None))
+    if not isinstance(made, str):
+        raise HostError('Set call to "<module>:<factory>".')
+    make = _named(made, "call")
+
+    def context() -> AbstractContextManager[Any]:
+        supplied = make()
+        if hasattr(supplied, "__enter__") and hasattr(supplied, "__exit__"):
+            return cast(AbstractContextManager[Any], supplied)
+        return nullcontext(supplied)
+
+    return local_host(context)
+
+
+def call(dispatch: Dispatch, tool: str, words: Sequence[str], host: Host) -> int:
+    """Parse one command, execute it as a whole and print its decisions."""
     try:
         arguments = command.arguments(words)
     except DispatchError as exc:
         print(exc.render(), file=sys.stderr)
         return 2
-    if tool not in dispatch.registry.tools:
-        print(
-            f"this host has no tool {tool!r}; its tools are "
-            + ", ".join(dispatch.registry.tools),
-            file=sys.stderr,
-        )
-        return 2
-    make = _named(made, "call") if made else None
-
-    def run(bound: Bound) -> str:
-        """One call with what the host hands to it; inside its context, if
-        that is one, so that a refusal passes through it on the way out."""
-        if make is None:
-            return bound.run(None)
-        try:
-            handed = make()
-        except Exception as exc:
-            raise HostError(
-                f"call {made} cannot be made: {type(exc).__name__}: {exc}"
-            ) from exc
-        if hasattr(handed, "__enter__") and hasattr(handed, "__exit__"):
-            with handed as inside:
-                return bound.run(inside)
-        return bound.run(handed)
-
-    try:
-        said, well = command.outcome(dispatch.registry, tool, arguments, run)
-    except HostError:
-        raise
-    except Exception as exc:
-        # what an action raised that is no refusal of its own
-        print(f"the call failed: {type(exc).__name__}: {exc}", file=sys.stderr)
-        if not made:
-            print(
-                "hint: the action got `None` as `call`. A host says what its"
-                ' actions get: call = "<module>:<name>" under [tool.mcp-dispatch]'
-                " in pyproject.toml, or --call",
-                file=sys.stderr,
-            )
-        return 1
+    said, well = command.outcome(dispatch.registry, tool, arguments, host=host)
     print(said)
     return 0 if well else 1
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _help(dispatch: Dispatch, args: argparse.Namespace, host: Host) -> int:
+    path = args.path.rstrip("?")
+    try:
+        view = scoped(dispatch.registry, host.visible)
+        if args.exact:
+            message = view.help(path)
+        else:
+            width = shutil.get_terminal_size(fallback=(100, 24)).columns
+            message = view.terminal_help(path, width)
+    except DispatchError:
+        raise
+    except Exception as exc:
+        raise HostError("Check the visibility policy for this request.") from exc
+    print(message)
+    return 0
+
+
+def _development(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    one = sub.add_parser(
+        "guide",
+        help="read installed development guides or look up a rule",
+        description="Use package to start a distribution, plugin for actions, host to mount "
+        "plugins, spec for planning, testing for releases, or rule ID to explain a check.",
+    )
+    one.add_argument("which", nargs="?", default="plugin", choices=(*GUIDES, "rule"))
+    one.add_argument(
+        "id", nargs="?", metavar="ID", help="for rule only, e.g. size.function"
+    )
+    one = sub.add_parser(
+        "init",
+        help="create a distribution or complete the current one",
+        description="Preview all conflicts before writing missing files. "
+        "Read mcp-dispatch guide package for Git, licence, lock and first check.",
+    )
+    choice = one.add_mutually_exclusive_group(required=True)
+    choice.add_argument(
+        "name", metavar="NAME", nargs="?", help="new directory and distribution"
+    )
+    choice.add_argument(
+        "--existing", action="store_true", help="complete the current root safely"
+    )
+
+
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp-dispatch",
         description="A few tools, paths behind them, plugins that publish"
         " actions and skills. An assistant that builds on it starts with:"
-        " mcp-dispatch guide",
+        " mcp-dispatch guide package",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    one = sub.add_parser("guide", help="how to build on mcp-dispatch")
-    one.add_argument("which", nargs="?", default="plugin", choices=GUIDES)
+    _development(sub)
     for name, text in (
         ("check", "report everything that is wrong with what an assistant reads"),
         ("help", "show help for a path"),
@@ -216,6 +247,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         one = sub.add_parser(name, help=text)
         one.add_argument("--host", help='"<module>:<name>" of a Dispatch')
         one.add_argument("--group", help=f"the entry point group (default {GROUP})")
+        if name == "check":
+            tooling.check_options(one, default_group=GROUP)
         if name == "help":
             one.add_argument("path", nargs="?", default="")
             one.add_argument(
@@ -223,6 +256,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 action="store_true",
                 help="print what a path ending in ? answers",
             )
+    _call_options(sub)
+    return parser
+
+
+def _call_options(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     one = sub.add_parser(
         "call",
         help="make a call as an assistant would: <tool> [<path>] [<key>=<value> ...]",
@@ -238,42 +276,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         nargs="*",
         help="the path and key=value arguments, or the call's JSON object",
     )
-    args = parser.parse_args(argv)
-    if args.command == "guide":
-        print(guide(args.which))
-        return 0
 
-    found = settings()
-    stale = gone(found)
-    if stale:
-        print("\n".join(stale), file=sys.stderr)
-        return 1
-    try:
-        dispatch = load(
-            args.host or found.get("host"), args.group or found.get("group") or GROUP
-        )
-    except (PluginError, HostError) as exc:
-        # each says what cannot be loaded and why
-        print(exc, file=sys.stderr)
-        return 1
-    if args.command == "help":
-        try:
-            path = args.path.rstrip("?")
-            if args.exact:
-                print(dispatch.registry.help(path))
-            else:
-                width = shutil.get_terminal_size(fallback=(100, 24)).columns
-                print(dispatch.registry.terminal_help(path, width))
-        except DispatchError as exc:
-            print(exc.render(), file=sys.stderr)
-            return 1
-        return 0
-    if args.command == "call":
-        try:
-            return call(dispatch, args.tool, args.words, args.call or found.get("call"))
-        except HostError as exc:
-            print(exc, file=sys.stderr)
-            return 1
+
+def _check(dispatch: Dispatch) -> int:
     with _quiet():
         # the check is where every plugin is loaded, whatever was used so far
         registry = dispatch.registry
@@ -288,6 +293,71 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     print(checks.summary(dispatch))
     return 0
+
+
+def _guide(args: argparse.Namespace) -> int:
+    if (args.which == "rule") != (args.id is not None):
+        _parser().error("Use guide rule ID or guide TOPIC.")
+    try:
+        print(rule(args.id) if args.which == "rule" else guide(args.which))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    return 0
+
+
+def _initialize(args: argparse.Namespace) -> int:
+    try:
+        return tooling.initialize(args.name, existing=args.existing)
+    except ValueError as exc:
+        _parser().error(str(exc))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.command == "guide":
+        return _guide(args)
+    if args.command == "init":
+        return _initialize(args)
+
+    if args.command == "check":
+        if args.mode:
+            return tooling.check(args)
+        if any((args.base, args.root, args.wheel, args.initial_release)):
+            _parser().error("Choose check package or check release.")
+    return _configured(args)
+
+
+def _configured(args: argparse.Namespace) -> int:
+    found = settings()
+    stale = gone(found)
+    if stale:
+        print("\n".join(stale), file=sys.stderr)
+        return 1
+    try:
+        dispatch = load(
+            args.host or found.get("host"), args.group or found.get("group") or GROUP
+        )
+    except (PluginError, HostError) as exc:
+        # each says what cannot be loaded and why
+        print(exc, file=sys.stderr)
+        return 1
+    if args.command == "check":
+        return _check(dispatch)
+    try:
+        host = _request(found, getattr(args, "call", None))
+        if args.command == "help":
+            return _help(dispatch, args, host)
+        return call(dispatch, args.tool, args.words, host)
+    except HostError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except DispatchError as exc:
+        print(exc.render(), file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

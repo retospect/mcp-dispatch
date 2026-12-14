@@ -2,6 +2,7 @@
 
 import json
 import re
+from functools import cache
 from pathlib import Path
 from statistics import median
 
@@ -57,9 +58,17 @@ def cached_registry():
         runtime = meaning._Runtime()
         patch.setattr(meaning, "_runtime", runtime)
         try:
-            runtime.embed = meaning._load()
+            embed = meaning._load()
         except (ValueError, OSError) as exc:
             pytest.skip(f"local skill model unavailable offline: {exc}")
+
+        # Ranking and calibration use the same corpus. Reuse only identical
+        # model inputs in this fixture. Each index still scores its own vectors.
+        @cache
+        def vectors(batch: tuple[str, ...]) -> list[list[float]]:
+            return embed(list(batch))
+
+        runtime.embed = lambda texts: [v.copy() for v in vectors(tuple(texts))]
         registry = Registry()
         registry.register("catalogue", Catalogue)
         for name, h in HEADERS.items():
@@ -70,9 +79,11 @@ def cached_registry():
 
 
 @pytest.mark.real_model
+@pytest.mark.contract
 def test_each_paraphrase_finds_its_guide_within_its_measured_rank(cached_registry):
     # Keep the misses in the corpus. An improvement to one of them cannot
     # mask a regression on a question that already ranked its guide first.
+    """Each paraphrase finds its guide within its measured rank."""
     misses = {
         "Could these notes belong together?": 3,
         "Could duplicate notes be merged?": 2,
@@ -96,13 +107,17 @@ def test_each_paraphrase_finds_its_guide_within_its_measured_rank(cached_registr
 
 
 @pytest.mark.real_model
+@pytest.mark.contract
 def test_no_unrelated_question_names_a_guide(cached_registry):
+    """No unrelated question names a guide."""
     for q in QUESTIONS["unrelated"]:
         assert answer(cached_registry, "search", {"q": q}) == f"books for {q}"
 
 
 @pytest.mark.real_model
+@pytest.mark.contract
 def test_an_unrelated_search_for_guides_is_told_that_none_matches(cached_registry):
+    """An unrelated search for guides is told that none matches."""
     no_match = 'No skill matches.\nnext: get {"path": "skill/list"} lists them all'
     for q in ("labrador", "labrador vaccination schedule", "French election turnout"):
         assert answer(cached_registry, "search", {"q": q, "t": "skill"}) == no_match
@@ -111,6 +126,7 @@ def test_an_unrelated_search_for_guides_is_told_that_none_matches(cached_registr
 
 
 @pytest.mark.real_model
+@pytest.mark.contract
 def test_the_bars_hold_what_was_measured_when_they_were_set(cached_registry):
     """Run with -m real_model -s to print the calibration table."""
     index = MemoryIndex()

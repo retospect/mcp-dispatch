@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-dispatch"
-version = "0.3.2"
+version = "1.0.0"
 description = "A few MCP tools with paths behind them: plugins publish actions and skills, help comes from signatures and docstrings, and a check keeps what an assistant reads in order."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -13,7 +13,6 @@ license-files = ["LICENSE"]
 authors = [{ name = "Reto Stamm", email = "reto@retostamm.com" }]
 keywords = ["mcp", "mcp-server", "model-context-protocol", "plugins", "tools", "skills"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -28,15 +27,19 @@ dependencies = [
 [project.optional-dependencies]
 # What a host needs to serve the tools over MCP (Dispatch.server, Dispatch.mount).
 mcp = ["mcp>=1.30,<2"]
+dev = ["packaging>=26.4,<27", "ruff==0.17.6", "pytest>=9,<10", "coverage>=7,<8"]
 
 [project.scripts]
 mcp-dispatch = "mcp_dispatch.cli:main"
 
 [dependency-groups]
 dev = [
-    "pytest>=8",
+    # Use the same lock as the published extra, without a self-dependency.
+    "packaging",
+    "coverage",
+    "pytest",
+    "ruff",
     "pytest-timeout>=2.3",
-    "ruff>=0.8",
     "mypy>=1.13",
     "mcp>=1.30,<2",
 ]
@@ -49,9 +52,12 @@ Issues = "https://github.com/retospect/mcp-dispatch/issues"
 [tool.hatch.build.targets.wheel]
 packages = ["src/mcp_dispatch"]
 
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "hatch_build.py"
+
 [tool.hatch.build.targets.sdist]
 # the tests load the trial kit's template and reference answer
-include = ["src", "tests", "trials", "README.md", "CHANGELOG.md", "AGENTS.md"]
+include = ["hatch_build.py", "src", "tests", "trials", "README.md", "CHANGELOG.md", "AGENTS.md", "docs/upgrading.md"]
 
 [tool.ruff]
 target-version = "py312"
@@ -112,4 +118,165 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 timeout = 60
-markers = ["real_model: checks skill retrieval against locally cached model files"]
+markers = [
+    "real_model: checks skill retrieval against locally cached model files",
+    "contract: uses a real service, process or network",
+]
+
+[tool.mcp-dispatch]
+scenarios = "tests.test_scenarios:scenarios"
+
+[tool.mcp-dispatch.standard]
+layers = [
+    ["__main__", "_workflows"],
+    ["cli"],
+    ["check", "tooling"],
+    ["_action_checks", "_scenarios"],
+    ["dispatch"],
+    ["command", "mcp_tools"],
+    ["_render"],
+    ["_execution", "_review"],
+    ["_scope", "skills", "tags"],
+    ["registry"],
+    ["_invocation"],
+    ["_binding", "_registration"],
+    ["_help", "_skill_files"],
+    ["_batch", "_guide"],
+    ["_init", "_reflection", "calltext", "index"],
+    ["_baseline", "_guides", "_request", "_scaffold", "_skill_meaning", "_tags", "docs", "errors", "lenient", "tables", "trials"],
+    ["standard"],
+    ["standard._controller"],
+    ["standard._mutation"],
+    ["standard._stage", "standard._static"],
+    ["standard._tree", "standard._watch"],
+    ["standard._analysis", "standard._artifact", "standard._diff", "standard._doors", "standard._layers", "standard._legacy", "standard._measurement", "standard._version"],
+    ["standard._coverage", "standard._exports", "standard._form", "standard._inheritance", "standard._inputs", "standard._owners", "standard._ruff", "standard._sites", "standard._size"],
+    ["standard._catalogue", "standard._door_values", "standard._pytest", "standard._records", "standard._rules", "standard._source"],
+]
+
+[tool.mcp-dispatch.standard.units.dispatch]
+sources = [
+    "src/mcp_dispatch/__init__.py",
+    "src/mcp_dispatch/__main__.py",
+    "src/mcp_dispatch/_action_checks.py",
+    "src/mcp_dispatch/_batch.py",
+    "src/mcp_dispatch/_binding.py",
+    "src/mcp_dispatch/_execution.py",
+    "src/mcp_dispatch/_guide.py",
+    "src/mcp_dispatch/_help.py",
+    "src/mcp_dispatch/_invocation.py",
+    "src/mcp_dispatch/_reflection.py",
+    "src/mcp_dispatch/_registration.py",
+    "src/mcp_dispatch/_render.py",
+    "src/mcp_dispatch/_request.py",
+    "src/mcp_dispatch/_scenarios.py",
+    "src/mcp_dispatch/_scope.py",
+    "src/mcp_dispatch/_skill_files.py",
+    "src/mcp_dispatch/_skill_meaning.py",
+    "src/mcp_dispatch/_tags.py",
+    "src/mcp_dispatch/_workflows.py",
+    "src/mcp_dispatch/calltext.py",
+    "src/mcp_dispatch/check.py",
+    "src/mcp_dispatch/cli.py",
+    "src/mcp_dispatch/command.py",
+    "src/mcp_dispatch/dispatch.py",
+    "src/mcp_dispatch/docs.py",
+    "src/mcp_dispatch/errors.py",
+    "src/mcp_dispatch/index.py",
+    "src/mcp_dispatch/lenient.py",
+    "src/mcp_dispatch/mcp_tools.py",
+    "src/mcp_dispatch/registry.py",
+    "src/mcp_dispatch/skills.py",
+    "src/mcp_dispatch/tables.py",
+    "src/mcp_dispatch/tags.py",
+]
+tests = [
+    "tests/__init__.py",
+    "tests/conftest.py",
+    "tests/helpers.py",
+    "tests/shelf_functions.py",
+    "tests/test_calltext.py",
+    "tests/test_check.py",
+    "tests/test_cli.py",
+    "tests/test_command.py",
+    "tests/test_dispatch.py",
+    "tests/test_doc_limit.py",
+    "tests/test_execution.py",
+    "tests/test_functions.py",
+    "tests/test_guides.py",
+    "tests/test_host_skill.py",
+    "tests/test_index.py",
+    "tests/test_invocation.py",
+    "tests/test_mcp.py",
+    "tests/test_package.py",
+    "tests/test_registry.py",
+    "tests/test_registry_options.py",
+    "tests/test_registry_skills.py",
+    "tests/test_scenarios.py",
+    "tests/test_skill_meaning.py",
+    "tests/test_skill_relevance.py",
+    "tests/test_skills.py",
+    "tests/test_standard.py",
+    "tests/test_tables.py",
+    "tests/test_transports.py",
+    "tests/test_typed_requests.py",
+    "tests/test_workflow_identity.py",
+]
+exports = ["mcp_dispatch", "mcp_dispatch.check"]
+requires = ["tooling"]
+
+[tool.mcp-dispatch.standard.units.tooling]
+sources = [
+    "src/mcp_dispatch/tooling.py",
+    "src/mcp_dispatch/_baseline.py",
+    "src/mcp_dispatch/_guides.py",
+    "src/mcp_dispatch/_init.py",
+    "src/mcp_dispatch/_review.py",
+    "src/mcp_dispatch/_scaffold.py",
+]
+tests = [
+    "tests/test_guide_topics.py",
+    "tests/test_init.py",
+    "tests/test_review.py",
+]
+exports = ["mcp_dispatch.tooling"]
+requires = ["standard"]
+
+[tool.mcp-dispatch.standard.units.standard]
+sources = [
+    "src/mcp_dispatch/standard",
+]
+tests = [
+    "tests/test_standard_analysis.py",
+    "tests/test_standard_artifact.py",
+    "tests/test_standard_catalogue.py",
+    "tests/test_standard_controller.py",
+    "tests/test_standard_coverage.py",
+    "tests/test_standard_diff.py",
+    "tests/test_standard_doors.py",
+    "tests/test_standard_exports.py",
+    "tests/test_standard_form.py",
+    "tests/test_standard_inheritance.py",
+    "tests/test_standard_inputs.py",
+    "tests/test_standard_layers.py",
+    "tests/test_standard_legacy.py",
+    "tests/test_standard_limits.py",
+    "tests/test_standard_measurement.py",
+    "tests/test_standard_mutation.py",
+    "tests/test_standard_pytest.py",
+    "tests/test_standard_ruff.py",
+    "tests/test_standard_sites.py",
+    "tests/test_standard_static.py",
+    "tests/test_standard_tree.py",
+    "tests/test_standard_values.py",
+    "tests/test_standard_version.py",
+    "tests/test_standard_watch.py",
+]
+exports = ["mcp_dispatch.standard"]
+requires = []
+
+[tool.mcp-dispatch.standard.units.trials]
+sources = ["src/mcp_dispatch/trials.py"]
+tests = ["tests/test_trials.py"]
+exports = ["mcp_dispatch.trials"]
+requires = []

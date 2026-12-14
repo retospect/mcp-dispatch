@@ -35,10 +35,12 @@ uv run mcp-dispatch guide          # how to write a plugin
 uv run mcp-dispatch guide host     # how to set up a host
 ```
 
-If you work with an assistant, put this line into your project's `AGENTS.md`:
+New projects get an `AGENTS.md` from the package initializer. For an existing plugin project, add these instructions to `AGENTS.md` after installing the development extra.
 
 ```
-This project builds on mcp-dispatch. Before you write or change a plugin, read `uv run mcp-dispatch guide`; before you finish, `uv run mcp-dispatch check` must print ok.
+Read `uv run mcp-dispatch guide package` for the standard and `uv run mcp-dispatch guide` before changing a plugin.
+Read `uv run mcp-dispatch guide testing` for the test helpers and installed scenarios.
+Run `uv run mcp-dispatch check` and `uv run mcp-dispatch check package` before submitting changes.
 ```
 
 ## A host in a few lines
@@ -55,9 +57,17 @@ dispatch.server("bookshelf").run()
 
 Install with `pip install "mcp-dispatch[mcp]"` for a host, `pip install mcp-dispatch` for a plugin.
 
-## State
+## Batches and scoped hosts in 1.0
 
-Pre-alpha. It was built inside [Reticula](https://github.com/retospect/reticula-mcp) and lifted out. The texts an assistant reads have been tried only as far as `trials/README.md` records.
+Use `Dispatch.execute(tool, arguments, host=host)` to submit a call or a list under `calls`. The host checks the entire batch before work starts. A later write can still fail after an earlier one committed. Read each `Outcome.status` and keep any receipts. See [Upgrading](https://github.com/retospect/mcp-dispatch/blob/v1.0.0/docs/upgrading.md) for request factories and retry handling.
+
+## Developing a package
+
+Add `mcp-dispatch[dev]` to the project's locked development dependencies. Start with `mcp-dispatch guide package`. Run `mcp-dispatch guide testing` for installed workflows and `mcp-dispatch check package` for a local JSON report. Keep generated catalogues, inventories and reports out of Git.
+
+## Origins
+
+mcp-dispatch began inside [Reticula](https://github.com/retospect/reticula-mcp). See `trials/README.md` for the assistant trials.
 
 ## Licence
 

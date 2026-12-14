@@ -14,19 +14,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from typing import Any
 
+from mcp_dispatch._execution import Host, Outcome, execute, local_host
+from mcp_dispatch._render import render
 from mcp_dispatch.errors import BAD_INPUT, DispatchError
-from mcp_dispatch.registry import (
-    PATH_KEY,
-    Bound,
-    Help,
-    Registry,
-    failed,
-    label,
-    repaired,
-    report,
-)
+from mcp_dispatch.registry import PATH_KEY, Bound, Registry
 
 #: what a host does with one checked call: it answers with its text
 Run = Callable[[Bound], str]
@@ -69,53 +63,48 @@ def arguments(words: Sequence[str]) -> dict[str, Any]:
     return out
 
 
+def _request(run: Run | None, host: Host | None) -> Host:
+    if host is not None:
+        if run is not None:
+            raise ValueError("Supply the request host without a text callback.")
+        return host
+    if run is None:
+        return local_host(lambda: nullcontext(None))
+
+    def invoke(bound: Bound) -> Outcome:
+        payload = run(bound)
+        if bound.tool.writes:
+            return Outcome("unknown", payload, retry="reconcile")
+        return Outcome("read", payload)
+
+    return Host(lambda tool, path: True, lambda bound: None, invoke)
+
+
 def outcome(
-    registry: Registry, tool: str, arguments: Mapping[str, Any], run: Run | None = None
+    registry: Registry,
+    tool: str,
+    arguments: Mapping[str, Any],
+    run: Run | None = None,
+    *,
+    host: Host | None = None,
 ) -> tuple[str, bool]:
-    """What a call on ``tool`` is answered with, and whether it went well:
-    for a list of calls, whether every one did. See :func:`answer`."""
-    if tool not in registry.tools:
-        raise ValueError(
-            f"this host has no tool {tool!r}; its tools are "
-            + ", ".join(registry.tools)
-        )
-    run = run or (lambda bound: bound.run(None))
+    """Render a request and report success only if every position succeeded.
 
-    def one(item: Mapping[str, Any]) -> str:
-        try:
-            found = registry.resolve(tool, item)
-            if isinstance(found, Help):
-                return found.text
-            try:
-                said = run(found)
-            except DispatchError as exc:
-                said = exc.render()
-            return repaired(found.repairs, said)
-        except DispatchError as exc:
-            return exc.render()
-
-    try:
-        batch = registry.batch(arguments, tool)
-    except DispatchError as exc:
-        return exc.render(), False
-    if batch is None:
-        said = one(arguments)
-        return said, not failed(said)
-    answers = [(label(item, tool), one(item)) for item in batch.calls]
-    well = not any(failed(said) for _, said in answers)
-    return repaired(batch.repairs, report(answers)), well
+    A legacy text callback can supply a read. Use a scoped host for writes
+    so it can confirm each commit with a receipt.
+    """
+    results = execute(registry, tool, arguments, host=_request(run, host))
+    shown = render(results)
+    return shown.text, shown.success
 
 
 def answer(
-    registry: Registry, tool: str, arguments: Mapping[str, Any], run: Run | None = None
+    registry: Registry,
+    tool: str,
+    arguments: Mapping[str, Any],
+    run: Run | None = None,
+    *,
+    host: Host | None = None,
 ) -> str:
-    """What a call on ``tool`` is answered with, as text.
-
-    ``run(bound)`` makes one checked call and answers with its text: a host
-    opens its transaction there and hands its actions what they get as
-    ``call`` (``bound.run(<that>)``). Left out, actions get ``None``. A
-    ``DispatchError`` is answered as ``[error:Code] ...``; any other
-    exception is the caller's. ``ValueError`` for a tool the host does not
-    have.
-    """
-    return outcome(registry, tool, arguments, run)[0]
+    """The rendered decisions and payloads of a single request."""
+    return outcome(registry, tool, arguments, run, host=host)[0]

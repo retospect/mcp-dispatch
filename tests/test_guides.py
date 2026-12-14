@@ -10,6 +10,7 @@ import shlex
 import sys
 import tomllib
 from collections.abc import Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -31,6 +32,7 @@ from mcp_dispatch import (
 )
 from mcp_dispatch import command as commands
 from mcp_dispatch import registry as registry_module
+from mcp_dispatch._execution import local_host
 from mcp_dispatch.check import MAX_DOC, MAX_SUMMARY, problems, summary
 from mcp_dispatch.skills import STANDARD_NAMES, example_calls, split
 
@@ -415,6 +417,7 @@ def test_the_group_the_host_guide_names_is_a_setting_the_command_line_reads(
 
 
 def test_the_calls_the_host_guide_types_are_calls_the_guides_plugin_answers(built):
+    """The local adapter confirms each example after its context exits."""
     typed = [
         shlex.split(line)[4:]
         for line in TEXTS["host"].splitlines()
@@ -424,7 +427,10 @@ def test_the_calls_the_host_guide_types_are_calls_the_guides_plugin_answers(buil
     registry, books = built.checked().registry, Books()
     for tool, *words in typed:
         said, well = commands.outcome(
-            registry, tool, commands.arguments(words), lambda bound: bound.run(books)
+            registry,
+            tool,
+            commands.arguments(words),
+            host=local_host(lambda: nullcontext(books)),
         )
         assert well, said
     # the two that add a book did, the one with its author as it was quoted
