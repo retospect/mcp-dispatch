@@ -7,9 +7,10 @@ from graphlib import CycleError, TopologicalSorter
 from importlib.util import resolve_name
 
 from ._records import Breach
+from ._rules import LIMITS
 from ._source import Source, statements
 
-_LIMIT = 2
+_LIMIT = LIMITS["size.inheritance"]
 
 
 def import_names(node: ast.Import | ast.ImportFrom, package: str) -> dict[str, str]:

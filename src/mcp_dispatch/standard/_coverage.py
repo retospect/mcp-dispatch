@@ -4,9 +4,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ._records import Breach
+from ._rules import LIMITS
 
-_FLOOR = 85
-_DIFF = 90
+_FLOOR = LIMITS["tests.floor"]
+_DIFF = LIMITS["tests.diff-coverage"]
 
 
 @dataclass(frozen=True)

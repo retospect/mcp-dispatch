@@ -9,11 +9,12 @@ from types import MappingProxyType
 from ._coverage import Coverage as Coverage
 from ._coverage import coverage_rows
 from ._records import Breach
+from ._rules import LIMITS
 
-_UNIT = 60
-_TOTAL = 300
-_STOP = 600
-_SLOW = 1
+_UNIT = LIMITS["tests.unit-time"]
+_TOTAL = LIMITS["tests.total-time"]
+_STOP = LIMITS["tests.failed"]
+_SLOW = LIMITS["tests.slow"]
 STATIC_ID = "tests/test_standard.py::test_standard"
 _OUTCOMES = frozenset(
     {

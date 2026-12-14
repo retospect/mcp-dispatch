@@ -5,11 +5,12 @@ from collections import Counter
 from collections.abc import Iterable
 
 from ._records import Breach
+from ._rules import LIMITS
 from ._source import Source, definitions
 
-_FILE = 400
-_FUNCTION = 40
-_UNIT = 6000
+_FILE = LIMITS["size.file"]
+_FUNCTION = LIMITS["size.function"]
+_UNIT = LIMITS["size.unit"]
 type Function = ast.FunctionDef | ast.AsyncFunctionDef
 
 

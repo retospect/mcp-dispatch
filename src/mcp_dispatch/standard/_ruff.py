@@ -8,12 +8,17 @@ import sysconfig
 from pathlib import Path
 
 from ._records import Breach
+from ._rules import LIMITS
 from ._source import Source, definitions
 
 _RUFF = Path(sysconfig.get_path("scripts")) / "ruff"
 _RULES = {
-    "C901": ("size.complexity", "lint.mccabe.max-complexity", 10),
-    "PLR0913": ("size.parameters", "lint.pylint.max-args", 5),
+    "C901": (
+        "size.complexity",
+        "lint.mccabe.max-complexity",
+        LIMITS["size.complexity"],
+    ),
+    "PLR0913": ("size.parameters", "lint.pylint.max-args", LIMITS["size.parameters"]),
 }
 
 
