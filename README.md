@@ -55,6 +55,14 @@ dispatch.server("bookshelf").run()
 
 Install with `pip install "mcp-dispatch[mcp]"` for a host, `pip install mcp-dispatch` for a plugin.
 
+## Batches and scoped hosts in 1.0
+
+Use `Dispatch.execute(tool, arguments, host=host)` to submit a call or a list under `calls`. The host checks the entire batch before work starts. A later write can still fail after an earlier one committed. Read each `Outcome.status` and keep any receipts. See [Upgrading](docs/upgrading.md) for request factories and retry handling.
+
+## Developing a package
+
+Add `mcp-dispatch[dev]` to the project's locked development dependencies. Start with `mcp-dispatch guide package`. Run `mcp-dispatch guide testing` for installed workflows and `mcp-dispatch check package` for a local JSON report. Keep generated catalogues, inventories and reports out of Git.
+
 ## State
 
 Pre-alpha. It was built inside [Reticula](https://github.com/retospect/reticula-mcp) and lifted out. The texts an assistant reads have been tried only as far as `trials/README.md` records.

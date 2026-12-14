@@ -14,6 +14,8 @@ For a diagnostic, open its installed rule, for example `uv run mcp-dispatch guid
 
 Point `scenarios` under `[tool.mcp-dispatch]` at a test provider such as `tests.workflows:provider`. The provider supplies `(cases, make)`. Use the same cases with `mcp_dispatch.check.check_scenarios(dispatch, cases, make)` in pytest. Give each advertised capability a stable pair of capability and case IDs. The fixture context manager `make()` yields a request-scoped Host and isolated fixture, then disposes of both.
 
+To run those cases in pytest, put the provider and a test named `test_installed_scenarios` in the same collected module, for example `tests/test_workflows.py`. Use the same `dispatch` instance, case functions and fixture factory in both. If the project selects a host, point it at that same instance. Otherwise expose `dispatch` at module level. With no assigned test, the checker runs the provider once after the tests.
+
 In each case call `send(tool, arguments)`, inspect the ordered outcomes and assert the resulting fixture state. Include a successful effect, a refusal preserving state and a disabled capability. For a skill, try representative questions, require the intended guide first, then perform its calls in order. Check that the promised outcome actually occurred. Keep each case implementation in one place. A plain library needs no scenario provider.
 
 ## Release evidence

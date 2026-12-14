@@ -7,11 +7,13 @@ If you are here to BUILD ON the library (write a plugin, set up a host), you do 
 ## Set up, test
 
 ```
-uv sync
+uv sync --locked --extra dev
 uv run pytest
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 uv run mcp-dispatch guide          # the guide a plugin author reads
 uv run mcp-dispatch guide host     # the guide for a host
+uv run mcp-dispatch guide testing
+uv run mcp-dispatch check package
 ```
 
 ## Layout
@@ -31,9 +33,14 @@ src/mcp_dispatch/
   mcp_tools.py   the tools as an MCP server shows them (`register` and the annotations need the extra `mcp`; the schemas do not)
   check.py       problems(dispatch), what `mcp-dispatch check` does: every action and skill, and a walk through every page of help; integrity(plugins), the same for a package's own tests; run_problems, every call that is shown to an assistant run once with what a test hands over
   command.py     a call made without a client: the words of a command line as arguments, `answer(registry, tool, arguments, run)`
-  cli.py         the command line: guide, check, help, call
+  _reflection.py, _binding.py   typed requests, presence and captured invocations
+  _execution.py, _scope.py      Host, Outcome, batch preflight and scoped discovery
+  _scenarios.py, _workflows.py  isolated cases and observation in the measured test run
+  standard/      package rules, comparison and measurement
+  cli.py         guide, init, check, help and call
+  _review.py     package and release evidence
   trials.py      run_session: one headless assistant session with the tools it is given, its transcript read into calls and counts; what a project's trial kit builds on
-  agent_instructions/   plugin.md, host.md: the guides, shipped in the wheel and printed by `mcp-dispatch guide`
+  agent_instructions/   package, plugin, host, spec and testing guides
 tests/
 trials/          the library's own kit: trials of its guides with assistants that have never seen it (trials/README.md)
 ```
@@ -50,7 +57,15 @@ trials/          the library's own kit: trials of its guides with assistants tha
 - Code style: ruff (line length 88) and mypy clean. Test names are sentences that say what holds.
 - Do not push, tag or change `.github/workflows/workflow.yml` (PyPI trusted publishing is bound to that file name) unless asked.
 
-## Not built
+## Working on 1.0
+
+Read `docs/upgrading.md` before changing the host or call contract. The CLI and MCP share batch preflight and ordered outcomes. Preserve receipts across failures and judge results by status. Keep the standard and its development dependencies out of runtime imports. Keep generated catalogues, inventories and reports out of Git.
+
+## Historical notes through 0.3.2
+
+The remaining sections describe the earlier design and porting review. Check current code and tests before carrying an issue forward. In particular, 1.0 adds structured outcomes, scoped discovery and batch preflight.
+
+### Not built
 
 A result object (text, tables, hints, what to store); storing what an action returns; one ranked list across packages in a search without `t` (packages answer one after the other); plugin tables and migrations; a contract version a plugin states; in the trial runner, a mock server made from a registry (a session can be ended after its first answered call, against a real server) and clients other than Claude Code.
 
@@ -58,7 +73,7 @@ Specified and not built (`docs/services.md`): needs and providers, so that a plu
 
 Built from that specification and released as 0.3.0 from the branch `one-source`: its part 8, one source for each fact, and the first step of its part 5, the store in memory that the search for guides now goes through (`CHANGELOG.md`, 0.3.0). The store in Postgres, the handle a plugin gets and the one ranked list across packages are not built.
 
-## What a host like precis needs that is not here
+### What a host like precis needs that is not here
 
 Read from the source of precis-mcp on 29 Nov 2026 (seven verbs over more than 50 kinds, more than 300 skills, plugins for handlers, job types, migrations, skills and commands) and tried against this library with a throwaway plugin. Its live server could not be reached, so nothing here was seen running there. What already carries over: an id that is a string, a number or a list of both; a dict argument, also sent as JSON text or from a shell; `dry_run` and `confirm` as plain arguments; an answer of any size.
 
@@ -78,7 +93,7 @@ In the order in which they would bite a port:
 
 The host's own, with the seam in place (`run`, `bound.tool.writes`, `bound.action.path`): who is calling and what their role may write, a ledger of calls, a retry of a call that met a lock, hints that are not refusals, jobs that run after the call returns.
 
-## Known and open
+### Known and open
 
 Found by the passes that wrote the tests (28 Nov 2026) and left as they are; none is pinned by a test as wanted behaviour.
 

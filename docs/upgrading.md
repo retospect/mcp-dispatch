@@ -22,3 +22,11 @@ Use `Dispatch.execute(tool, arguments, host=host)` for a batch. Implement `visib
 `Bound.params` is read-only, including nested values. Lists appear as tuples to the policy. Handlers still receive the validated request. Use `bound.supplied` to distinguish omitted inputs from explicit nulls. Rebind to pick up a replaced function. Handlers returning text can keep using `Bound.run`. Clients should read the structured MCP outcome or CLI exit code. Payload text that starts with an error prefix can be a successful result.
 
 Run `mcp-dispatch guide testing` to set up installed scenarios and the package checks. Keep generated catalogues, inventories and reports out of Git.
+
+### Verification inputs
+
+Use `mcp-dispatch[dev]` from the project lock. The package check exercises the current source snapshot. Supplying a comparison revision enables change checks, including advisory mutation tests. The installed workflow check records case IDs, statuses and receipt digests. Reviewers still need to decide whether the assertions demonstrate the promised effects.
+
+The release worker must independently verify the prior promoted release. It supplies the retained JSON record in `MCP_DISPATCH_BASELINE` and the SHA-256 of those exact UTF-8 bytes in `MCP_DISPATCH_BASELINE_SHA256`. The schema 1 record identifies the distribution by `name`, `tag` and `revision`, gives the `wheel` and `inventory` digests, lists `capabilities` and records `dispositions` for removed capabilities. Only the worker may decide that a project has no prior release.
+
+For dispatch itself the worker also supplies `MCP_DISPATCH_BOOTSTRAP_SHA256` and `MCP_DISPATCH_FIXTURES_SHA256` from its independent verification. A matching digest binds the report to the supplied data. Establishing the provenance of those inputs and authorizing promotion remain separate worker responsibilities.
