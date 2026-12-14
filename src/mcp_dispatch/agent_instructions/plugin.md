@@ -1,6 +1,6 @@
 # Write a plugin for mcp-dispatch
 
-mcp-dispatch puts a few tools in front of an assistant: `get`, `create`, `destroy`, `share` and `search`. Behind the first four are paths, `<package>/<action>`. A plugin is a Python class; its tagged methods are the actions of one package.
+mcp-dispatch puts a few tools in front of an assistant: `get`, `create`, `destroy`, `share` and `search`. Behind the first four are paths, `<package>/<action>`. A plugin is a Python class. Its registration gives its group of actions a path prefix. A Python distribution can ship several such registrations.
 
 The assistant never sees your code. It sees help made from your signatures and docstrings, and the how-to guides (skills) you ship. So a docstring is interface text, and a check reads it as strictly as a compiler reads code.
 
@@ -21,7 +21,14 @@ Each line it prints names one thing to change.
 # src/my_package/plugin.py
 from typing import Any, Literal
 
+from pydantic import BaseModel, Field
+
 from mcp_dispatch import CREATE, DispatchError, Plugin, action, searches
+
+
+class Loan(BaseModel):
+    book: str = Field(description="The book's id, as the search shows it.", examples=["b12"])
+    to: str = Field(description="Who borrows it.", examples=["mira"])
 
 
 class Shelf(Plugin):
@@ -68,12 +75,8 @@ The entry point's name is the package, the first part of every path (`shelf/add`
         return f'{book} "{title}" is on the shelf'
 
     @action(CREATE)
-    def lend(self, call: Any, *, book: str, to: str) -> str:
+    def lend(self, call: Any, request: Loan) -> str:
         """Record that someone has borrowed a book.
-
-        Args:
-            book: The book's id, as the search shows it, e.g. "b12".
-            to: Who borrows it, e.g. "mira".
 
         Returns:
             Who has the book now.
@@ -81,6 +84,7 @@ The entry point's name is the package, the first part of every path (`shelf/add`
         Example:
             create {"path": "shelf/lend", "book": "b12", "to": "mira"}
         """
+        book, to = request.book, request.to
         if not call.has_book(book):
             raise DispatchError(
                 "NotFound",
@@ -102,21 +106,27 @@ The tag names the tool the action is called through:
 
 The question for `DESTROY` and `SHARE` is "can it be undone?", not "does it delete?". A tag that names a tool the host does not have makes the whole package unavailable on that host; the check says so.
 
-The shape:
+### Choose the input style
+
+For a typed request, use one Pydantic model as in `lend`. Put `request: Loan` immediately after `call`. The client sends `book` and `to` as flat JSON keys. Declare descriptions, examples, constraints and JSON defaults on the fields. Check combinations with a model validator. Use `request.model_fields_set` to distinguish omitted fields from explicit null or an empty string. List the purpose, result and worked call in the docstring. Omit `Args:` because the fields already describe the inputs. Keep the same decorator. A search can take a typed request the same way.
+
+For a short signature, use keyword-only arguments as in `add`. Pick one style for each action. Avoid aliases and reserve `path` and `calls` for dispatch. Read the resulting field help with `uv run mcp-dispatch help --exact shelf/lend/book`.
+
+### Action conventions
 
 - `def name(self, call, *, <arguments>) -> str`. `call` is what the host hands to every call (for example its connection and who is calling); the host's own instructions say what it holds. It is never listed under `Args:`.
-- Every other argument is keyword-only, has a type hint and is one JSON key of the call. None may be called `path` or `calls`.
+- In this signature each caller argument is keyword-only, has a type hint and is one JSON key of the call. None may be called `path` or `calls`.
 - The type hints are the validation. `Literal["new", "used"]` for a fixed set of values: the help lists them and anything else is refused before your code runs. `int`, `bool`, `list[str]`, `str | None = None` work as they read.
 - Return text. Keep it compact, give the ids the assistant needs for its next call, and where one call usually follows, end with a line `next: <tool> {json}`.
 - To refuse a call, raise `DispatchError(code, message, hint=...)` as `lend` does. The hint names the call that helps, as it is sent. Codes: `NotFound`, `BadInput`, `Forbidden`, `Conflict`.
-- One action does one thing to one thing. For several, the assistant sends `{"calls": [{...}, {...}]}` and each runs on its own: do not add list forms of your arguments for that.
+- Keep one operation per action. Dispatch checks all items of a write batch before starting any write. Each started write has its own transaction. An unsuccessful write stops later writes and preserves earlier receipts.
 - One plugin object serves every caller: keep nothing about a call on `self`.
 - Names are short where a short one is plain, and there is one name per thing, with no aliases: `t` for a kind, `q` for what to look for.
 
 The docstring, Google style, written for an assistant that has never seen the code:
 
 - First line: what the action does, at most 100 characters.
-- `Args:` one entry per argument, in the order of the signature. Each shows an example value, written `e.g. "Dune"`. An argument with a `Literal` or a `bool` hint needs none.
+- For keyword-only inputs, `Args:` has one entry per argument, in the order of the signature. Each shows an example value, written `e.g. "Dune"`. An argument with a `Literal` or a `bool` hint needs none.
 - `Returns:` what comes back.
 - `Example:` exactly one call, written `<tool> {"path": "<package>/<action>", ...}` with `path` first. It must be a call the action accepts.
 - No file, table or module names. At most 2000 characters; what an assistant needs only sometimes goes into a skill.
@@ -185,7 +195,7 @@ uv run mcp-dispatch help --exact shelf/add # what "shelf/add?" answers
 
 Read the help once as if you had never seen the code: it is all the assistant has.
 
-A test calls an action as an assistant does:
+A unit test can bind an example directly against a fixture. For transaction and policy checks, use the scoped host in `uv run mcp-dispatch guide host` and the installed scenarios in `uv run mcp-dispatch guide testing`.
 
 ```python
 from mcp_dispatch import Bound, Registry

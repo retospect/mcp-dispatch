@@ -2,11 +2,18 @@
 
 import base64
 import hashlib
+import importlib
 import json
+import re
+import sys
+import threading
+from typing import Any
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from mcp_dispatch import _guides, cli
+from mcp_dispatch import DispatchError, _guides, cli
+from tests.helpers import TRIALS
 
 REMINDER = (
     "Commit the source declarations, tests and intentional fixtures. "
@@ -176,3 +183,60 @@ def test_only_rule_takes_an_id(args):
     with pytest.raises(SystemExit) as exc:
         cli.main(args)
     assert exc.value.code == 2
+
+
+def test_scoped_host_guide_confirms_writes_after_the_transaction():
+    """Execute the published factory and distinguish receipts from rollback."""
+    examples = re.findall(r"^```python\n(.*?)^```$", cli.guide("host"), re.S | re.M)
+    scope: dict[str, Any] = {}
+    (code,) = [code for code in examples if "def scoped(" in code]
+    exec(code, scope)
+    account, storage = Mock(), Mock()
+    tx = MagicMock()
+    storage.transaction.return_value = tx
+    host = scope["scoped"](account, storage)
+    bound = Mock()
+    bound.tool.writes = True
+    bound.invoke.return_value = "saved"
+    tx.receipt = "confirmed"
+    result = host.run(bound)
+    assert (result.status, result.receipt, result.payload) == (
+        "committed",
+        "confirmed",
+        "saved",
+    )
+    tx.authorize.assert_called_once_with(bound)
+    bound.invoke.assert_called_once_with(tx.books)
+    tx.__exit__.assert_called_once()
+    bound.invoke.side_effect = DispatchError("Conflict", "stale")
+    tx.rolled_back = True
+    assert host.run(bound).retry == "reread"
+    tx.rolled_back = False
+    assert host.run(bound).status == "unknown"
+
+
+def test_trial_server_passes_a_scoped_host_to_the_adapter(stock, tmp_path, monkeypatch):
+    """Run the reference action and refusal locally without starting a server."""
+    monkeypatch.syspath_prepend(str(TRIALS / "template/src"))
+    module = importlib.import_module("labkit.host")
+    try:
+        d = module.dispatch()
+        d.add("stock", stock)
+        file = tmp_path / "labkit.json"
+        host = module.request_host(file, threading.Lock())
+        args = {"path": "stock/set", "item": "gloves", "count": 5}
+        (written,) = d.execute("create", args, host=host)
+        assert written.status == "committed" and written.receipt
+        before = file.read_bytes()
+        (denied,) = d.execute("create", {**args, "count": -1}, host=host)
+        assert denied.status == "refused" and file.read_bytes() == before
+        (read,) = d.execute("get", {"path": "stock/show", "item": "gloves"}, host=host)
+        assert read.status == "read" and "5 pieces" in read.payload
+        assert file.read_bytes() == before
+        server = Mock()
+        monkeypatch.setattr(module, "dispatch", lambda: server)
+        module.main()
+        assert callable(server.server.call_args.kwargs["host"])
+    finally:
+        for name in ("labkit.store", "labkit.host", "labkit"):
+            sys.modules.pop(name, None)
