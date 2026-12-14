@@ -146,22 +146,7 @@ def _named(spec: str, what: str) -> Any:
         ) from exc
 
 
-def call(dispatch: Dispatch, tool: str, words: Sequence[str], made: str | None) -> int:
-    """Make one call from the words of a command line and print its answer.
-    Returns 0 when it went well, 1 when it was refused, 2 when the words
-    are no call."""
-    try:
-        arguments = command.arguments(words)
-    except DispatchError as exc:
-        print(exc.render(), file=sys.stderr)
-        return 2
-    if tool not in dispatch.registry.tools:
-        print(
-            f"this host has no tool {tool!r}; its tools are "
-            + ", ".join(dispatch.registry.tools),
-            file=sys.stderr,
-        )
-        return 2
+def _runner(made: str | None) -> command.Run:
     make = _named(made, "call") if made else None
 
     def run(bound: Bound) -> str:
@@ -180,6 +165,26 @@ def call(dispatch: Dispatch, tool: str, words: Sequence[str], made: str | None) 
                 return bound.run(inside)
         return bound.run(handed)
 
+    return run
+
+
+def call(dispatch: Dispatch, tool: str, words: Sequence[str], made: str | None) -> int:
+    """Make one call from the words of a command line and print its answer.
+    Returns 0 when it went well, 1 when it was refused, 2 when the words
+    are no call."""
+    try:
+        arguments = command.arguments(words)
+    except DispatchError as exc:
+        print(exc.render(), file=sys.stderr)
+        return 2
+    if tool not in dispatch.registry.tools:
+        print(
+            f"this host has no tool {tool!r}; its tools are "
+            + ", ".join(dispatch.registry.tools),
+            file=sys.stderr,
+        )
+        return 2
+    run = _runner(made)
     try:
         said, well = command.outcome(dispatch.registry, tool, arguments, run)
     except HostError:
@@ -199,7 +204,7 @@ def call(dispatch: Dispatch, tool: str, words: Sequence[str], made: str | None) 
     return 0 if well else 1
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp-dispatch",
         description="A few tools, paths behind them, plugins that publish"
@@ -238,7 +243,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         nargs="*",
         help="the path and key=value arguments, or the call's JSON object",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _check(dispatch: Dispatch) -> int:
+    with _quiet():
+        # the check is where every plugin is loaded, whatever was used so far
+        registry = dispatch.registry
+        if not checks.plugins(registry) and not registry.unavailable:
+            print(checks.nothing_found(dispatch))
+            return 1
+        wrong = checks.problems(dispatch)
+    for line in wrong:
+        print(line)
+    if wrong:
+        print(f"{len(wrong)} to fix; `mcp-dispatch guide` says how each is meant")
+        return 1
+    print(checks.summary(dispatch))
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
     if args.command == "guide":
         print(guide(args.which))
         return 0
@@ -274,20 +300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except HostError as exc:
             print(exc, file=sys.stderr)
             return 1
-    with _quiet():
-        # the check is where every plugin is loaded, whatever was used so far
-        registry = dispatch.registry
-        if not checks.plugins(registry) and not registry.unavailable:
-            print(checks.nothing_found(dispatch))
-            return 1
-        wrong = checks.problems(dispatch)
-    for line in wrong:
-        print(line)
-    if wrong:
-        print(f"{len(wrong)} to fix; `mcp-dispatch guide` says how each is meant")
-        return 1
-    print(checks.summary(dispatch))
-    return 0
+    return _check(dispatch)
 
 
 if __name__ == "__main__":

@@ -58,16 +58,24 @@ def hints(tool: Tool, *, open_world: bool = False) -> dict[str, Any]:
     return tool_annotations(tool, open_world=open_world).model_dump(exclude_none=True)
 
 
+def _calls(what: str, key: str) -> dict[str, Any]:
+    return {
+        "type": "array",
+        "items": {"type": "object"},
+        "description": (
+            f"In place of `{key}`, for several {what} at once: a list of up to"
+            f" {MAX_CALLS} calls, each an object with its own `{key}` and arguments."
+            " Each runs on its own; all are answered together."
+        ),
+    }
+
+
 def schema(tool: Tool, *, example_path: str | None = None) -> dict[str, Any]:
     """The input schema of a tool: ``path`` or ``calls`` (the search: ``q``,
     ``t`` or ``calls``), neither required, every other key let through. The
     dispatcher says what is missing."""
-    several = (
-        f"for several {{what}} at once: a list of up to {MAX_CALLS} calls, each an"
-        " object with its own {keys}. Each runs on its own; all are answered together."
-    )
     if tool.name == SEARCH:
-        first: dict[str, Any] = {
+        properties: dict[str, Any] = {
             "q": {
                 "type": "string",
                 "description": "What to look for, in plain words.",
@@ -77,34 +85,19 @@ def schema(tool: Tool, *, example_path: str | None = None) -> dict[str, Any]:
                 "description": 'Only this kind, e.g. "skill" for the how-to guides.'
                 " Left out: every kind.",
             },
+            CALLS_KEY: _calls("searches", "q"),
         }
-        calls = "In place of `q`, " + several.format(
-            what="searches", keys="`q` and arguments"
-        )
     else:
         example = f', e.g. "{example_path}"' if example_path else ""
-        first = {
+        properties = {
             PATH_KEY: {
                 "type": "string",
                 "description": f'Where the call goes: "<package>/<action>"{example}.'
                 " With a `?` at the end it returns help.",
-            }
-        }
-        calls = "In place of `path`, " + several.format(
-            what="calls", keys="`path` and arguments"
-        )
-    return {
-        "type": "object",
-        "properties": {
-            **first,
-            CALLS_KEY: {
-                "type": "array",
-                "items": {"type": "object"},
-                "description": calls,
             },
-        },
-        "additionalProperties": True,
-    }
+            CALLS_KEY: _calls("calls", PATH_KEY),
+        }
+    return {"type": "object", "properties": properties, "additionalProperties": True}
 
 
 def _shape(path: str) -> str:  # only its metadata is used: text in, text out
