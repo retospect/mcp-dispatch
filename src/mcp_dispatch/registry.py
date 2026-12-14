@@ -52,7 +52,7 @@ from typing import Any, Literal
 
 from pydantic import TypeAdapter as TypeAdapter
 
-from mcp_dispatch import _binding, calltext
+from mcp_dispatch import _binding
 from mcp_dispatch import _help as pages
 from mcp_dispatch import skills as skill_files
 from mcp_dispatch._batch import Batch as Batch
@@ -61,6 +61,7 @@ from mcp_dispatch._batch import label as label
 from mcp_dispatch._batch import parse_batch
 from mcp_dispatch._batch import repaired as repaired
 from mcp_dispatch._batch import report as report
+from mcp_dispatch._binding import Help as Help
 from mcp_dispatch._reflection import CALL as CALL
 from mcp_dispatch._reflection import CALLS_KEY as CALLS_KEY
 from mcp_dispatch._reflection import KIND_KEY as KIND_KEY
@@ -76,7 +77,6 @@ from mcp_dispatch._reflection import reflect_package
 from mcp_dispatch._reflection import sorted_by_name as sorted_by_name
 from mcp_dispatch.docs import Doc as Doc
 from mcp_dispatch.errors import (
-    BAD_INPUT,
     NOT_FOUND,
     UNAVAILABLE,
     DispatchError,
@@ -99,13 +99,6 @@ GROUP = "mcp_dispatch.plugins"
 SKILL_PACKAGE = "skill"
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
-
-
-@dataclass(frozen=True)
-class Help:
-    """The answer to a path that ends in ``?``: nothing was called."""
-
-    text: str
 
 
 @dataclass(frozen=True)
@@ -429,70 +422,12 @@ class Registry:
     def resolve(self, tool: str, arguments: Mapping[str, Any]) -> Help | Bound:
         """What a call on ``tool`` asks for: help, or a checked call to run."""
         args = dict(arguments)
-        if CALLS_KEY in args:
-            raise DispatchError(
-                BAD_INPUT,
-                f'a call inside "{CALLS_KEY}" is one call: it cannot hold'
-                f' "{CALLS_KEY}" itself',
-            )
-        if tool not in self.tools:
-            raise ValueError(f"this host has no tool {tool!r}")
-        path = args.pop(PATH_KEY, None)
-        if tool == SEARCH:
-            return self._on_search(path, args)
-        if not isinstance(path, str) or not path.strip():
-            raise DispatchError(
-                BAD_INPUT,
-                'a call needs a "path": "<package>/<action>"',
-                hint='the path "?" lists what is installed',
-            )
-        path = path.strip()
-        if path.endswith("?"):
-            return Help(self.help(path[:-1]))
-        if path == SEARCH_PATH:
-            raise DispatchError(
-                BAD_INPUT,
-                f"the search is a tool of its own, `{SEARCH}`, not a path of `{tool}`",
-                hint="nothing was done; send " + calltext.render(SEARCH, args),
-            )
-        parts = path.split("/")
-        if len(parts) != 2 or not all(parts):
-            raise DispatchError(
-                BAD_INPUT,
-                f'a path is "<package>/<action>", not {path!r}',
-                hint='the path "?" lists what is installed',
-            )
-        action = self.action(parts[0], parts[1])
-        self._through(tool, action.path, action.tool)
-        return self.bind(action, args)
-
-    def _on_search(self, path: Any, args: dict[str, Any]) -> Help | Bound:
-        """A call on the search tool. It takes no path: the one use of a path
-        there is help. An action's path is told which tool it goes through."""
-        if path is None:
+        target = _binding.route(self, tool, args)
+        if target is None:
             return self._resolve_search(args)
-        text = path.strip() if isinstance(path, str) else ""
-        if text.endswith("?"):
-            return Help(self.help(text[:-1]))
-        package, _, name = text.partition("/")
-        found = self.packages.get(package)
-        action = found.actions.get(name) if found is not None else None
-        if action is not None:
-            self._through(SEARCH, action.path, action.tool)
-        send = args or {"q": "<words>"}
-        raise DispatchError(
-            BAD_INPUT,
-            f"the `{SEARCH}` tool takes no path",
-            hint="nothing was done; send " + calltext.render(SEARCH, send),
-        )
-
-    def _through(self, tool: str, path: str, right: str) -> None:
-        if tool != right:
-            raise DispatchError(
-                BAD_INPUT,
-                f"{path} goes through the `{right}` tool, not `{tool}`",
-                hint=f"nothing was done; send the same call with `{right}`",
-            )
+        if isinstance(target, Help):
+            return target
+        return self.bind(target, args)
 
     def _resolve_search(self, args: dict[str, Any]) -> Bound:
         """The one search: to the package that finds the kind ``t``, or,

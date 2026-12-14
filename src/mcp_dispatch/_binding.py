@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from pydantic import ValidationError
@@ -15,6 +16,8 @@ from mcp_dispatch._reflection import (
     CALLS_KEY,
     KIND_KEY,
     NO_REPAIR,
+    PATH_KEY,
+    SEARCH_PATH,
     Action,
     Package,
     Param,
@@ -22,12 +25,27 @@ from mcp_dispatch._reflection import (
 )
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, UNAVAILABLE, DispatchError
 from mcp_dispatch.skills import Skill
-from mcp_dispatch.tags import SEARCH
+from mcp_dispatch.tags import SEARCH, Tool
 
 log = logging.getLogger("mcp_dispatch")
 
 
+@dataclass(frozen=True)
+class Help:
+    """The answer to a path that ends in ``?``: nothing was called."""
+
+    __module__ = "mcp_dispatch.registry"
+
+    text: str
+
+
 class _Catalogue(Protocol):
+    tools: dict[str, Tool]
+
+    def help(self, path: str) -> str: ...
+
+    def action(self, package: str, name: str) -> Action: ...
+
     builtin_skills: str | None
 
     @property
@@ -35,6 +53,78 @@ class _Catalogue(Protocol):
 
     @property
     def skills(self) -> dict[str, Skill]: ...
+
+
+def route(
+    registry: _Catalogue, tool: str, args: dict[str, Any]
+) -> Help | Action | None:
+    """Take the path out of args and return the target, or None for a search."""
+    if CALLS_KEY in args:
+        raise DispatchError(
+            BAD_INPUT,
+            f'a call inside "{CALLS_KEY}" is one call: it cannot hold'
+            f' "{CALLS_KEY}" itself',
+        )
+    if tool not in registry.tools:
+        raise ValueError(f"this host has no tool {tool!r}")
+    path = args.pop(PATH_KEY, None)
+    if tool == SEARCH:
+        return _on_search(registry, path, args)
+    if not isinstance(path, str) or not path.strip():
+        raise DispatchError(
+            BAD_INPUT,
+            'a call needs a "path": "<package>/<action>"',
+            hint='the path "?" lists what is installed',
+        )
+    path = path.strip()
+    if path.endswith("?"):
+        return Help(registry.help(path[:-1]))
+    if path == SEARCH_PATH:
+        raise DispatchError(
+            BAD_INPUT,
+            f"the search is a tool of its own, `{SEARCH}`, not a path of `{tool}`",
+            hint="nothing was done; send " + calltext.render(SEARCH, args),
+        )
+    parts = path.split("/")
+    if len(parts) != 2 or not all(parts):
+        raise DispatchError(
+            BAD_INPUT,
+            f'a path is "<package>/<action>", not {path!r}',
+            hint='the path "?" lists what is installed',
+        )
+    action = registry.action(parts[0], parts[1])
+    _through(tool, action.path, action.tool)
+    return action
+
+
+def _on_search(registry: _Catalogue, path: Any, args: dict[str, Any]) -> Help | None:
+    """A call on the search tool. It takes no path: the one use of a path
+    there is help. An action's path is told which tool it goes through."""
+    if path is None:
+        return None
+    text = path.strip() if isinstance(path, str) else ""
+    if text.endswith("?"):
+        return Help(registry.help(text[:-1]))
+    package, _, name = text.partition("/")
+    found = registry.packages.get(package)
+    action = found.actions.get(name) if found is not None else None
+    if action is not None:
+        _through(SEARCH, action.path, action.tool)
+    send = args or {"q": "<words>"}
+    raise DispatchError(
+        BAD_INPUT,
+        f"the `{SEARCH}` tool takes no path",
+        hint="nothing was done; send " + calltext.render(SEARCH, send),
+    )
+
+
+def _through(tool: str, path: str, right: str) -> None:
+    if tool != right:
+        raise DispatchError(
+            BAD_INPUT,
+            f"{path} goes through the `{right}` tool, not `{tool}`",
+            hint=f"nothing was done; send the same call with `{right}`",
+        )
 
 
 def _single_kind(kind: Any, args: Mapping[str, Any], searchers: list[Action]) -> str:
