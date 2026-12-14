@@ -2,6 +2,7 @@
 
 import json
 import re
+from functools import cache
 from pathlib import Path
 from statistics import median
 
@@ -57,9 +58,17 @@ def cached_registry():
         runtime = meaning._Runtime()
         patch.setattr(meaning, "_runtime", runtime)
         try:
-            runtime.embed = meaning._load()
+            embed = meaning._load()
         except (ValueError, OSError) as exc:
             pytest.skip(f"local skill model unavailable offline: {exc}")
+
+        # Ranking and calibration use the same corpus. Reuse only identical
+        # model inputs in this fixture. Each index still scores its own vectors.
+        @cache
+        def vectors(batch: tuple[str, ...]) -> list[list[float]]:
+            return embed(list(batch))
+
+        runtime.embed = lambda texts: [v.copy() for v in vectors(tuple(texts))]
         registry = Registry()
         registry.register("catalogue", Catalogue)
         for name, h in HEADERS.items():
