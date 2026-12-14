@@ -204,44 +204,21 @@ def test_args_that_do_not_match_the_signature_are_a_problem(entries, has):
     assert wrong(doc) == [ARGS.format(has=has or ", ".join(names), signature="thing")]
 
 
-def test_args_in_another_order_than_the_signature_are_a_problem():
+@pytest.mark.parametrize(
+    ("prefix", "documented"),
+    [("times: How often, e.g. 2.\n    ", "times, thing"), ("", "thing")],
+)
+def test_arguments_must_be_documented_in_signature_order(prefix, documented):
+    """Distinguish a missing optional parameter from an out-of-order entry."""
+
     def go(self: Any, call: Any, *, thing: str, times: int = 1) -> str:
-        """Look at a thing.
-
-        Args:
-            times: How often, e.g. 2.
-            thing: What to look at, e.g. "coin".
-
-        Returns:
-            What was seen.
-
-        Example:
-            get {"path": "toy/go", "thing": "coin", "times": 2}
-        """
         return thing * times
 
+    go.__doc__ = GOOD.replace("thing: What", prefix + "thing: What").replace(
+        EXAMPLE, 'get {"path": "toy/go", "thing": "coin", "times": 2}'
+    )
     assert problems(toy(go=action(GET)(go))) == [
-        ARGS.format(has="times, thing", signature="thing, times")
-    ]
-
-
-def test_an_argument_without_an_entry_in_args_is_a_problem():
-    def go(self: Any, call: Any, *, thing: str, times: int = 1) -> str:
-        """Look at a thing.
-
-        Args:
-            thing: What to look at, e.g. "coin".
-
-        Returns:
-            What was seen.
-
-        Example:
-            get {"path": "toy/go", "thing": "coin", "times": 2}
-        """
-        return thing * times
-
-    assert problems(toy(go=action(GET)(go))) == [
-        ARGS.format(has="thing", signature="thing, times")
+        ARGS.format(has=documented, signature="thing, times")
     ]
 
 

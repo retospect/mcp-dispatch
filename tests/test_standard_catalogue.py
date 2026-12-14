@@ -12,13 +12,18 @@ from mcp_dispatch.standard import _stage
 from tests.test_standard_static import make, snapshot
 
 
-@pytest.fixture
-def files():
+@pytest.fixture(scope="module")
+def standard_sources():
     base = Path(__file__).parent.parent
     return {
         p.relative_to(base).as_posix(): p.read_bytes()
         for p in (base / "src/mcp_dispatch/standard").glob("*.py")
     }
+
+
+@pytest.fixture
+def files(standard_sources):
+    return standard_sources.copy()
 
 
 def readings(files, version="1.0.0"):
@@ -85,12 +90,18 @@ def test_a_retirement_is_visible_and_reserves_the_id(files):
         (b'"size.forwarder"', b'"size.unchecked"'),
         (b'"File length"', b'""'),
         (b"LIMITS =", b"OTHER ="),
+        (b'"size.forwarder"', b'"form.name"'),
+        (b'"size.forwarder"', b'"legacy.files"'),
+        (b'"slice.short"', b'"slice.local"'),
+        (b'"source_lines": 50,', b'"unused": 80, "source_lines": 50,'),
+        (b'"source_median": 300,', b""),
     ],
 )
 def test_bad_declarations_cannot_produce_a_catalogue(files, old, new):
-    """Reject duplicate, missing and malformed rule declarations."""
+    """Reject malformed declarations, unregistered checks and invented plans."""
+    assert old in files[catalogue.SOURCE]
     files[catalogue.SOURCE] = files[catalogue.SOURCE].replace(old, new)
-    with pytest.raises((KeyError, ValueError)):
+    with pytest.raises(ValueError):
         readings(files)
 
 
@@ -128,23 +139,6 @@ def test_duplicate_keys_cannot_replace_a_prior_reading(files, old, new):
     """Reject duplicate limits, nested planning fields and retirement identities."""
     files[catalogue.SOURCE] = files[catalogue.SOURCE].replace(old, new)
     with pytest.raises(ValueError, match="Duplicate"):
-        readings(files)
-
-
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [
-        (b'"size.forwarder"', b'"form.name"'),
-        (b'"size.forwarder"', b'"legacy.files"'),
-        (b'"slice.short"', b'"slice.local"'),
-        (b'"source_lines": 50,', b'"unused": 80, "source_lines": 50,'),
-        (b'"source_median": 300,', b""),
-    ],
-)
-def test_only_emitted_checks_and_the_two_planning_schemas_are_accepted(files, old, new):
-    """A stray literal, unrelated suffix or invented plan cannot register a rule."""
-    files[catalogue.SOURCE] = files[catalogue.SOURCE].replace(old, new)
-    with pytest.raises(ValueError):
         readings(files)
 
 

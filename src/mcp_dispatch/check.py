@@ -23,7 +23,6 @@ the skill files directly.
 from __future__ import annotations
 
 import inspect
-import json as json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Unpack

@@ -44,10 +44,10 @@ from mcp_dispatch import trials as harness
 HERE = Path(__file__).resolve().parent
 LIBRARY = HERE.parent.parent
 RUNS = HERE.parent / "runs"  # raw transcripts and working directories; not committed
-RESULTS = HERE.parent / "results"  # one row per run; committed
 TEMPLATE = HERE / "template"
 GUIDES = LIBRARY / "src" / "mcp_dispatch" / "agent_instructions"
 NAME = "guide"
+ROWS = RUNS / f"{NAME}.jsonl"
 
 SCENARIOS = {
     # one action and one how-to
@@ -380,7 +380,7 @@ def one(
     }
     # done, and no check the assistant ran ever named a problem
     row["clean"] = bool(row["done"] and not row["problems_seen"])
-    harness.store(RESULTS / f"{NAME}.jsonl", row)
+    harness.store(ROWS, row)
     # what the run left, without its environment
     shutil.copytree(directory, kept, ignore=shutil.ignore_patterns(".venv"))
     shutil.rmtree(directory.parent, ignore_errors=True)
@@ -391,8 +391,7 @@ def reread(batch: str) -> int:
     """Read the transcripts of a batch again and put what they show into its
     rows: for a batch that was counted before the counting was corrected.
     What the judge found, and what the session cost, stay as they were."""
-    file = RESULTS / f"{NAME}.jsonl"
-    rows = [json.loads(text) for text in file.read_text("utf-8").splitlines()]
+    rows = [json.loads(text) for text in ROWS.read_text("utf-8").splitlines()]
     changed = 0
     for row in rows:
         if row["batch"] != batch:
@@ -404,7 +403,7 @@ def reread(batch: str) -> int:
         row.update(read(session))
         row["clean"] = bool(row["done"] and not row["problems_seen"])
         changed += 1
-    file.write_text(
+    ROWS.write_text(
         "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), "utf-8"
     )
     return changed
@@ -413,8 +412,7 @@ def reread(batch: str) -> int:
 def table(batch: str) -> str:
     """A batch by arm and model, as a markdown table: how many runs were done
     and clean, and in how many a check named a problem of each kind."""
-    file = RESULTS / f"{NAME}.jsonl"
-    rows = [json.loads(text) for text in file.read_text("utf-8").splitlines()]
+    rows = [json.loads(text) for text in ROWS.read_text("utf-8").splitlines()]
     rows = [row for row in rows if row["batch"] == batch]
     kinds = sorted({k for row in rows for k in row.get("problem_kinds", [])})
     head = ["Arm", "Model", "Runs", "Done", "Clean", "Guide first", *kinds]
@@ -507,7 +505,7 @@ def main() -> None:
     cost = sum(row["cost_usd"] for row in rows)
     print(
         f"batch {batch}: {len(rows)} runs, ${cost:.2f},"
-        f" {time.monotonic() - started:.0f}s; rows in results/{NAME}.jsonl,"
+        f" {time.monotonic() - started:.0f}s, rows in {ROWS},"
         f" transcripts in runs/{batch}/"
     )
 

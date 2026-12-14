@@ -137,7 +137,7 @@ def test_a_declared_host_needs_installed_case_evidence(package, tmp_path, capsys
 
 
 @pytest.fixture
-def probe(monkeypatch):
+def probe(monkeypatch, tmp_path):
     def read(send, state):
         (row,) = send("get", {"path": "memory/read", "target": "A"})
         assert row.status == "read" and "A" in state.notes
@@ -146,19 +146,19 @@ def probe(monkeypatch):
     monkeypatch.setattr(
         fixture, "scenarios", ({("probe", "read"): read}, fixture.scenarios[1])
     )
+    return {
+        "provider": "tests.test_scenarios:scenarios",
+        "group": "demo",
+        "output": str(tmp_path),
+    }
 
 
 def test_an_observed_test_supplies_one_result_for_each_declared_pair(
     tmp_path, monkeypatch, probe
 ):
     """The same execution supplies ordinary assertions and the retained trace."""
-    selection = {
-        "provider": "tests.test_scenarios:scenarios",
-        "group": "demo",
-        "output": str(tmp_path),
-    }
     monkeypatch.setenv(_review._KEY, "original")
-    with _review._observe(selection, tmp_path):
+    with _review._observe(probe, tmp_path):
         manager = Mock()
         _workflows.pytest_configure(SimpleNamespace(pluginmanager=manager))
         plugin = manager.register.call_args.args[0]
@@ -181,14 +181,9 @@ def test_an_observed_test_supplies_one_result_for_each_declared_pair(
     assert problems
 
 
-def test_the_fixture_runner_can_own_cases_outside_pytest(tmp_path, probe):
+def test_the_fixture_runner_can_own_cases_outside_pytest(probe):
     """When no pytest case ran a declared workflow, schedule it once with its host."""
-    selection = {
-        "provider": "tests.test_scenarios:scenarios",
-        "group": "demo",
-        "output": str(tmp_path),
-    }
-    plugin = _workflows.Workflows(selection)
+    plugin = _workflows.Workflows(probe)
     plugin.pytest_collection_finish(SimpleNamespace(items=[]))
     plugin.pytest_sessionfinish()
     assert len(plugin.rows) == len(fixture.scenarios[0])
@@ -197,14 +192,16 @@ def test_the_fixture_runner_can_own_cases_outside_pytest(tmp_path, probe):
 
 def test_provider_paths_must_resolve_inside_the_snapshot(tmp_path, monkeypatch):
     """Reject misplaced providers, broken selection and a missing host."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="test module"):
         _workflows._provider("mcp_dispatch.check:problems")
-    monkeypatch.setattr(fixture, "scenarios", ({}, None))
-    with pytest.raises(ValueError):
-        _workflows._provider("tests.test_scenarios:scenarios")
+    spec = "tests.test_scenarios:scenarios"
+    with monkeypatch.context() as patch:
+        patch.setattr(fixture, "scenarios", ({}, None))
+        with pytest.raises(ValueError, match="fixture factory"):
+            _workflows._provider(spec)
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(ValueError):
-        _workflows._provider("tests.test_scenarios:scenarios")
+    with pytest.raises(ValueError, match="test snapshot"):
+        _workflows._provider(spec)
     plugin = _workflows.Workflows({"provider": "missing", "output": str(tmp_path)})
     plugin.pytest_collection_finish(SimpleNamespace(items=[]))
     plugin.pytest_sessionfinish()
@@ -214,26 +211,32 @@ def test_provider_paths_must_resolve_inside_the_snapshot(tmp_path, monkeypatch):
     assert problems
 
 
-def test_only_verified_unique_and_complete_traces_can_succeed():
-    """Reject a substituted digest, empty trace or duplicate result and retain unrun cases."""
+def scenario_row(case, tool, status):
     row = {
         "capability": "demo",
-        "case": "add",
+        "case": case,
         "selected": True,
         "duration": 0.1,
         "outcome": "passed",
         "test": None,
-        "trace": [{"tool": "create", "outcomes": [{"status": "committed"}]}],
+        "trace": [{"tool": tool, "outcomes": [{"status": status}]}],
     }
-    row["evidence"] = _review._trace(row)
+    return {**row, "evidence": _review._trace(row)}
+
+
+def test_only_verified_unique_and_complete_traces_can_succeed():
+    """Reject a substituted digest, empty trace or duplicate result and retain unrun cases."""
+    row = scenario_row("add", "create", "committed")
     record = {"expected": [["demo", "add"]], "assigned": None, "rows": [row]}
     assert _review._match(record, {}) == [row]
     assert _review._match(dict(record, rows=[]), {})[0]["outcome"] == "incomplete"
+    empty = dict(row, trace=[])
+    empty["evidence"] = _review._trace(empty)
     change: dict[str, Any]
     for change in (
         {"rows": [row, row]},
         {"expected": []},
-        {"rows": [dict(row, trace=[])]},
+        {"rows": [empty]},
         {"rows": [dict(row, outcome="invalid")]},
         {"rows": [dict(row, evidence="replaced")]},
     ):
@@ -350,16 +353,7 @@ def test_tooling_requires_a_measured_mode_before_starting_a_check(package, capsy
 
 def test_a_refused_only_workflow_does_not_prove_a_capability(tmp_path):
     """An expected refusal counts as a case, but each capability also needs success."""
-    row = {
-        "capability": "demo",
-        "case": "read",
-        "test": None,
-        "outcome": "passed",
-        "duration": 0.1,
-        "selected": True,
-        "trace": [{"tool": "get", "outcomes": [{"status": "refused"}]}],
-    }
-    row["evidence"] = _review._trace(row)
+    row = scenario_row("read", "get", "refused")
     data = {
         "expected": [["demo", "read"]],
         "assigned": None,

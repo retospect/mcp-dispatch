@@ -14,6 +14,8 @@ from tests import test_scenarios as fixture
 
 KEY = ("identity", "read")
 TEST = "tests/test_scenarios.py::test_installed_scenarios"
+MEMORY_TARGET = "tests.test_scenarios:Memory"
+TODO_TARGET = "tests.test_scenarios:Todo"
 
 
 def read(send, state):
@@ -139,20 +141,18 @@ def test_an_assertion_can_live_in_a_called_helper():
 def test_manifest_and_installed_classes_must_match(selection, monkeypatch, change):
     """A test-only dispatch cannot stand in for the selected installed plugin."""
     group = selection["group"]
-    target = "tests.test_scenarios:Memory"
     name = "other" if change == "renamed" else "memory"
-    spec = "tests.test_scenarios:Todo" if change == "wrong-target" else target
+    spec = TODO_TARGET if change in {"wrong-target", "wrong-class"} else MEMORY_TARGET
+    selection["entries"] = {
+        "memory": TODO_TARGET if change == "wrong-class" else MEMORY_TARGET
+    }
     entries = [EntryPoint(name=name, value=spec, group=group)]
-    selection["entries"] = {"memory": target}
     if change == "extra":
-        entries.append(EntryPoint(name="extra", value=target, group=group))
-    if change == "wrong-class":
-        selection["entries"]["memory"] = "tests.test_scenarios:Todo"
-        entries = [
-            EntryPoint(name=name, value="tests.test_scenarios:Todo", group=group)
-        ]
-    installed = SimpleNamespace(entry_points=[] if change == "missing" else entries)
-    monkeypatch.setattr(_workflows, "distribution", lambda _: installed, raising=False)
+        entries.append(EntryPoint(name="extra", value=MEMORY_TARGET, group=group))
+    if change == "missing":
+        entries.clear()
+    installed = SimpleNamespace(entry_points=entries)
+    monkeypatch.setattr(_workflows, "distribution", lambda _: installed)
     plugin = plan(selection)
     assert bool(plugin.problems) == (change != "none")
 
@@ -168,7 +168,7 @@ def test_only_package_mode_can_fall_back_to_declared_source_entries(
 
     monkeypatch.setattr(_workflows, "distribution", missing)
     monkeypatch.delattr(fixture, "dispatch")
-    selection.update(mode=mode, entries={"memory": "tests.test_scenarios:Memory"})
+    selection.update(mode=mode, entries={"memory": MEMORY_TARGET})
     plugin = plan(selection, assigned=False)
     if mode == "release":
         assert plugin.problems
@@ -177,17 +177,18 @@ def test_only_package_mode_can_fall_back_to_declared_source_entries(
         assert type(plugin.dispatch.registry.package("memory").plugin) is fixture.Memory
 
 
+def installed_plugin(selection, monkeypatch, name, target, root=None):
+    selection["entries"] = {name: target}
+    point = EntryPoint(name=name, value=target, group=selection["group"])
+    installed = SimpleNamespace(entry_points=[point], locate_file=lambda _: root)
+    monkeypatch.setattr(_workflows, "distribution", lambda _: installed)
+    return point
+
+
 def test_the_configured_host_must_register_the_declared_plugin(selection, monkeypatch):
     """A provider's dispatch cannot mask a missing plugin in the selected host."""
-    selection.update(
-        host="demo:dispatch", entries={"memory": "tests.test_scenarios:Memory"}
-    )
-    entry = EntryPoint(
-        name="memory", value="tests.test_scenarios:Memory", group=selection["group"]
-    )
-    monkeypatch.setattr(
-        _workflows, "distribution", lambda _: SimpleNamespace(entry_points=[entry])
-    )
+    selection["host"] = "demo:dispatch"
+    installed_plugin(selection, monkeypatch, "memory", MEMORY_TARGET)
     empty = Dispatch(skill_search="words", builtin_skills=False)
     monkeypatch.setattr(cli, "load", lambda *_: empty)
     plugin = plan(selection)
@@ -210,27 +211,21 @@ def test_ordinary_assertions_work_in_other_callable_forms(form):
 
 def test_release_rejects_checkout_metadata(selection, monkeypatch, tmp_path):
     """Matching declarations and class identity cannot authorize checkout metadata."""
-    target = "tests.test_scenarios:Memory"
-    selection.update(mode="release", entries={"memory": target})
-    point = EntryPoint(name="memory", value=target, group=selection["group"])
-    installed = SimpleNamespace(
-        entry_points=[point], locate_file=lambda name: tmp_path / name
-    )
-    monkeypatch.setattr(_workflows, "distribution", lambda _: installed)
-    assert plan(selection).problems
+    selection["mode"] = "release"
+    installed_plugin(selection, monkeypatch, "memory", MEMORY_TARGET, tmp_path)
+    with pytest.raises(ValueError, match="installed distribution"):
+        _workflows._entries(selection)
 
 
-@pytest.mark.parametrize("target", ["pytest:Config", "tests.test_scenarios:Memory"])
+@pytest.mark.parametrize("target", ["pytest:Config", MEMORY_TARGET])
 def test_only_installed_modules_can_supply_release_plugins(
     selection, monkeypatch, target
 ):
     """The module referenced by valid metadata must also have an installed origin."""
-    selection.update(mode="release", entries={"example": target})
-    point = EntryPoint(name="example", value=target, group=selection["group"])
-    installed = SimpleNamespace(
-        entry_points=[point], locate_file=lambda name: get_path("purelib")
+    selection["mode"] = "release"
+    point = installed_plugin(
+        selection, monkeypatch, "example", target, get_path("purelib")
     )
-    monkeypatch.setattr(_workflows, "distribution", lambda _: installed)
     if target.startswith("pytest:"):
         assert _workflows._entries(selection) == [point]
     else:
