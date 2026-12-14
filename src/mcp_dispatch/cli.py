@@ -34,25 +34,19 @@ import sys
 import tomllib
 from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from importlib import resources
 from pathlib import Path
 from typing import Any, cast
 
 from mcp_dispatch import check as checks
 from mcp_dispatch import command
 from mcp_dispatch._execution import Host, local_host
+from mcp_dispatch._guides import GUIDES as GUIDES
+from mcp_dispatch._guides import guide as guide
+from mcp_dispatch._guides import rule
 from mcp_dispatch._scope import scoped
 from mcp_dispatch.dispatch import Dispatch
 from mcp_dispatch.errors import DispatchError, PluginError
 from mcp_dispatch.registry import GROUP
-
-GUIDES = ("plugin", "host")
-
-
-def guide(name: str = "plugin") -> str:
-    """The text of a guide that ships in the package."""
-    folder = resources.files("mcp_dispatch") / "agent_instructions"
-    return (folder / f"{name}.md").read_text(encoding="utf-8")
 
 
 def settings(directory: Path | None = None) -> dict[str, Any]:
@@ -211,16 +205,28 @@ def _help(dispatch: Dispatch, args: argparse.Namespace, host: Host) -> int:
     return 0
 
 
+def _development(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    one = sub.add_parser(
+        "guide",
+        help="read installed development guides or look up a rule",
+        description="Use package to start a distribution, plugin for actions, host to mount "
+        "plugins, spec for planning, testing for releases, or rule ID to explain a check.",
+    )
+    one.add_argument("which", nargs="?", default="plugin", choices=(*GUIDES, "rule"))
+    one.add_argument(
+        "id", nargs="?", metavar="ID", help="for rule only, e.g. size.function"
+    )
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mcp-dispatch",
         description="A few tools, paths behind them, plugins that publish"
         " actions and skills. An assistant that builds on it starts with:"
-        " mcp-dispatch guide",
+        " mcp-dispatch guide package",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    one = sub.add_parser("guide", help="how to build on mcp-dispatch")
-    one.add_argument("which", nargs="?", default="plugin", choices=GUIDES)
+    _development(sub)
     for name, text in (
         ("check", "report everything that is wrong with what an assistant reads"),
         ("help", "show help for a path"),
@@ -270,11 +276,24 @@ def _check(dispatch: Dispatch) -> int:
     return 0
 
 
+def _guide(args: argparse.Namespace) -> int:
+    if (args.which == "rule") != (args.id is not None):
+        _parser().error("Use guide rule ID or guide TOPIC.")
+    try:
+        print(rule(args.id) if args.which == "rule" else guide(args.which))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "guide":
-        print(guide(args.which))
-        return 0
+        return _guide(args)
 
     found = settings()
     stale = gone(found)

@@ -171,8 +171,9 @@ def test_guide_host_prints_the_guide_for_a_host(capsys):
 
 
 def test_each_guide_ships_in_the_package_and_names_the_other():
-    assert cli.GUIDES == ("plugin", "host")
-    for name in cli.GUIDES:
+    """The two original topics remain available without a generated catalogue."""
+    assert cli.GUIDES == ("plugin", "host", "package", "spec", "testing")
+    for name in ("plugin", "host"):
         assert cli.guide(name).startswith("# ") and len(cli.guide(name)) > 2000
     assert "`uv run mcp-dispatch guide host`" in cli.guide("plugin")
     assert "(`mcp-dispatch guide`)" in cli.guide("host")

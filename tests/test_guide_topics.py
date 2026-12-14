@@ -1,0 +1,178 @@
+"""Read the wheel's catalogue without a live project or development tools."""
+
+import base64
+import hashlib
+import json
+
+import pytest
+
+from mcp_dispatch import _guides, cli
+
+REMINDER = (
+    "Commit the source declarations, tests and intentional fixtures. "
+    "Do not commit generated catalogues, inventories or reports."
+)
+
+
+def canonical(obj):
+    return json.dumps(
+        obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+
+
+def record(**change):
+    fields = {
+        "id": "size.demo",
+        "title": "Short café",
+        "check": "size.demo",
+        "judge": "standard.run",
+        "applicability": "Source",
+        "values": {"limit": 7},
+        "requirement": "Keep seven.",
+        "rationale": "Easy to count.",
+        **change,
+    }
+    return signed(fields)
+
+
+def signed(fields):
+    return {**fields, "revision": hashlib.sha256(canonical(fields)).hexdigest()}
+
+
+def document(**change):
+    return canonical(
+        {
+            "schema": 1,
+            "version": "1.0.0",
+            "owner": "mcp-dispatch",
+            "records": [record()],
+            **change,
+        }
+    )
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    folder = tmp_path / "lib"
+    package = folder / "mcp_dispatch"
+    package.mkdir(parents=True)
+    metadata = folder / "mcp_dispatch-1.0.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text(
+        "Name: mcp-dispatch\nVersion: 1.0.0\n", encoding="utf-8"
+    )
+    path = package / "rules.json"
+    data = document()
+    path.write_bytes(data)
+    digest = (
+        base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+    )
+    (metadata / "RECORD").write_text(
+        f"mcp_dispatch/rules.json,sha256={digest},{len(data)}\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(_guides, "__file__", str(package / "_guides.py"))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pyproject.toml").write_text("invalid [", encoding="utf-8")
+    (tmp_path / "rules.json").write_bytes(b"{}")
+    return path, metadata
+
+
+def test_topics_are_available_before_a_project_exists(installed, capsys):
+    """The package index lists installed rule IDs and the other topics by task."""
+    for name in ("package", "spec", "testing"):
+        assert cli.main(["guide", name]) == 0
+        out, err = capsys.readouterr()
+        assert not err and out.startswith("# ")
+        if name != "spec":
+            assert REMINDER in out
+        if name == "package":
+            assert "size.demo" in out and "mcp-dispatch init stock-room" in out
+            assert all(f"guide {topic}" in out for topic in cli.GUIDES)
+        if name == "spec":
+            assert "me8889541" in out and "slice.full" in out
+
+
+def test_rule_shows_the_verified_wording_and_identifiers(installed, capsys):
+    """Render the exact permanent identity and content including Unicode."""
+    assert cli.main(["guide", "rule", "size.demo"]) == 0
+    out, err = capsys.readouterr()
+    assert not err
+    for value in (
+        "mcp-dispatch/size.demo",
+        "limit = 7",
+        "standard.run",
+        "Easy to count.",
+        "Short café",
+        record()["revision"],
+    ):
+        assert value in out
+    assert cli.main(["guide", "rule", "missing"]) == 1
+    assert "guide package" in capsys.readouterr().err
+
+
+def test_retired_rules_never_redirect_to_active_successors(monkeypatch):
+    """An old citation displays the retirement explicitly."""
+    retired = signed({"id": "old", "retired": True, "successors": ["size.demo"]})
+    data = document(records=[retired, record()])
+    monkeypatch.setattr(_guides, "_installed", lambda: ("1.0.0", data))
+    text = _guides.rule("mcp-dispatch/old")
+    assert "Retired" in text and "Successor mcp-dispatch/size.demo" in text
+    assert record()["title"] not in text
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"invalid",
+        document() + b"\n",
+        document(schema=2),
+        document(schema=True),
+        document(owner="wrong"),
+        document(version="0.1.0"),
+        document(records=[]),
+        document(records=[None]),
+        document(records=[record(), record()]),
+        document(records=[record(id="")]),
+        document(records=[{**record(), "revision": "bad"}]),
+        document(records=[record(values={"limit": True})]),
+        document(records=[record(judge="")]),
+        document(
+            records=[signed({"id": "old", "retired": True, "successors": ["absent"]})]
+        ),
+        document(records=[signed({"id": "old", "retired": True, "successors": {}})]),
+    ],
+)
+def test_bad_catalogues_give_no_rule_text(data, monkeypatch, capsys):
+    """A broken resource is an installation error even for a known ID."""
+    monkeypatch.setattr(_guides, "_installed", lambda: ("1.0.0", data))
+    assert cli.main(["guide", "rule", "size.demo"]) == 2
+    out, err = capsys.readouterr()
+    assert not out and "Reinstall" in err
+
+
+@pytest.mark.parametrize("kind", ["digest", "record", "missing", "symlink"])
+def test_wheel_inventory_is_required_even_for_well_formed_rules(
+    installed, kind, capsys
+):
+    """Refuse missing and substituted resources including a link outside the wheel."""
+    path, metadata = installed
+    if kind == "digest":
+        path.write_bytes(document(records=[record(title="Changed")]))
+    if kind == "record":
+        (metadata / "RECORD").unlink()
+    if kind == "missing":
+        path.unlink()
+    if kind == "symlink":
+        moved = path.rename(path.parent.parent / "outside.json")
+        path.symlink_to(moved)
+    assert cli.main(["guide", "package"]) == 2
+    out, err = capsys.readouterr()
+    assert not out and "RECORD" in err
+
+
+@pytest.mark.parametrize("args", [["guide", "rule"], ["guide", "host", "extra"]])
+def test_only_rule_takes_an_id(args):
+    """Guide syntax errors fail before any resource lookup."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(args)
+    assert exc.value.code == 2
