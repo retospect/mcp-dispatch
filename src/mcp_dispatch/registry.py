@@ -56,6 +56,12 @@ from pydantic import ValidationError
 from mcp_dispatch import _help as pages
 from mcp_dispatch import calltext, lenient
 from mcp_dispatch import skills as skill_files
+from mcp_dispatch._batch import Batch as Batch
+from mcp_dispatch._batch import failed as failed
+from mcp_dispatch._batch import label as label
+from mcp_dispatch._batch import parse_batch
+from mcp_dispatch._batch import repaired as repaired
+from mcp_dispatch._batch import report as report
 from mcp_dispatch._reflection import CALL as CALL
 from mcp_dispatch._reflection import CALLS_KEY as CALLS_KEY
 from mcp_dispatch._reflection import KIND_KEY as KIND_KEY
@@ -180,14 +186,6 @@ def _handed(action: Action, call: Any) -> list[Any]:
                 hint=NO_REPAIR,
             ) from None
     return handed
-
-
-@dataclass(frozen=True)
-class Batch:
-    """Several calls that came in one."""
-
-    calls: list[Mapping[str, Any]]
-    repairs: tuple[str, ...] = ()
 
 
 class Registry:
@@ -454,54 +452,7 @@ class Registry:
         a refusal shows the form of that tool's calls (a search has no path)."""
         if CALLS_KEY not in arguments:
             return None
-        if tool == SEARCH:
-            own, first = '"q"', '"q": "<words>"'
-        else:
-            own, first = f'"{PATH_KEY}"', f'"{PATH_KEY}": "<package>/<action>"'
-        form = f'{{"{CALLS_KEY}": [{{{first}, ...}}, ...]}}'
-        if len(arguments) > 1:
-            raise DispatchError(
-                BAD_INPUT,
-                f'"{CALLS_KEY}" stands alone: each call inside it has its own'
-                f" {own} and arguments",
-                hint=form,
-            )
-        calls = arguments[CALLS_KEY]
-        repairs: list[str] = []
-
-        def read(text: str, what: str) -> Any:
-            try:
-                value, repaired = lenient.loads(text)
-            except ValueError as exc:
-                raise DispatchError(
-                    BAD_INPUT, f"{what} is not JSON: {exc}", hint=form
-                ) from exc
-            if repaired:
-                repairs.append(f"{what} ({', '.join(repaired)})")
-            return value
-
-        if isinstance(calls, str):
-            calls = read(calls, f'"{CALLS_KEY}"')
-        if isinstance(calls, list):
-            calls = [
-                read(one, f"call {n}") if isinstance(one, str) else one
-                for n, one in enumerate(calls, 1)
-            ]
-        if (
-            not isinstance(calls, list)
-            or not calls
-            or not all(isinstance(one, Mapping) for one in calls)
-        ):
-            raise DispatchError(
-                BAD_INPUT, f'"{CALLS_KEY}" is a list of one or more calls', hint=form
-            )
-        if len(calls) > MAX_CALLS:
-            raise DispatchError(
-                BAD_INPUT,
-                f"{len(calls)} calls in one; the limit is {MAX_CALLS}",
-                hint="nothing was done; send them in smaller lists",
-            )
-        return Batch(calls, tuple(repairs))
+        return parse_batch(arguments, tool)
 
     def resolve(self, tool: str, arguments: Mapping[str, Any]) -> Help | Bound:
         """What a call on ``tool`` asks for: help, or a checked call to run."""
@@ -708,51 +659,6 @@ class Registry:
 
     def _action_lines(self, page: pages.Page, action: Action) -> None:
         pages.action_lines(page, action, self.used_by)
-
-
-def label(arguments: Mapping[str, Any], tool: str = "") -> str:
-    """What a call of a batch is called in the report: its path, and on the
-    search tool, which takes none, the search."""
-    path = arguments.get(PATH_KEY)
-    if isinstance(path, str) and path.strip():
-        return path.strip()
-    return SEARCH_PATH if tool == SEARCH else "(no path)"
-
-
-def report(answers: list[tuple[str, str]]) -> str:
-    """The answers of a batch as one text: (label, answer) in the order sent."""
-    lost = [n for n, (_, text) in enumerate(answers, 1) if failed(text)]
-    many = "1 call" if len(answers) == 1 else f"{len(answers)} calls, each on its own"
-    head = f"{many}: {len(answers) - len(lost)} ok"
-    if lost:
-        head += f", {len(lost)} failed ({', '.join(map(str, lost))})."
-        if len(answers) > 1:
-            head += " A failed call did not stop or undo the others."
-    else:
-        head += "."
-    parts = [head]
-    parts += [f"[{n}] {name}\n{text}" for n, (name, text) in enumerate(answers, 1)]
-    return "\n\n".join(parts)
-
-
-def failed(answer: str) -> bool:
-    """Whether an answer is a refusal; what was repaired may stand before it."""
-    if answer.startswith(_REPAIRED):
-        answer = answer.partition("\n")[2]
-    return answer.startswith("[error:")
-
-
-_REPAIRED = "note: JSON sent as text was repaired: "
-
-
-def repaired(repairs: tuple[str, ...], answer: str) -> str:
-    """An answer led by what was repaired to read the call, if anything was."""
-    if not repairs:
-        return answer
-    return (
-        f"{_REPAIRED}{'; '.join(repairs)}."
-        " Check that the call below did what you meant.\n" + answer
-    )
 
 
 def _validate(p: Param, value: Any) -> tuple[Any, tuple[str, ...]]:
