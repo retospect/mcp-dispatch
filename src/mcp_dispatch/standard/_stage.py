@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-from . import _artifact
+from . import _artifact, _catalogue
 from ._form import STATIC_TEST
 from ._measurement import STATIC_ID, Result
 from ._records import Breach
@@ -27,8 +27,22 @@ class Stage:
     site: Path
 
 
+def _generated(tree: Tree) -> dict[str, bytes]:
+    project = tree.form.project
+    if (
+        project.get("name") != _catalogue.OWNER
+        or _catalogue.SOURCE not in tree.snapshot.files
+    ):
+        return {}
+    data = _catalogue.build(tree.snapshot.files, str(project["version"]))
+    return {_catalogue.RESOURCE: data}
+
+
 def _copy(tree: Tree, project: Path) -> None:
-    for name, data in tree.snapshot.files.items():
+    files = dict(tree.snapshot.files)
+    for path, content in _generated(tree).items():
+        files.setdefault("src/" + path, content)
+    for name, data in files.items():
         dest = project / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         with dest.open("xb") as file:
@@ -128,7 +142,9 @@ def _prepare(
     target = scratch / wheel.name
     with target.open("xb") as out:
         out.write(wheel.read_bytes())
-    return target, _artifact.verify(tree.snapshot.files, tree.roots, target)
+    return target, _artifact.verify(
+        tree.snapshot.files, tree.roots, target, generated=_generated(tree)
+    )
 
 
 def stage(tree: Tree, scratch: Path, wheel: Path | None) -> Stage | tuple[Breach, ...]:

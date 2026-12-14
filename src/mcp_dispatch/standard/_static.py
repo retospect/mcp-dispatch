@@ -269,10 +269,6 @@ def report(
 
 def identifier() -> str:
     """Fingerprint the checker itself, independently of the files under review."""
-    import hashlib
+    from importlib.metadata import version
 
-    digest = hashlib.sha256()
-    for path in sorted(Path(__file__).parent.glob("*.py")):
-        digest.update(path.name.encode() + b"\x00")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
-    return f"bootstrap:{digest.hexdigest()}"
+    return "mcp-dispatch==" + version("mcp-dispatch")

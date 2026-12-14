@@ -30,7 +30,9 @@ def test_static_has_no_candidate_import_and_no_write(tmp_path):
     assert first.breaches
     assert first == run(tmp_path, measured=False)
     assert not list(tmp_path.iterdir())
-    assert first.standard.startswith("bootstrap:")
+    from importlib.metadata import version
+
+    assert first.standard == "mcp-dispatch==" + version("mcp-dispatch")
 
 
 def test_missing_metadata_and_damaged_wheel_stop_before_candidate_collection(tmp_path):
