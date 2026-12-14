@@ -205,7 +205,24 @@ def _missing(
     return min(broken, default="")
 
 
-def read(snapshot: Snapshot) -> Tree:
+def _metadata_root(root: str, sources: Mapping[str, Source]) -> bool:
+    """A legacy initializer with just a docstring and version exports nothing."""
+    source = sources.get(root.rsplit("/", 1)[-1])
+    if source is None or source.file != f"{root}/__init__.py":
+        return False
+    match source.tree.body:
+        case [
+            ast.Expr(value=ast.Constant(value=str())),
+            ast.Assign(
+                targets=[ast.Name(id="__version__")],
+                value=ast.Constant(value=str()),
+            ),
+        ]:
+            return True
+    return False
+
+
+def read(snapshot: Snapshot, *, prior_release: bool = False) -> Tree:
     """Discover paths before parsing so a syntax error cannot erase ownership."""
     files = snapshot.files
     issues = list(snapshot.breaches)
@@ -227,7 +244,12 @@ def read(snapshot: Snapshot) -> Tree:
         if p in parsed
     }
     bad = bad or missing or skipped.get("report.doors", "")
-    inventory = _inventory(form, roots, sources, bad, skipped)
+    # Only the previous tagged distribution can predate explicit exports.
+    # Retain all sources, submodule exports, scripts and plugin entry points.
+    required = roots
+    if prior_release and form.standard is None:
+        required = frozenset(r for r in roots if not _metadata_root(r, sources))
+    inventory = _inventory(form, required, sources, bad, skipped)
     rules, faults = _legacy.parse(form.standard or {})
     counts = {s.file: _counts(s.text)[0][-1] for s in sources.values()}
     issues.extend(layers(sources, layout))

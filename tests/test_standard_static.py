@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from mcp_dispatch.standard import _static
+from mcp_dispatch.standard import _inputs, _static
 from mcp_dispatch.standard._diff import compare
 from mcp_dispatch.standard._form import STATIC_TEST
 from mcp_dispatch.standard._inputs import Snapshot
@@ -136,3 +136,48 @@ def test_legacy_and_docstring_check_apply_to_the_same_diff():
     assert result.bump is None
     assert {issue.check for issue in result.breaches} == {"tests.docstring"}
     assert any(PATH in str(row["reason"]) for row in result.skipped)
+
+
+_LEGACY = MANIFEST.split(b"[tool.mcp-dispatch.standard]")[0]
+_METADATA = b'"""A pre-standard package."""\n__version__ = "1.0.0"\n'
+
+
+@pytest.mark.parametrize("base", ["tagged", "other"])
+def test_only_the_tagged_metadata_root_can_have_implicit_empty_exports(
+    monkeypatch, tmp_path, base
+):
+    """Compare old plugins and submodules even when the import root had no API."""
+    old = snapshot(
+        **{
+            PATH: _METADATA,
+            "pyproject.toml": _LEGACY
+            + b'[project.entry-points."mcp_dispatch.plugins"]\nentry="demo.api:Plugin"\n',
+            "src/demo/api.py": b'__all__ = ["old"]\nold = 1\nclass Plugin: pass\n',
+        }
+    )
+
+    def load(root, revision=None):
+        return snapshot() if revision is None else replace(old, revision=revision)
+
+    monkeypatch.setattr(_inputs, "snapshot", load)
+    monkeypatch.setattr(_inputs, "release", lambda root: ("1.0.0", "tagged"))
+    data = _static.compare(tmp_path, base)
+    previous = data.previous[1]
+    assert previous.roots == frozenset({"src/demo"})
+    assert any("demo.api.old" in row for row in previous.inventory.rows)
+    assert any("mcp_dispatch.plugins:entry" in row for row in previous.inventory.rows)
+    assert _static.classification(previous, data.head) == "major"
+    assert (data.base.inventory.rows is not None) == (base == "tagged")
+    assert read(old).inventory.rows is None
+
+
+@pytest.mark.parametrize(
+    "extra", [b"public = 1", b"from .api import name", b"__all__ = dynamic()"]
+)
+def test_legacy_comparison_refuses_uncertain_exports(extra):
+    """Any extra statement or a declared standard still requires the literal list."""
+    old = snapshot(**{PATH: _METADATA + extra, "pyproject.toml": _LEGACY})
+    assert read(old, prior_release=True).inventory.rows is None
+    assert (
+        read(snapshot(**{PATH: _METADATA}), prior_release=True).inventory.rows is None
+    )
