@@ -122,6 +122,8 @@ class Param:
 
 @dataclass(frozen=True)
 class Action:
+    """A tagged function with its tool, arguments and help."""
+
     package: str
     name: str
     tool: str  # the name of the tool it is called through
@@ -149,9 +151,11 @@ class Action:
 
     @property
     def path(self) -> str:
+        """Return the path shown in help for this action."""
         return SEARCH_PATH if self.search else f"{self.package}/{self.name}"
 
     def signature(self) -> str:
+        """List the arguments in declaration order with their JSON defaults."""
         parts = [
             p.name if p.required else f"{p.name}={json.dumps(p.default)}"
             for p in self.params
@@ -224,6 +228,7 @@ class Bound:
 
     @property
     def tool(self) -> Tool:
+        """Return the host tool that carries this call."""
         return self.registry.tools[self.action.tool]
 
     def run(self, call: Any) -> str:
@@ -683,6 +688,7 @@ class Registry:
         return found
 
     def action(self, package: str, name: str) -> Action:
+        """Look up one action, loading its package on first use."""
         found = self.package(package).actions.get(name)
         if found is None:
             raise DispatchError(
@@ -693,6 +699,7 @@ class Registry:
         return found
 
     def actions(self) -> list[Action]:
+        """List all installed actions in registration order."""
         return [a for p in self.packages.values() for a in p.actions.values()]
 
     def searchers(self) -> list[Action]:

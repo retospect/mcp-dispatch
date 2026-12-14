@@ -23,7 +23,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, TypeVar
 
 if TYPE_CHECKING:
-    from mcp_dispatch.registry import Registry
+    from mcp_dispatch._guide import Registry
 
 # The names of the standard tools, for a tag: @action(GET).
 GET = "get"
@@ -175,6 +175,7 @@ class Plugin:
 
     @classmethod
     def skills_dir(cls) -> Path | None:
+        """Return the directory of skill files beside the plugin, if present."""
         try:
             found = Path(inspect.getfile(cls)).parent / "skills"
         except (TypeError, OSError):
