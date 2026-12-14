@@ -392,6 +392,7 @@ def test_there_is_no_command_that_writes_and_no_flag_that_pins(arguments, capsys
 def test_a_plugin_that_cannot_be_loaded_fails_the_check_and_no_other_command(
     stock, installed, capsys, caplog
 ):
+    """The CLI keeps the refusal and the executor decision together."""
     installed(stock=stock, gone=ImportError("No module named 'gone'"))
     said = "the plugin 'gone' (gone:Plugin) cannot be loaded: No module named 'gone'"
     # the check loads every plugin: this is where a host that is deployed finds it
@@ -415,6 +416,7 @@ def test_a_plugin_that_cannot_be_loaded_fails_the_check_and_no_other_command(
         "[error:Unavailable] gone cannot be loaded on this server\n"
         "hint: no call repairs it, and you cannot: tell the person that the operator"
         " of this server has to look at its log\n"
+        '[1] refused error="Unavailable" retry=fix\n'
     )
     assert caplog.messages == [said]
 
