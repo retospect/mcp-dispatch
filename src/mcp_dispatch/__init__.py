@@ -7,6 +7,7 @@ An assistant that builds on this starts with the guide: ``mcp-dispatch guide``.
 """
 
 from mcp_dispatch import calltext
+from mcp_dispatch._execution import Host, Outcome
 from mcp_dispatch.dispatch import INITIAL_LIMIT, SKILL_SEARCH, Dispatch, RegistryOptions
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError, PluginError
 from mcp_dispatch.registry import (
@@ -49,6 +50,8 @@ __all__ = [
     "Dispatch",
     "DispatchError",
     "Help",
+    "Host",
+    "Outcome",
     "Plugin",
     "PluginError",
     "Registry",

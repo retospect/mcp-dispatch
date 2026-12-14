@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack
 
+from mcp_dispatch._execution import Host, Outcome, execute
 from mcp_dispatch.errors import DispatchError
 from mcp_dispatch.registry import GROUP, Bound, Registry
 from mcp_dispatch.skills import Skill
@@ -161,6 +162,12 @@ class Dispatch:
             schema = json.dumps(mcp_tools.schema(tool), ensure_ascii=False)
             sizes[tool.name] = len(tool.description) + len(schema)
         return sizes
+
+    def execute(
+        self, tool: str, arguments: Mapping[str, Any], *, host: Host
+    ) -> list[Outcome]:
+        """Prepare a whole request and return one ordered outcome per position."""
+        return execute(self.registry, tool, arguments, host=host)
 
     # -------------------------------------------------------------- the server
 
