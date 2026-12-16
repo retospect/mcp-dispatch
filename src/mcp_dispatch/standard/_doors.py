@@ -79,14 +79,24 @@ def _imported(
     return owner, target
 
 
+def _ambiguous(index: Index, binding: Binding) -> bool:
+    """Private status cannot be proved through a computed binding or star."""
+    if isinstance(binding, ast.Assign | ast.AnnAssign):
+        return not isinstance(binding.value, ast.Constant)
+    if isinstance(binding, _Import):
+        owner = index.get(binding.owner, {})
+        return "*" in owner or "__getattr__" in owner
+    return binding == ""
+
+
 def _lookup(
-    index: Index, module: str, name: str
+    index: Index, module: str, name: str, *, possible: _Import | None = None
 ) -> tuple[str, str, ast.stmt | str] | None:
     seen = set()
-    while (module, name) not in seen:
+    binding = possible if possible is not None else index.get(module, {}).get(name)
+    while binding is not None and (module, name) not in seen:
         seen.add((module, name))
-        binding = index.get(module, {}).get(name)
-        if binding is None:
+        if possible is not None and _ambiguous(index, binding):
             return None
         if not isinstance(binding, _Import):
             return module, name, binding
@@ -94,6 +104,7 @@ def _lookup(
         if isinstance(ref, str):
             return module, name, ref
         module, name = ref
+        binding = index.get(module, {}).get(name)
     return None
 
 
@@ -154,11 +165,8 @@ def _possible(root: str, source: Source, index: Index) -> Iterator[ast.stmt | No
             if isinstance(binding, ast.stmt):
                 yield binding
             elif isinstance(binding, _Import):
-                ref = _imported(index, binding, root, name)
-                if isinstance(ref, str):
-                    continue
-                result = _lookup(index, *ref)
-                if result is None or result[2] == "":
+                result = _lookup(index, root, name, possible=binding)
+                if result is None:
                     yield None
                 elif isinstance(result[2], ast.stmt):
                     yield result[2]

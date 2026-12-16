@@ -287,9 +287,16 @@ def _original(tree: Tree) -> bool:
         return False
     if tree.inventory.rows is not None or not tree.inventory.breaches:
         return False
-    roots = tree.roots | {"src"}
+    roots = set(tree.roots) | {"src"}
+    if tree.snapshot.breaches:
+        data = tomllib.loads(tree.snapshot.files["pyproject.toml"].decode())
+        folders = _setting(data, "tool.setuptools.packages.find.where")
+        if strings(folders):
+            roots.update(p for f in folders if (p := normalized(f)))
     return not any(
-        issue.file == root or issue.file.startswith(root + "/")
+        issue.file == root
+        or issue.file.startswith(root + "/")
+        or root.startswith(issue.file + "/")
         for issue in tree.snapshot.breaches
         for root in roots
     )
