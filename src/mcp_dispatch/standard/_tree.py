@@ -269,16 +269,23 @@ def read(snapshot: Snapshot, *, prior_release: bool = False) -> Tree:
     )
 
 
+def unconfigured(tree: Tree) -> bool:
+    """Missing configuration is different from a missing or unreadable project."""
+    data = tree.snapshot.files.get("pyproject.toml")
+    if data is None or tree.form.standard is not None:
+        return False
+    try:
+        tool = tomllib.loads(data.decode()).get("tool", {})
+    except (ValueError, RecursionError):
+        return False
+    dispatch = tool.get("mcp-dispatch", {}) if isinstance(tool, dict) else None
+    return isinstance(dispatch, dict) and "standard" not in dispatch
+
+
 def _original(tree: Tree) -> bool:
-    """A missing configuration is different from an unreadable one."""
-    if tree.snapshot.revision is None or tree.form.standard is not None:
+    if tree.snapshot.revision is None or not unconfigured(tree):
         return False
     if tree.inventory.rows is not None or not tree.inventory.breaches:
-        return False
-    # The ordinary inventory reached declaration checks, so TOML parsed.
-    tool = tomllib.loads(tree.snapshot.files["pyproject.toml"].decode()).get("tool", {})
-    dispatch = tool.get("mcp-dispatch", {}) if isinstance(tool, dict) else None
-    if not isinstance(dispatch, dict) or "standard" in dispatch:
         return False
     roots = tree.roots | {"src"}
     return not any(

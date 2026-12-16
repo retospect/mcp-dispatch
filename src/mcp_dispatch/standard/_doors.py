@@ -66,6 +66,19 @@ def _index(module: str, source: Source) -> dict[str, Binding]:
     return names
 
 
+def _imported(
+    index: Index, binding: _Import, module: str, name: str
+) -> tuple[str, str] | str:
+    """Distinguish a module import from an explicit package re-export."""
+    if binding.owner.split(".")[0] not in index:
+        return f"from {binding.owner}"
+    owner, _, target = binding.target.rpartition(".")
+    explicit = target in index.get(owner, {}) and (owner, target) != (module, name)
+    if binding.target in index and (binding.target == binding.owner or not explicit):
+        return "module"
+    return owner, target
+
+
 def _lookup(
     index: Index, module: str, name: str
 ) -> tuple[str, str, ast.stmt | str] | None:
@@ -77,15 +90,10 @@ def _lookup(
             return None
         if not isinstance(binding, _Import):
             return module, name, binding
-        if binding.owner.split(".")[0] not in index:
-            return module, name, f"from {binding.owner}"
-        owner, _, target = binding.target.rpartition(".")
-        explicit = target in index.get(owner, {}) and (owner, target) != (module, name)
-        if binding.target in index and (
-            binding.target == binding.owner or not explicit
-        ):
-            return module, name, "module"
-        module, name = owner, target
+        ref = _imported(index, binding, module, name)
+        if isinstance(ref, str):
+            return module, name, ref
+        module, name = ref
     return None
 
 
@@ -142,14 +150,14 @@ def _members(
 def _possible(root: str, source: Source, index: Index) -> Iterator[ast.stmt | None]:
     """Consider even bindings inside branches of an undeclared initializer."""
     for stmt in statements(source.tree):
-        for _, binding in _bindings(stmt, root):
+        for name, binding in _bindings(stmt, root):
             if isinstance(binding, ast.stmt):
                 yield binding
             elif isinstance(binding, _Import):
-                owner, _, name = binding.target.rpartition(".")
-                if owner.split(".")[0] not in index or binding.target in index:
+                ref = _imported(index, binding, root, name)
+                if isinstance(ref, str):
                     continue
-                result = _lookup(index, owner, name)
+                result = _lookup(index, *ref)
                 if result is None or result[2] == "":
                     yield None
                 elif isinstance(result[2], ast.stmt):

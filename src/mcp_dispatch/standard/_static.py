@@ -13,7 +13,7 @@ from ._measurement import Measurement
 from ._records import Breach, Report
 from ._ruff import ruff_sizes
 from ._size import sizes, unit_sizes
-from ._tree import Tree, docstrings, entry_evidence, read
+from ._tree import Tree, docstrings, entry_evidence, read, unconfigured
 
 _BASE = (
     "legacy.added",
@@ -252,7 +252,7 @@ def report(
     before = None
     if base:
         original = _checks(base)
-        if not data.previous or data.previous[1].form.standard is None:
+        if not data.previous or unconfigured(data.previous[1]):
             original.extend(entry_evidence(base, head))
         before = _state(base, original)
     decision = _legacy.apply(
