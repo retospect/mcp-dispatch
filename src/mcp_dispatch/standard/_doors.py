@@ -139,6 +139,40 @@ def _members(
                 yield name, info.module, f"{info.name}.{name}", child
 
 
+def _possible(root: str, source: Source, index: Index) -> Iterator[ast.stmt | None]:
+    """Consider even bindings inside branches of an undeclared initializer."""
+    for stmt in statements(source.tree):
+        for _, binding in _bindings(stmt, root):
+            if isinstance(binding, ast.stmt):
+                yield binding
+            elif isinstance(binding, _Import):
+                owner, _, name = binding.target.rpartition(".")
+                if owner.split(".")[0] not in index or binding.target in index:
+                    continue
+                result = _lookup(index, owner, name)
+                if result is None or result[2] == "":
+                    yield None
+                elif isinstance(result[2], ast.stmt):
+                    yield result[2]
+
+
+def possible_exports(
+    sources: Sources, roots: frozenset[str]
+) -> frozenset[ast.stmt] | None:
+    """Exclude uncertain forwarders without ever making them public rows."""
+    index = {name: _index(name, src) for name, src in sources.items()}
+    graph = class_graph(sources)
+    possible: set[ast.stmt] = set()
+    for root in sorted(roots):
+        for node in _possible(root, sources[root], index):
+            if node is None:
+                return None
+            possible.add(node)
+            if isinstance(node, ast.ClassDef):
+                possible.update(child for *_, child in _members(node, graph))
+    return frozenset(possible)
+
+
 def _value(node: ast.stmt | str, method: bool) -> str:
     if isinstance(node, str):
         return node

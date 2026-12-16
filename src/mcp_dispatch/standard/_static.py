@@ -249,7 +249,12 @@ def report(
     else:
         for rule in _MEASURED:
             skipped.setdefault(rule, "not measured")
-    before = _state(base, _checks(base) + entry_evidence(base, head)) if base else None
+    before = None
+    if base:
+        original = _checks(base)
+        if not data.previous or data.previous[1].form.standard is None:
+            original.extend(entry_evidence(base, head))
+        before = _state(base, original)
     decision = _legacy.apply(
         _state(head, issues),
         before,

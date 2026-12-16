@@ -52,17 +52,30 @@ def _writes(node: ast.stmt) -> bool:
     return False
 
 
+_DYNAMIC = frozenset(
+    {
+        "__all__",
+        "__dict__",
+        "__getattr__",
+        "__dir__",
+        "globals",
+        "locals",
+        "vars",
+        "setattr",
+        "delattr",
+        "exec",
+        "eval",
+    }
+)
+
+
 def undeclared(source: Source) -> bool:
-    """Distinguish a missing list from an invalid or indirect declaration."""
-    if any(_writes(stmt) for stmt in source.tree.body):
-        return False
-    for node in ast.walk(source.tree):
-        match node:
-            case ast.alias(name="*") | ast.Constant(value="__all__"):
-                return False
-            case ast.Name(id="__all__" | "globals" | "locals" | "exec" | "eval"):
-                return False
-    return True
+    """Require absence even in attribute, keyword, alias and pattern fields."""
+    return not any(
+        (isinstance(node, ast.alias) and node.name == "*")
+        or any(isinstance(v, str) and v in _DYNAMIC for _, v in ast.iter_fields(node))
+        for node in ast.walk(source.tree)
+    )
 
 
 def _literal(node: ast.stmt) -> tuple[str, ...] | None:

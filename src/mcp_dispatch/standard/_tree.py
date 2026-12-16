@@ -269,54 +269,67 @@ def read(snapshot: Snapshot, *, prior_release: bool = False) -> Tree:
     )
 
 
-def _declared_before_entry(tree: Tree) -> _doors.Inventory | None:
-    """Use only the original declarations, never the adopting tree's exports."""
-    if (
-        tree.snapshot.revision is None
-        or tree.form.standard is not None
-        or tree.inventory.rows is not None
-        or not tree.inventory.breaches
-        or any(
-            b.check == "form.parse" and b.file == "pyproject.toml"
-            for b in tree.form.breaches
-        )
-    ):
-        return None
-    omitted = {
+def _original(tree: Tree) -> bool:
+    """A missing configuration is different from an unreadable one."""
+    if tree.snapshot.revision is None or tree.form.standard is not None:
+        return False
+    if tree.inventory.rows is not None or not tree.inventory.breaches:
+        return False
+    # The ordinary inventory reached declaration checks, so TOML parsed.
+    tool = tomllib.loads(tree.snapshot.files["pyproject.toml"].decode()).get("tool", {})
+    dispatch = tool.get("mcp-dispatch", {}) if isinstance(tool, dict) else None
+    if not isinstance(dispatch, dict) or "standard" in dispatch:
+        return False
+    roots = tree.roots | {"src"}
+    return not any(
+        issue.file == root or issue.file.startswith(root + "/")
+        for issue in tree.snapshot.breaches
+        for root in roots
+    )
+
+
+def _missing_lists(tree: Tree) -> frozenset[str]:
+    omitted = frozenset(
         root
         for root in tree.roots
         if (source := tree.sources.get(root.rsplit("/", 1)[-1])) is not None
         and source.file == f"{root}/__init__.py"
         and undeclared(source)
-    }
+    )
     missing = {f"{root}/__init__.py" for root in omitted}
     for fault in tree.inventory.breaches:
         if fault.check != "doors.literal" or fault.file not in missing:
-            return None
-    # Require every other root. All modules, bindings and project entries
-    # still participate in the ordinary reader, including omitted roots.
-    return _inventory(tree.form, tree.roots - omitted, tree.sources, "", {})
+            return frozenset()
+    return omitted
 
 
 def entry_evidence(base: Tree, head: Tree) -> list[Breach]:
-    """Recover matching evidence only. Neither comparison can use these rows."""
-    if not head.legacy.files or head.inventory.rows is None:
+    """Read only prior file findings, never rows for either comparison."""
+    if not head.legacy.files or head.inventory.rows is None or not _original(base):
         return []
-    declared = _declared_before_entry(base)
-    if declared is None or declared.rows is None:
+    omitted = _missing_lists(base)
+    if not omitted:
+        return []
+    # Keep every original source, literal export and project entry. Relax
+    # only the requirement that the affected roots provide a list.
+    declared = _inventory(base.form, base.roots - omitted, base.sources, "", {})
+    if declared.rows is None:
         return []
     paths = {
         path
         for path in head.legacy.files
         if path in head.counts and head.counts[path] <= base.counts.get(path, 0)
     }
+    names = frozenset(root.rsplit("/", 1)[-1] for root in omitted)
+    possible = _doors.possible_exports(base.sources, names)
+    if possible is None:
+        return []
     issues = [b for b in declared.breaches if b.file in paths]
     for name, source in base.sources.items():
-        if source.file in paths:
+        if source.file in paths and name not in names:
+            public = declared.public[name] | possible
             issues.extend(
-                b
-                for b in sizes(source, declared.public[name])
-                if b.check == "size.forwarder"
+                b for b in sizes(source, public) if b.check == "size.forwarder"
             )
     return issues
 
