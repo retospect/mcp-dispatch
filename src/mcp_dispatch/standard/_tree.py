@@ -8,11 +8,12 @@ from types import MappingProxyType
 from typing import Any
 
 from . import _doors, _form, _legacy
+from ._exports import undeclared
 from ._inputs import Snapshot
 from ._layers import layers
 from ._owners import Layout, assign, normalized, strings
 from ._records import Breach
-from ._size import _counts
+from ._size import _counts, sizes
 from ._source import Source, definitions
 
 
@@ -266,6 +267,58 @@ def read(snapshot: Snapshot, *, prior_release: bool = False) -> Tree:
         MappingProxyType(skipped),
         MappingProxyType(counts),
     )
+
+
+def _declared_before_entry(tree: Tree) -> _doors.Inventory | None:
+    """Use only the original declarations, never the adopting tree's exports."""
+    if (
+        tree.snapshot.revision is None
+        or tree.form.standard is not None
+        or tree.inventory.rows is not None
+        or not tree.inventory.breaches
+        or any(
+            b.check == "form.parse" and b.file == "pyproject.toml"
+            for b in tree.form.breaches
+        )
+    ):
+        return None
+    omitted = {
+        root
+        for root in tree.roots
+        if (source := tree.sources.get(root.rsplit("/", 1)[-1])) is not None
+        and source.file == f"{root}/__init__.py"
+        and undeclared(source)
+    }
+    missing = {f"{root}/__init__.py" for root in omitted}
+    for fault in tree.inventory.breaches:
+        if fault.check != "doors.literal" or fault.file not in missing:
+            return None
+    # Require every other root. All modules, bindings and project entries
+    # still participate in the ordinary reader, including omitted roots.
+    return _inventory(tree.form, tree.roots - omitted, tree.sources, "", {})
+
+
+def entry_evidence(base: Tree, head: Tree) -> list[Breach]:
+    """Recover matching evidence only. Neither comparison can use these rows."""
+    if not head.legacy.files or head.inventory.rows is None:
+        return []
+    declared = _declared_before_entry(base)
+    if declared is None or declared.rows is None:
+        return []
+    paths = {
+        path
+        for path in head.legacy.files
+        if path in head.counts and head.counts[path] <= base.counts.get(path, 0)
+    }
+    issues = [b for b in declared.breaches if b.file in paths]
+    for name, source in base.sources.items():
+        if source.file in paths:
+            issues.extend(
+                b
+                for b in sizes(source, declared.public[name])
+                if b.check == "size.forwarder"
+            )
+    return issues
 
 
 def docstrings(tree: Tree, changed: Mapping[str, frozenset[int]]) -> list[Breach]:

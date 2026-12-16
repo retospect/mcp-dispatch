@@ -52,6 +52,19 @@ def _writes(node: ast.stmt) -> bool:
     return False
 
 
+def undeclared(source: Source) -> bool:
+    """Distinguish a missing list from an invalid or indirect declaration."""
+    if any(_writes(stmt) for stmt in source.tree.body):
+        return False
+    for node in ast.walk(source.tree):
+        match node:
+            case ast.alias(name="*") | ast.Constant(value="__all__"):
+                return False
+            case ast.Name(id="__all__" | "globals" | "locals" | "exec" | "eval"):
+                return False
+    return True
+
+
 def _literal(node: ast.stmt) -> tuple[str, ...] | None:
     match node:
         case (

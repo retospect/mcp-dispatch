@@ -13,7 +13,7 @@ from ._measurement import Measurement
 from ._records import Breach, Report
 from ._ruff import ruff_sizes
 from ._size import sizes, unit_sizes
-from ._tree import Tree, docstrings, read
+from ._tree import Tree, docstrings, entry_evidence, read
 
 _BASE = (
     "legacy.added",
@@ -249,7 +249,7 @@ def report(
     else:
         for rule in _MEASURED:
             skipped.setdefault(rule, "not measured")
-    before = _state(base, _checks(base)) if base else None
+    before = _state(base, _checks(base) + entry_evidence(base, head)) if base else None
     decision = _legacy.apply(
         _state(head, issues),
         before,
