@@ -558,3 +558,66 @@ def test_metadata_only_roots_preserve_original_file_evidence(metadata):
     base = snapshot(**(_BASE | {PATH: metadata}))
     report = _static.report(make(snapshot(**_HEAD), base), "dev")
     assert not report.breaches and report.doors is None
+
+
+@pytest.mark.parametrize(
+    ("route", "facade"),
+    [
+        (b"from .api import send", b"from .send import *"),
+        (b"from .bridge import send", b"from .send import *"),
+        (b"from .api import send", b"from .send import send as _f\nsend=_f"),
+        (b"from .api import send", b"from . import send as _m\nsend=_m.send"),
+    ],
+)
+def test_an_opaque_intermediate_reexport_keeps_the_forwarder_blocking(route, facade):
+    """Do not treat an imprecise package binding as a known private function."""
+    path = "src/demo/api/send.py"
+    package = {
+        path: b"def send(x): return str(x)\n",
+        "src/demo/api/__init__.py": facade,
+        "src/demo/bridge.py": b"from .api import send",
+    }
+    base = snapshot(**package, **{PATH: route, "pyproject.toml": _LEGACY})
+    manifest = _FIRST.replace(_API.encode(), path.encode()).replace(
+        b'["api"]', b'["bridge"], ["api"], ["api.send"]'
+    )
+    head = snapshot(**package, **{"pyproject.toml": manifest})
+    report = _static.report(make(head, base), "dev")
+    assert ("size.forwarder", path, "send") in {
+        (b.check, b.file, b.symbol) for b in report.breaches
+    }
+
+
+def test_a_plain_definition_does_not_invalidate_unrelated_evidence():
+    """A plain root function leaves a different module's private work provable."""
+    base = snapshot(**(_BASE | {PATH: b"def unrelated(): pass"}))
+    result = _static.report(make(snapshot(**_HEAD), base), "dev")
+    assert result.doors is None and not result.breaches
+
+
+@pytest.mark.parametrize(
+    ("code", "symbol"),
+    [
+        (b"def _send(x): return str(x)\nsend=_send", "_send"),
+        (b"def _send(x): return str(x)\nsend: object = _send", "_send"),
+        (
+            b"class Parent:\n    def go(self, x): return str(x)\nsend=Parent",
+            "Parent.go",
+        ),
+    ],
+)
+def test_a_facade_alias_never_establishes_private_status(code, symbol):
+    """A possible binding is still uncertain behind an assignment in a leaf."""
+    base = snapshot(**(_BASE | {PATH: b"from .api import send", _API: code}))
+    result = _static.report(make(snapshot(**(_HEAD | {_API: code})), base), "dev")
+    assert ("size.forwarder", symbol) in {(b.check, b.symbol) for b in result.breaches}
+
+
+@pytest.mark.parametrize("file", ["other", "other/hidden", "lib"])
+def test_a_broken_path_under_an_additional_source_root_blocks_evidence(file):
+    """A discovery prefix can contain a missing package even outside src."""
+    settings = b'[tool.setuptools.packages.find]\nwhere = ["other","lib/python"]\n'
+    base = snapshot(**(_BASE | {"pyproject.toml": _LEGACY + settings}))
+    broken = replace(base, breaches=(_inputs._issue(file),))
+    report = _static.report(make(snapshot(**_HEAD), broken), "dev")
+    assert {(b.check, b.symbol) for b in report.breaches} >= _DEBTS
