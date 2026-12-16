@@ -256,6 +256,14 @@ _LIMITS: dict[str, tuple[dict[str, bytes], dict[str, bytes], set[tuple[str, str]
     # Only the absence of the root declaration admits recovery.
     "nonliteral root": ({PATH: b"__all__ = sorted(globals())\n"}, {}, _DEBTS),
     "imported root": ({PATH: b"from .api import __all__\n"}, {}, _DEBTS),
+    "attribute root": (
+        {PATH: b"import sys\nsys.modules[__name__].__all__ = []\n"},
+        {},
+        _DEBTS,
+    ),
+    "keyword root": ({PATH: b"vars().update(__all__=[])"}, {}, _DEBTS),
+    "capture root": ({PATH: b"match v:\n    case __all__: pass"}, {}, _DEBTS),
+    "dynamic attributes": ({PATH: b"def __getattr__(name): return []"}, {}, _DEBTS),
     "indirect root": ({PATH: b'globals()["__all__"] = names()'}, {}, _DEBTS),
     "star import": ({PATH: b"from .api import *"}, {}, _DEBTS),
     "conditional": ({PATH: b"if live: __all__=[]"}, {}, _DEBTS),
@@ -272,6 +280,18 @@ _LIMITS: dict[str, tuple[dict[str, bytes], dict[str, bytes], set[tuple[str, str]
     "missing initializer": ({"src/second/plugin.py": b"pass"}, {}, _DEBTS),
     "bad metadata": (
         {"pyproject.toml": _LEGACY + b"[project.scripts]\nrun=42\n"},
+        {},
+        _DEBTS,
+    ),
+    "malformed tool": (
+        {"pyproject.toml": _LEGACY + b"[tool]\nmcp-dispatch = 1"},
+        {},
+        _DEBTS,
+    ),
+    "malformed namespace": (
+        {
+            "pyproject.toml": b"[project]\nname='demo'\n[tool.mcp-dispatch]\nstandard = 7"
+        },
         {},
         _DEBTS,
     ),
@@ -325,3 +345,101 @@ def test_a_missing_history_or_an_unrelated_tag_cannot_supply_proof() -> None:
     data = make(head, replace(old, revision=None), old)
     result = _static.report(data, "dev")
     assert {(b.check, b.symbol) for b in result.breaches} >= _DEBTS
+
+
+@pytest.mark.parametrize(
+    ("omitted", "body", "symbol"),
+    [
+        (b"from .api import send", b"def send(x): return str(x)", "send"),
+        (b"from .api import send as route", b"def send(x): return str(x)", "send"),
+        (
+            b"from .api import Transport",
+            b"class Transport:\n    def run(self, x): return str(x)",
+            "Transport.run",
+        ),
+        (
+            b"if loaded:\n    from .api import send",
+            b"def send(x): return str(x)",
+            "send",
+        ),
+    ],
+)
+def test_a_root_binding_does_not_prove_a_function_private(omitted, body, symbol):
+    """The missing root list leaves locally re-exportable definitions uncertain."""
+    base = snapshot(**{PATH: omitted, _API: body, "pyproject.toml": _LEGACY})
+    head = snapshot(**{_API: body, "pyproject.toml": _FIRST})
+    result = _static.report(make(head, base), "dev")
+    assert ("size.forwarder", symbol) in {(b.check, b.symbol) for b in result.breaches}
+
+
+def test_the_missing_initializer_list_cannot_prove_its_own_functions_private():
+    """Replacing a statement at constant size must not bless a formerly public wrapper."""
+    body = b"def send(x): return str(x)\n"
+    base = snapshot(**{PATH: body + b"constant = 1", "pyproject.toml": _LEGACY})
+    head = snapshot(
+        **{
+            PATH: body + b"__all__ = []",
+            "pyproject.toml": MANIFEST + b'legacy.files=["src/demo/__init__.py"]\n',
+        }
+    )
+    result = _static.report(make(head, base), "dev")
+    assert ("size.forwarder", "send") in {(b.check, b.symbol) for b in result.breaches}
+
+
+@pytest.mark.parametrize("file", ["src/demo/vendor", "src/demo/tool.py", "src/other"])
+def test_a_source_link_leaves_the_original_snapshot_incomplete(file):
+    """A missing group of historical sources cannot establish a symbol's status."""
+    base = replace(snapshot(**_BASE), breaches=(_inputs._issue(file),))
+    report = _static.report(make(snapshot(**_HEAD), base), "dev")
+    assert {(b.check, b.symbol) for b in report.breaches} >= _DEBTS
+
+
+def test_a_configured_predecessor_cannot_be_used_for_a_second_entry():
+    """Losing the table after an earlier configured release cannot restart adoption."""
+    head = snapshot(**_HEAD)
+    base = snapshot(**_BASE)
+    report = _static.report(make(head, base, snapshot(**_HEAD)), "dev")
+    assert {(b.check, b.symbol) for b in report.breaches} >= _DEBTS
+
+
+def test_a_root_import_withholds_only_the_uncertain_forwarder():
+    """Other private forwarding and explicit submodule quality remain provable."""
+    code = _DEBT + b"def send(x): return str(x)\n"
+    base = snapshot(**(_BASE | {PATH: b"from .api import send", _API: code}))
+    head = snapshot(**(_HEAD | {_API: code}))
+    report = _static.report(make(head, base), "dev")
+    assert [(b.check, b.symbol) for b in report.breaches] == [
+        ("size.forwarder", "send")
+    ]
+
+
+def test_an_indirect_class_binding_hides_the_inherited_forwarder():
+    """Follow re-exports and inherited members in the absence of a root list."""
+    code = b"class Parent:\n    def go(self, x): return str(x)\n"
+    base = snapshot(
+        **(
+            _BASE
+            | {
+                PATH: b"from .bridge import Child",
+                _API: code,
+                "src/demo/bridge.py": b"from .api import Parent\nclass Child(Parent): pass",
+            }
+        )
+    )
+    head = snapshot(**(_HEAD | {_API: code}))
+    report = _static.report(make(head, base), "dev")
+    assert ("size.forwarder", "Parent.go") in {
+        (b.check, b.symbol) for b in report.breaches
+    }
+
+
+def test_measurement_does_not_change_base_proof_or_erase_other_results():
+    """Entry and measurement keep unrelated faults, comparisons and actual rows."""
+    from mcp_dispatch.standard._measurement import Measurement
+
+    base = snapshot(**_BASE)
+    measured = Measurement((_inputs._issue("test.txt"),), (), (), ())
+    observed = _static.Observations(measured, {"incomplete": ()})
+    result = _static.report(make(snapshot(**_HEAD), base, base), "dev", observed)
+    assert result.breaches == measured.breaches
+    assert result.door_list and result.doors is None and result.bump is None
