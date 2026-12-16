@@ -265,6 +265,22 @@ _LIMITS: dict[str, tuple[dict[str, bytes], dict[str, bytes], set[tuple[str, str]
     "capture root": ({PATH: b"match v:\n    case __all__: pass"}, {}, _DEBTS),
     "dynamic attributes": ({PATH: b"def __getattr__(name): return []"}, {}, _DEBTS),
     "indirect root": ({PATH: b'globals()["__all__"] = names()'}, {}, _DEBTS),
+    "computed module assignment": (
+        {PATH: b'import sys\nsys.modules[__name__].__setattr__("__all" + "__", [])'},
+        {},
+        _DEBTS,
+    ),
+    "computed assignment through helper": (
+        {PATH: b'from external import update\nupdate("__al" + "l__", [])'},
+        {},
+        _DEBTS,
+    ),
+    "possible global": ({PATH: b"def update():\n    global __all__"}, {}, _DEBTS),
+    "malformed tool value": (
+        {"pyproject.toml": b"tool=2\n" + _LEGACY},
+        {},
+        _DEBTS,
+    ),
     "star import": ({PATH: b"from .api import *"}, {}, _DEBTS),
     "conditional": ({PATH: b"if live: __all__=[]"}, {}, _DEBTS),
     "mutation": ({PATH: b'__all__ = []\n__all__.append("one")'}, {}, _DEBTS),
@@ -386,12 +402,21 @@ def test_the_missing_initializer_list_cannot_prove_its_own_functions_private():
     assert ("size.forwarder", "send") in {(b.check, b.symbol) for b in result.breaches}
 
 
-@pytest.mark.parametrize("file", ["src/demo/vendor", "src/demo/tool.py", "src/other"])
+@pytest.mark.parametrize(
+    "file", ["src/demo/vendor", "src/demo/tool.py", "src/other", "src", "src/demo"]
+)
 def test_a_source_link_leaves_the_original_snapshot_incomplete(file):
     """A missing group of historical sources cannot establish a symbol's status."""
     base = replace(snapshot(**_BASE), breaches=(_inputs._issue(file),))
     report = _static.report(make(snapshot(**_HEAD), base), "dev")
     assert {(b.check, b.symbol) for b in report.breaches} >= _DEBTS
+
+
+def test_an_unrelated_snapshot_fault_does_not_invalidate_source_proof():
+    """Only omitted sources can change the file evidence for this inventory."""
+    base = replace(snapshot(**_BASE), breaches=(_inputs._issue("deploy/data"),))
+    report = _static.report(make(snapshot(**_HEAD), base), "dev")
+    assert not report.breaches
 
 
 def test_a_configured_predecessor_cannot_be_used_for_a_second_entry():
@@ -443,3 +468,93 @@ def test_measurement_does_not_change_base_proof_or_erase_other_results():
     result = _static.report(make(snapshot(**_HEAD), base, base), "dev", observed)
     assert result.breaches == measured.breaches
     assert result.door_list and result.doors is None and result.bump is None
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        b"from .api import send",
+        b"from .api import send as public",
+        b"from . import api\nsend = api.send",
+        b"import demo.api\nsend = demo.api.send",
+    ],
+)
+def test_a_same_named_submodule_cannot_hide_a_reexportable_function(root):
+    """Do not presume a submodule wins over an explicit package binding."""
+    body = b"def send(x): return str(x)\n"
+    path = "src/demo/api/__init__.py"
+    package = {path: body, "src/demo/api/send.py": b"pass"}
+    base = snapshot(**package, **{PATH: root, "pyproject.toml": _LEGACY})
+    manifest = _FIRST.replace(_API.encode(), path.encode()).replace(
+        b'["api"]', b'["api", "api.send"]'
+    )
+    head = snapshot(**package, **{"pyproject.toml": manifest})
+    report = _static.report(make(head, base), "dev")
+    assert ("size.forwarder", path, "send") in {
+        (b.check, b.file, b.symbol) for b in report.breaches
+    }
+
+
+def test_a_same_named_submodule_cannot_mask_an_imported_binding():
+    """Follow a second re-export even if the package also owns that module."""
+    path = "src/demo/api/send.py"
+    package = {
+        path: b"def send(x): return str(x)\n",
+        "src/demo/api/__init__.py": b"from .send import send",
+    }
+    base = snapshot(
+        **package, **{PATH: b"from .api import send", "pyproject.toml": _LEGACY}
+    )
+    manifest = _FIRST.replace(_API.encode(), path.encode()).replace(
+        b'["api"]', b'["api"], ["api.send"]'
+    )
+    head = snapshot(**package, **{"pyproject.toml": manifest})
+    report = _static.report(make(head, base), "dev")
+    assert ("size.forwarder", path, "send") in {
+        (b.check, b.file, b.symbol) for b in report.breaches
+    }
+
+
+def test_an_initializer_subclass_can_surface_an_inherited_method():
+    """A public subclass could expose its inherited method as a public door."""
+    body = b"class Parent:\n    def go(self, x): return str(x)\n"
+    base = snapshot(
+        **{
+            PATH: b"from .api import Parent\nclass Child(Parent): pass",
+            _API: body,
+            "pyproject.toml": _LEGACY,
+        }
+    )
+    head = snapshot(**{_API: body, "pyproject.toml": _FIRST})
+    result = _static.report(make(head, base), "dev")
+    assert ("size.forwarder", "Parent.go") in {
+        (b.check, b.symbol) for b in result.breaches
+    }
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [b"[", _LEGACY + b"[tool.mcp-dispatch]\nstandard = true\n", b"tool=2\n" + _LEGACY],
+)
+def test_a_malformed_predecessor_cannot_confirm_first_adoption(manifest):
+    """Treat an unreadable prior release configuration as unknown, never absent."""
+    prior = snapshot(**(_BASE | {"pyproject.toml": manifest}))
+    data = make(snapshot(**_HEAD), snapshot(**_BASE), prior)
+    report = _static.report(data, "dev")
+    assert {(b.check, b.symbol) for b in report.breaches} >= _DEBTS
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        b"from pkgutil import extend_path\n__path__=extend_path(__path__, __name__)",
+        b"from importlib.metadata import version as v\ntry:\n    __version__=v('demo')\nexcept KeyError:\n    __version__='1'",
+        b"from __future__ import annotations",
+        b'"""Package."""\n__version__="0.1.0"',
+    ],
+)
+def test_metadata_only_roots_preserve_original_file_evidence(metadata):
+    """Common version discovery and namespace setup leave exports undeclared."""
+    base = snapshot(**(_BASE | {PATH: metadata}))
+    report = _static.report(make(snapshot(**_HEAD), base), "dev")
+    assert not report.breaches and report.doors is None
