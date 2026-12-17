@@ -79,11 +79,26 @@ def _imported(
     return owner, target
 
 
+def _shadowed(index: Index, binding: _Import) -> bool:
+    """An aliased dotted import can read an attribute rebound by a package."""
+    path = binding.target
+    while "." in path:
+        path, _, name = path.rpartition(".")
+        parent = index.get(path, {})
+        if "*" in parent or "__getattr__" in parent:
+            return True
+        if name in parent and parent[name] != binding:
+            return True
+    return False
+
+
 def _ambiguous(index: Index, binding: Binding) -> bool:
     """Private status cannot be proved through a computed binding or star."""
     if isinstance(binding, ast.Assign | ast.AnnAssign):
         return not isinstance(binding.value, ast.Constant)
     if isinstance(binding, _Import):
+        if binding.owner == binding.target and _shadowed(index, binding):
+            return True
         owner = index.get(binding.owner, {})
         return "*" in owner or "__getattr__" in owner
     return binding == ""
@@ -172,6 +187,22 @@ def _possible(root: str, source: Source, index: Index) -> Iterator[ast.stmt | No
                     yield result[2]
 
 
+def _complete_bases(node: ast.ClassDef, graph: Graph) -> bool:
+    """Missing bases may expose methods attributed to other listed files."""
+    pending = [node]
+    seen = set()
+    while pending:
+        parent = pending.pop()
+        if parent in seen:
+            continue
+        seen.add(parent)
+        bases = graph[parent].parents
+        if len(parent.bases) != len(bases):
+            return False
+        pending.extend(bases)
+    return True
+
+
 def possible_exports(
     sources: Sources, roots: frozenset[str]
 ) -> frozenset[ast.stmt] | None:
@@ -185,6 +216,8 @@ def possible_exports(
                 return None
             possible.add(node)
             if isinstance(node, ast.ClassDef):
+                if not _complete_bases(node, graph):
+                    return None
                 possible.update(child for *_, child in _members(node, graph))
     return frozenset(possible)
 

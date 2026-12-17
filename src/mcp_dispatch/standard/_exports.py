@@ -73,6 +73,27 @@ _DYNAMIC = frozenset(
 )
 
 
+def _plain_definition(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+) -> bool:
+    """Check only the parts that can execute when a definition is imported."""
+    if node.decorator_list or node.type_params:
+        return False
+    if isinstance(node, ast.ClassDef):
+        if node.keywords or not all(isinstance(base, ast.Name) for base in node.bases):
+            return False
+        return all(_plain_statement(stmt, {}) for stmt in statements(node))
+    # Defaults and annotations are evaluated at definition time on supported
+    # interpreters. The statements of a function run only when called.
+    return all(
+        isinstance(part, ast.Name | ast.Constant)
+        for root in (node.args, node.returns)
+        if root is not None
+        for part in ast.walk(root)
+        if isinstance(part, ast.expr)
+    )
+
+
 def _plain_statement(node: ast.stmt, metadata: dict[str, str]) -> bool:
     """Do not infer absence from arbitrary execution in an initializer."""
     match node:
@@ -86,7 +107,7 @@ def _plain_statement(node: ast.stmt, metadata: dict[str, str]) -> bool:
         case ast.Try() | ast.If(test=ast.Name() | ast.Constant()):
             return True  # statements() also checks all branches.
         case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
-            return not node.decorator_list
+            return _plain_definition(node)
         case ast.Assign(targets=[ast.Name()], value=ast.Constant()):
             return True
         case ast.Assign(
