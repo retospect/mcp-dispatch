@@ -1,6 +1,7 @@
 """Follow local Python bases without importing the project."""
 
 import ast
+import builtins
 from collections.abc import Mapping
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
@@ -124,7 +125,6 @@ class LocalClass:
     module: str
     name: str
     parents: tuple[ast.ClassDef, ...]
-    unresolved: tuple[tuple[ast.expr, str], ...]
 
 
 def class_graph(sources: Mapping[str, Source]) -> dict[ast.ClassDef, LocalClass]:
@@ -136,19 +136,15 @@ def class_graph(sources: Mapping[str, Source]) -> dict[ast.ClassDef, LocalClass]
             classes[key] = (node, module, name, bases)
     graph = {}
     for node, module, name, bases in classes.values():
-        resolved = tuple(_resolve(base, aliases) for base in bases)
+        resolved = (_resolve(base, aliases) for base in bases)
         parents = tuple(classes[key][0] for key in resolved if key in classes)
-        unresolved = tuple(
-            (expr, key)
-            for expr, key in zip(node.bases, resolved, strict=True)
-            if key not in classes
-        )
-        graph[node] = LocalClass(module, name, parents, unresolved)
+        graph[node] = LocalClass(module, name, parents)
     return graph
 
 
-def _rebound(tree: ast.Module, name: str) -> bool:
-    """Recognize assignments even in compound targets and match patterns."""
+def _writes(tree: ast.Module, name: str) -> int:
+    """Count even conditional imports, unpacking and pattern captures."""
+    count = 0
     for node in ast.walk(tree):
         match node:
             case (
@@ -161,19 +157,85 @@ def _rebound(tree: ast.Module, name: str) -> bool:
                 | ast.FunctionDef(name=target)
                 | ast.AsyncFunctionDef(name=target)
             ) if target == name:
-                return True
+                count += 1
+            case ast.alias() if (node.asname or node.name.partition(".")[0]) == name:
+                count += 1
+            case ast.alias(name="*"):
+                return 2
             case ast.Global(names=names) | ast.Nonlocal(names=names) if name in names:
-                return True
-    return False
+                return 2
+    return count
 
 
-def base_name(expr: ast.expr, tree: ast.Module) -> str | None:
-    """Identify a base only when no assignment can have shadowed its import."""
-    while isinstance(expr, ast.Attribute | ast.Subscript):
-        expr = expr.value
-    if isinstance(expr, ast.Name) and not _rebound(tree, expr.id):
-        return expr.id
+type _Sources = Mapping[str, Source]
+
+
+def _origin(
+    source: Source, module: str, name: str, before: int | None
+) -> ast.ClassDef | str | None:
+    """Accept just one direct declaration in effect before the class statement."""
+    writes = _writes(source.tree, name)
+    if not writes and before and isinstance(vars(builtins).get(name), type):
+        return ""
+    if writes != 1:
+        return None
+    package = (
+        module if source.file.endswith("/__init__.py") else module.rpartition(".")[0]
+    )
+    for node in source.tree.body:
+        if before and node.lineno >= before:
+            break
+        if isinstance(node, ast.ClassDef) and node.name == name:
+            return node
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            if name in (names := import_names(node, package)):
+                return names[name]
     return None
+
+
+def _parent(
+    sources: _Sources, module: str, node: ast.ClassDef, expr: ast.expr
+) -> ast.ClassDef | str | None:
+    """Follow only direct, unambiguous parents and local class re-exports."""
+    root = expr
+    while isinstance(root, ast.Attribute):
+        root = root.value
+    if not isinstance(root, ast.Name):
+        return None
+    bound = _origin(sources[module], module, root.id, node.lineno)
+    if isinstance(bound, str) and bound.partition(".")[0] not in sources:
+        return bound if bound or expr is root else None
+    if expr is not root:
+        return None
+    seen: set[str] = set()
+    while isinstance(bound, str):
+        owner, _, name = bound.rpartition(".")
+        if bound in seen or owner not in sources:
+            return None
+        seen.add(bound)
+        bound = _origin(sources[owner], owner, name, None)
+    return bound
+
+
+def complete_bases(
+    node: ast.ClassDef, graph: Mapping[ast.ClassDef, LocalClass], sources: _Sources
+) -> bool:
+    """Compare every base in the inventory graph with its prior binding."""
+    pending = [node]
+    seen = set()
+    while pending:
+        parent = pending.pop()
+        if parent in seen:
+            continue
+        seen.add(parent)
+        info = graph[parent]
+        bases = [_parent(sources, info.module, parent, b) for b in parent.bases]
+        if None in bases:
+            return False
+        if tuple(b for b in bases if isinstance(b, ast.ClassDef)) != info.parents:
+            return False
+        pending.extend(info.parents)
+    return True
 
 
 def _depths(graph: Mapping[ast.ClassDef, LocalClass]) -> dict[ast.ClassDef, int]:

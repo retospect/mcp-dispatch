@@ -1,7 +1,6 @@
 """Read the public Python and command surfaces without importing candidate code."""
 
 import ast
-import builtins
 from collections import deque
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -9,7 +8,7 @@ from types import MappingProxyType
 
 from ._door_values import assigned, class_header, row, signature, untyped
 from ._exports import export_names
-from ._inheritance import LocalClass, base_name, class_graph, import_names
+from ._inheritance import LocalClass, class_graph, complete_bases, import_names
 from ._records import Breach
 from ._source import Source, statements
 
@@ -188,51 +187,6 @@ def _possible(root: str, source: Source, index: Index) -> Iterator[ast.stmt | No
                     yield result[2]
 
 
-def _outside(
-    expr: ast.expr, reference: str, module: str, index: Index, sources: Sources
-) -> bool:
-    """An unshadowed external parent contributes no methods from listed files."""
-    name = base_name(expr, sources[module].tree)
-    names = index[module]
-    if name is None or "*" in names:
-        return False
-    if reference:
-        root = reference.partition(".")[0].partition("@")[0]
-        binding = names.get(name)
-        return (
-            bool(root)
-            and root not in index
-            and isinstance(binding, _Import)
-            and binding.owner.partition(".")[0] == root
-        )
-    return (
-        isinstance(expr, ast.Name)
-        and name not in names
-        and isinstance(vars(builtins).get(name), type)
-    )
-
-
-def _complete_bases(
-    node: ast.ClassDef, graph: Graph, index: Index, sources: Sources
-) -> bool:
-    """Missing bases may expose methods attributed to other listed files."""
-    pending = [node]
-    seen = set()
-    while pending:
-        parent = pending.pop()
-        if parent in seen:
-            continue
-        seen.add(parent)
-        info = graph[parent]
-        if not all(
-            _outside(expr, key, info.module, index, sources)
-            for expr, key in info.unresolved
-        ):
-            return False
-        pending.extend(info.parents)
-    return True
-
-
 def possible_exports(
     sources: Sources, roots: frozenset[str]
 ) -> frozenset[ast.stmt] | None:
@@ -246,7 +200,7 @@ def possible_exports(
                 return None
             possible.add(node)
             if isinstance(node, ast.ClassDef):
-                if not _complete_bases(node, graph, index, sources):
+                if not complete_bases(node, graph, sources):
                     return None
                 possible.update(child for *_, child in _members(node, graph))
     return frozenset(possible)
