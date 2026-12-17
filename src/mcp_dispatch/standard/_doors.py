@@ -198,7 +198,13 @@ def _outside(
         return False
     if reference:
         root = reference.partition(".")[0].partition("@")[0]
-        return bool(root) and root not in index and isinstance(names.get(name), _Import)
+        binding = names.get(name)
+        return (
+            bool(root)
+            and root not in index
+            and isinstance(binding, _Import)
+            and binding.owner.partition(".")[0] == root
+        )
     return (
         isinstance(expr, ast.Name)
         and name not in names
