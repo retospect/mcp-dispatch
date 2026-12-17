@@ -147,6 +147,35 @@ def class_graph(sources: Mapping[str, Source]) -> dict[ast.ClassDef, LocalClass]
     return graph
 
 
+def _rebound(tree: ast.Module, name: str) -> bool:
+    """Recognize assignments even in compound targets and match patterns."""
+    for node in ast.walk(tree):
+        match node:
+            case (
+                ast.Name(id=target, ctx=ast.Store() | ast.Del())
+                | ast.MatchMapping(rest=target)
+                | ast.MatchAs(name=target)
+                | ast.MatchStar(name=target)
+                | ast.ExceptHandler(name=target)
+                | ast.ClassDef(name=target)
+                | ast.FunctionDef(name=target)
+                | ast.AsyncFunctionDef(name=target)
+            ) if target == name:
+                return True
+            case ast.Global(names=names) | ast.Nonlocal(names=names) if name in names:
+                return True
+    return False
+
+
+def base_name(expr: ast.expr, tree: ast.Module) -> str | None:
+    """Identify a base only when no assignment can have shadowed its import."""
+    while isinstance(expr, ast.Attribute | ast.Subscript):
+        expr = expr.value
+    if isinstance(expr, ast.Name) and not _rebound(tree, expr.id):
+        return expr.id
+    return None
+
+
 def _depths(graph: Mapping[ast.ClassDef, LocalClass]) -> dict[ast.ClassDef, int]:
     order = TopologicalSorter({node: info.parents for node, info in graph.items()})
     depths: dict[ast.ClassDef, int] = {}
