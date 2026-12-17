@@ -124,6 +124,7 @@ class LocalClass:
     module: str
     name: str
     parents: tuple[ast.ClassDef, ...]
+    unresolved: tuple[tuple[ast.expr, str], ...]
 
 
 def class_graph(sources: Mapping[str, Source]) -> dict[ast.ClassDef, LocalClass]:
@@ -135,9 +136,14 @@ def class_graph(sources: Mapping[str, Source]) -> dict[ast.ClassDef, LocalClass]
             classes[key] = (node, module, name, bases)
     graph = {}
     for node, module, name, bases in classes.values():
-        resolved = (_resolve(base, aliases) for base in bases)
+        resolved = tuple(_resolve(base, aliases) for base in bases)
         parents = tuple(classes[key][0] for key in resolved if key in classes)
-        graph[node] = LocalClass(module, name, parents)
+        unresolved = tuple(
+            (expr, key)
+            for expr, key in zip(node.bases, resolved, strict=True)
+            if key not in classes
+        )
+        graph[node] = LocalClass(module, name, parents, unresolved)
     return graph
 
 

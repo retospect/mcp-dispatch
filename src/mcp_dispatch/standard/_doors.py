@@ -1,6 +1,7 @@
 """Read the public Python and command surfaces without importing candidate code."""
 
 import ast
+import builtins
 from collections import deque
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -187,7 +188,21 @@ def _possible(root: str, source: Source, index: Index) -> Iterator[ast.stmt | No
                     yield result[2]
 
 
-def _complete_bases(node: ast.ClassDef, graph: Graph) -> bool:
+def _outside(expr: ast.expr, reference: str, module: str, index: Index) -> bool:
+    """An external parent cannot contribute a member from a listed source."""
+    if reference:
+        root = reference.partition(".")[0].partition("@")[0]
+        return bool(root) and root not in index
+    names = index[module]
+    return (
+        isinstance(expr, ast.Name)
+        and expr.id not in names
+        and "*" not in names
+        and isinstance(vars(builtins).get(expr.id), type)
+    )
+
+
+def _complete_bases(node: ast.ClassDef, graph: Graph, index: Index) -> bool:
     """Missing bases may expose methods attributed to other listed files."""
     pending = [node]
     seen = set()
@@ -196,10 +211,12 @@ def _complete_bases(node: ast.ClassDef, graph: Graph) -> bool:
         if parent in seen:
             continue
         seen.add(parent)
-        bases = graph[parent].parents
-        if len(parent.bases) != len(bases):
+        info = graph[parent]
+        if not all(
+            _outside(expr, key, info.module, index) for expr, key in info.unresolved
+        ):
             return False
-        pending.extend(bases)
+        pending.extend(info.parents)
     return True
 
 
@@ -216,7 +233,7 @@ def possible_exports(
                 return None
             possible.add(node)
             if isinstance(node, ast.ClassDef):
-                if not _complete_bases(node, graph):
+                if not _complete_bases(node, graph, index):
                     return None
                 possible.update(child for *_, child in _members(node, graph))
     return frozenset(possible)
