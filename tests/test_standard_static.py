@@ -863,6 +863,12 @@ _AFTER = _SUBCLASS + b"from external import Base\n"
             + _SUBCLASS,
         ),
         (_RENAME, _BRIDGED + _SUBCLASS),
+        (_RENAME, b"from .bridge import Base as Child\n"),
+        (_RENAME + b'__all__ = ["Base"]\n', b"from .bridge import Base as Child\n"),
+        (
+            b"from .core import *\nfrom .core import Stub as Base\n",
+            _BRIDGED + _SUBCLASS,
+        ),
         (_ALTERNATIVES, _BRIDGED + _SUBCLASS),
         (_FALLBACK, _BRIDGED + _AFTER),
         (_RENAME, b"from . import bridge\nclass Child(bridge.Base): pass\n"),
@@ -921,3 +927,42 @@ def test_an_unambiguous_local_parent_preserves_unrelated_entry_credit(
         _ERRORS: b"class Base: pass\n",
     }
     assert _adopt(b"api", **package) == set()
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        b"from .api import send",
+        b"from .bridge import send",
+    ],
+)
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        b"send, spare = relay, None",
+        b"for send in [relay]: pass",
+        b"if (send := relay): pass",
+        b"match [relay]:\n    case [send]: pass",
+        b"[send] = [relay]",
+    ],
+)
+def test_an_uncertain_reexport_cannot_make_a_function_private(
+    route: bytes, mutation: bytes
+) -> None:
+    """Check all direct and indirect writes, including targets omitted by the index."""
+    path = "src/demo/core.py"
+    package = {
+        path: b"def relay(x): return str(x)\ndef stub(x): pass\n",
+        _BRIDGE: b"from .api import send\n",
+        _API: b"from .core import relay, stub as send\n" + mutation + b"\n",
+    }
+    base = snapshot(**package, **{PATH: route, "pyproject.toml": _LEGACY})
+    manifest = _FIRST.replace(_API.encode(), path.encode()).replace(
+        b'["api"]', b'["bridge"], ["api"], ["core"]'
+    )
+    head = snapshot(**package, **{"pyproject.toml": manifest})
+    report = _static.report(make(head, base), "dev")
+    assert report.doors is None
+    assert ("size.forwarder", path, "relay") in {
+        (b.check, b.file, b.symbol) for b in report.breaches
+    }
