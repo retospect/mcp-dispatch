@@ -810,3 +810,34 @@ def test_a_rebound_parent_is_not_a_proven_external_base(binding: bytes) -> None:
     assert ("size.forwarder", path, "Parent.go") in {
         (b.check, b.file, b.symbol) for b in report.breaches
     }
+
+
+@pytest.mark.parametrize("route", ["conditional", "indirect", "wildcard"])
+def test_a_guarded_parent_import_does_not_prove_a_method_was_private(
+    route: str,
+) -> None:
+    """The fallback to an external module may never have executed."""
+    path = "src/demo/core.py"
+    guarded = b"try:\n    from .core import Parent\nexcept ImportError:\n    from external import Parent\n"
+    routes = {
+        "conditional": guarded,
+        "indirect": b"from .bridge import Parent\n",
+        "wildcard": b"from external import Parent\nfrom .core import *\n",
+    }
+    package = {
+        path: b"class Parent:\n    def go(self, x): return str(x)\n",
+        _BRIDGE: guarded if route == "indirect" else b"",
+        _API: routes[route] + b"class Child(Parent): pass\n",
+    }
+    base = snapshot(
+        **package, **{PATH: b"from .api import Child", "pyproject.toml": _LEGACY}
+    )
+    manifest = _FIRST.replace(_API.encode(), path.encode()).replace(
+        b'["api"]', b'["api"], ["bridge"], ["core"]'
+    )
+    head = snapshot(**package, **{"pyproject.toml": manifest})
+    report = _static.report(make(head, base), "dev")
+    assert report.doors is None
+    assert ("size.forwarder", path, "Parent.go") in {
+        (b.check, b.file, b.symbol) for b in report.breaches
+    }
