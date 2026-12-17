@@ -841,3 +841,83 @@ def test_a_guarded_parent_import_does_not_prove_a_method_was_private(
     assert ("size.forwarder", path, "Parent.go") in {
         (b.check, b.file, b.symbol) for b in report.breaches
     }
+
+
+_ALTERNATIVES = b"try:\n    from .core import Parent as Base\nexcept ImportError:\n    from .core import Stub as Base\n"
+_FALLBACK = _ALTERNATIVES.replace(b".core import Stub as", b"external import Stub as")
+_BRIDGED = b"from .bridge import Base\n"
+_RENAME = b"from .core import Parent, Stub as Base\nBase, spare = Parent, None\n"
+_SUBCLASS = b"class Child(Base): pass\n"
+_AFTER = _SUBCLASS + b"from external import Base\n"
+
+
+@pytest.mark.parametrize(
+    ("bridge", "api"),
+    [
+        (b"", _RENAME + _SUBCLASS),
+        (b"", _ALTERNATIVES + _SUBCLASS),
+        (b"", _FALLBACK + _AFTER),
+        (
+            b"",
+            b"import sys\nif sys.version_info >= (3, 12):\n    from .core import Parent as Base\nelse:\n    from .core import Stub as Base\n"
+            + _SUBCLASS,
+        ),
+        (_RENAME, _BRIDGED + _SUBCLASS),
+        (_ALTERNATIVES, _BRIDGED + _SUBCLASS),
+        (_FALLBACK, _BRIDGED + _AFTER),
+        (_RENAME, b"from . import bridge\nclass Child(bridge.Base): pass\n"),
+        (
+            b"",
+            b"from .core import Parent\nclass Base: pass\nBase, spare = Parent, None\n"
+            + _SUBCLASS,
+        ),
+        (
+            b"",
+            b"from .core import Parent as Base\nfrom .core import Stub as Base\n"
+            + _SUBCLASS,
+        ),
+    ],
+)
+def test_a_rebound_local_parent_does_not_prove_a_method_was_private(
+    bridge: bytes, api: bytes
+) -> None:
+    """Prove the base in effect at class creation across each import hop."""
+    path = "src/demo/core.py"
+    package = {
+        path: b"class Parent:\n    def go(self, x): return str(x)\nclass Stub: pass\n",
+        _BRIDGE: bridge,
+        _API: api,
+    }
+    base = snapshot(
+        **package, **{PATH: b"from .api import Child", "pyproject.toml": _LEGACY}
+    )
+    manifest = _FIRST.replace(_API.encode(), path.encode()).replace(
+        b'["api"]', b'["api"], ["bridge"], ["core"]'
+    )
+    head = snapshot(**package, **{"pyproject.toml": manifest})
+    report = _static.report(make(head, base), "dev")
+    assert report.doors is None
+    assert ("size.forwarder", path, "Parent.go") in {
+        (b.check, b.file, b.symbol) for b in report.breaches
+    }
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        b"class Base: pass\n",
+        b"from .bridge import Base\n",
+        b"from .errors import Base\n",
+    ],
+)
+def test_an_unambiguous_local_parent_preserves_unrelated_entry_credit(
+    route: bytes,
+) -> None:
+    """A stable local parent can be proved through a direct re-export."""
+    package = {
+        PATH: b"from .another import Child\n",
+        "src/demo/another.py": route + _SUBCLASS,
+        _BRIDGE: b"from .errors import Base\n",
+        _ERRORS: b"class Base: pass\n",
+    }
+    assert _adopt(b"api", **package) == set()
