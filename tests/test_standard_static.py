@@ -727,3 +727,52 @@ def test_an_unresolved_parent_behind_a_star_or_hook_keeps_its_forwarder_blocking
     assert ("size.forwarder", path, "Parent.go") in {
         (b.check, b.file, b.symbol) for b in report.breaches
     }
+
+
+_ERRORS, _BRIDGE = "src/demo/errors.py", "src/demo/bridge.py"
+_CLASS = b"class DemoError(%s):\n    pass\n"
+_REEXPORT = {PATH: b"from .errors import DemoError\n"}
+_HOOK = {_BRIDGE: b"def __getattr__(name): return name\n"}
+_OUTSIDE: dict[str, dict[str, bytes]] = {
+    "builtin error": {PATH: _CLASS % b"Exception"},
+    "object": {PATH: _CLASS % b"object"},
+    "imported name": {PATH: b"from external import Base\n" + _CLASS % b"Base"},
+    "renamed import": {
+        PATH: b"from external import Base as Parent\n" + _CLASS % b"Parent"
+    },
+    # A dotted base is not plain in an initializer, so the root re-exports it.
+    "module alias": _REEXPORT
+    | {_ERRORS: b"import external as ext\n" + _CLASS % b"ext.Base"},
+}
+_INSIDE: dict[str, dict[str, bytes]] = {
+    "star can supply builtin": _REEXPORT
+    | {
+        _BRIDGE: b"from external import Marker as Exception\n",
+        _ERRORS: b"from .bridge import *\n" + _CLASS % b"Exception",
+    },
+    # The module rebinds a builtin name before the class statement reads it.
+    "rebound builtin": _REEXPORT
+    | {_ERRORS: b'TimeoutError = type("T", (), {})\n' + _CLASS % b"TimeoutError"},
+    # A builtin name imported from a hooked sibling is no longer the builtin.
+    "shadowed builtin": _REEXPORT
+    | _HOOK
+    | {_ERRORS: b"from .bridge import TimeoutError\n" + _CLASS % b"TimeoutError"},
+    # The alias spelling of the external case, bound inside the package.
+    "hooked alias": _REEXPORT
+    | _HOOK
+    | {_ERRORS: b"from . import bridge as ext\n" + _CLASS % b"ext.Base"},
+}
+
+
+@pytest.mark.parametrize("case", _OUTSIDE)
+def test_a_base_from_outside_the_package_keeps_first_entry_credit(case: str) -> None:
+    """A builtin or third-party parent cannot add a member from a listed file."""
+    assert _adopt(b"api", **_OUTSIDE[case]) == set()
+
+
+@pytest.mark.parametrize("case", _INSIDE)
+def test_an_unresolved_base_inside_the_package_withholds_first_entry_credit(
+    case: str,
+) -> None:
+    """A rebound builtin name or a hooked sibling may still supply a listed method."""
+    assert _adopt(b"api", **_INSIDE[case]) >= _DOORS | {("size.forwarder", "_send")}
