@@ -776,3 +776,37 @@ def test_an_unresolved_base_inside_the_package_withholds_first_entry_credit(
 ) -> None:
     """A rebound builtin name or a hooked sibling may still supply a listed method."""
     assert _adopt(b"api", **_INSIDE[case]) >= _DOORS | {("size.forwarder", "_send")}
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        b"TimeoutError, _spare = Parent, None",
+        b"for TimeoutError in [Parent]: pass",
+        b"if (TimeoutError := Parent): pass",
+        b"from external import Other as TimeoutError\nTimeoutError, _ = Parent, 0",
+        b"from external import Other as Alias\nAlias, _ = Parent, 0\nTimeoutError = Alias",
+        b"match [Parent]:\n    case [TimeoutError]: pass",
+    ],
+)
+def test_a_rebound_parent_is_not_a_proven_external_base(binding: bytes) -> None:
+    """A missing simple-name binding cannot prove the method was private."""
+    path = "src/demo/core.py"
+    package = {
+        path: b"class Parent:\n    def go(self, x): return str(x)\n",
+        _API: b"from .core import Parent\n"
+        + binding
+        + b"\nclass Child(TimeoutError): pass",
+    }
+    base = snapshot(
+        **package, **{PATH: b"from .api import Child", "pyproject.toml": _LEGACY}
+    )
+    manifest = _FIRST.replace(_API.encode(), path.encode()).replace(
+        b'["api"]', b'["api"], ["core"]'
+    )
+    head = snapshot(**package, **{"pyproject.toml": manifest})
+    report = _static.report(make(head, base), "dev")
+    assert report.doors is None
+    assert ("size.forwarder", path, "Parent.go") in {
+        (b.check, b.file, b.symbol) for b in report.breaches
+    }
