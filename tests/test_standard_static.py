@@ -621,3 +621,109 @@ def test_a_broken_path_under_an_additional_source_root_blocks_evidence(file):
     broken = replace(base, breaches=(_inputs._issue(file),))
     report = _static.report(make(snapshot(**_HEAD), broken), "dev")
     assert {(b.check, b.symbol) for b in report.breaches} >= _DEBTS
+
+
+_HELPER = b"from external import update\n"
+_UPDATE = b'update("__al" + "l__", [])'
+_IMPORT_TIME: dict[str, bytes] = {
+    # A class body statement runs once, while the package is imported.
+    "class body": b"class Hook:\n    %s\n",
+    # A class keyword is evaluated before the class object exists.
+    "class keyword": b"class Hook(metaclass=%s):\n    pass\n",
+    # A default is evaluated when the def statement runs, before any call.
+    "positional default": b"def later(x=%s):\n    return x\n",
+    # Keyword-only defaults sit in a separate field of the syntax tree.
+    "keyword-only default": b"def later(*, x=%s):\n    return x\n",
+    # A method default is evaluated inside the class body at import.
+    "method default": b"class Hook:\n    def run(self, x=%s):\n        return x\n",
+}
+_DEFINED = (
+    _HELPER
+    + b"class Hook:\n    def run(self, x=None, *, y=1):\n        return x\n"
+    + b"def later(x=None, *, y=1):\n    return x\n"
+)
+
+
+@pytest.mark.parametrize("place", _IMPORT_TIME)
+def test_import_time_execution_in_a_definition_withholds_first_entry_credit(
+    place: str,
+) -> None:
+    """A computed helper call run while importing the base root leaves doubt."""
+    root = _HELPER + _IMPORT_TIME[place] % _UPDATE
+    base = snapshot(**(_BASE | {PATH: root}))
+    report = _static.report(make(snapshot(**_HEAD), base), "dev")
+    assert {(b.check, b.symbol) for b in report.breaches} >= _DEBTS
+
+
+def test_definitions_that_run_nothing_keep_first_entry_credit() -> None:
+    """Constant defaults and uncalled bodies leave the unchanged debts provable."""
+    base = snapshot(**(_BASE | {PATH: _DEFINED}))
+    report = _static.report(make(snapshot(**_HEAD), base), "dev")
+    assert report.doors is None and not report.breaches
+
+
+def test_a_submodule_alias_can_bind_the_packages_same_named_function() -> None:
+    """The package rebinds the name to its function, which the alias may export."""
+    path = "src/demo/api/send.py"
+    package = {
+        path: b"def send(x): return str(x)\n",
+        "src/demo/api/__init__.py": b"from .send import send",
+    }
+    root = b"import demo.api.send as send"
+    base = snapshot(**package, **{PATH: root, "pyproject.toml": _LEGACY})
+    manifest = _FIRST.replace(_API.encode(), path.encode()).replace(
+        b'["api"]', b'["api"], ["api.send"]'
+    )
+    head = snapshot(**package, **{"pyproject.toml": manifest})
+    report = _static.report(make(head, base), "dev")
+    assert ("size.forwarder", path, "send") in {
+        (b.check, b.file, b.symbol) for b in report.breaches
+    }
+
+
+def test_an_unshadowed_submodule_alias_keeps_its_evidence() -> None:
+    """An empty package leaves the alias a module, so the forwarder stays proven."""
+    path = "src/demo/api/send.py"
+    package = {
+        path: b"def send(x): return str(x)\n",
+        "src/demo/api/__init__.py": b"",
+    }
+    root = b"import demo.api.send as send"
+    base = snapshot(**package, **{PATH: root, "pyproject.toml": _LEGACY})
+    manifest = _FIRST.replace(_API.encode(), path.encode()).replace(
+        b'["api"]', b'["api"], ["api.send"]'
+    )
+    head = snapshot(**package, **{"pyproject.toml": manifest})
+    report = _static.report(make(head, base), "dev")
+    found = {(b.check, b.file, b.symbol) for b in report.breaches}
+    assert ("size.forwarder", path, "send") not in found
+    assert ("legacy.stale", path, "") not in found
+
+
+@pytest.mark.parametrize(
+    "intermediate",
+    [
+        b"from .core import *",
+        b"from . import core\ndef __getattr__(name): return getattr(core, name)",
+    ],
+)
+def test_an_unresolved_parent_behind_a_star_or_hook_keeps_its_forwarder_blocking(
+    intermediate: bytes,
+) -> None:
+    """A root subclass may expose a method whose parent arrives by star or hook."""
+    path = "src/demo/core.py"
+    package = {
+        path: b"class Parent:\n    def go(self, x): return str(x)\n",
+        "src/demo/bridge.py": intermediate,
+        _API: b"from .bridge import Parent\nclass Child(Parent): pass",
+    }
+    root = b"from .api import Child"
+    base = snapshot(**package, **{PATH: root, "pyproject.toml": _LEGACY})
+    manifest = _FIRST.replace(_API.encode(), path.encode()).replace(
+        b'["api"]', b'["api"], ["bridge"], ["core"]'
+    )
+    head = snapshot(**package, **{"pyproject.toml": manifest})
+    report = _static.report(make(head, base), "dev")
+    assert ("size.forwarder", path, "Parent.go") in {
+        (b.check, b.file, b.symbol) for b in report.breaches
+    }
