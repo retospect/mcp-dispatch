@@ -8,7 +8,13 @@ from types import MappingProxyType
 
 from ._door_values import assigned, class_header, row, signature, untyped
 from ._exports import export_names
-from ._inheritance import LocalClass, class_graph, complete_bases, import_names
+from ._inheritance import (
+    LocalClass,
+    binding_counts,
+    class_graph,
+    complete_bases,
+    import_names,
+)
 from ._records import Breach
 from ._source import Source, statements
 
@@ -187,11 +193,20 @@ def _possible(root: str, source: Source, index: Index) -> Iterator[ast.stmt | No
                     yield result[2]
 
 
+def _evidence_index(module: str, source: Source) -> dict[str, Binding]:
+    """Withhold possible re-exports with unsupported or multiple bindings."""
+    names = _index(module, source)
+    for name, count in binding_counts(source.tree).items():
+        if count != 1 or name not in names:
+            names[name] = ""
+    return names
+
+
 def possible_exports(
     sources: Sources, roots: frozenset[str]
 ) -> frozenset[ast.stmt] | None:
     """Exclude uncertain forwarders without ever making them public rows."""
-    index = {name: _index(name, src) for name, src in sources.items()}
+    index = {name: _evidence_index(name, src) for name, src in sources.items()}
     graph = class_graph(sources)
     possible: set[ast.stmt] = set()
     for root in sorted(roots):

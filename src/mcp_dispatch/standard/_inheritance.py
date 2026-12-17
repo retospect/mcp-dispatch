@@ -2,6 +2,7 @@
 
 import ast
 import builtins
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
@@ -142,9 +143,9 @@ def class_graph(sources: Mapping[str, Source]) -> dict[ast.ClassDef, LocalClass]
     return graph
 
 
-def _writes(tree: ast.Module, name: str) -> int:
+def binding_counts(tree: ast.Module) -> Counter[str]:
     """Count even conditional imports, unpacking and pattern captures."""
-    count = 0
+    counts: Counter[str] = Counter()
     for node in ast.walk(tree):
         match node:
             case (
@@ -156,15 +157,13 @@ def _writes(tree: ast.Module, name: str) -> int:
                 | ast.ClassDef(name=target)
                 | ast.FunctionDef(name=target)
                 | ast.AsyncFunctionDef(name=target)
-            ) if target == name:
-                count += 1
-            case ast.alias() if (node.asname or node.name.partition(".")[0]) == name:
-                count += 1
-            case ast.alias(name="*"):
-                return 2
-            case ast.Global(names=names) | ast.Nonlocal(names=names) if name in names:
-                return 2
-    return count
+            ) if target:
+                counts[target] += 1
+            case ast.alias():
+                counts[node.asname or node.name.partition(".")[0]] += 1
+            case ast.Global(names=names) | ast.Nonlocal(names=names):
+                counts.update(names)
+    return counts
 
 
 type _Sources = Mapping[str, Source]
@@ -174,7 +173,10 @@ def _origin(
     source: Source, module: str, name: str, before: int | None
 ) -> ast.ClassDef | str | None:
     """Accept just one direct declaration in effect before the class statement."""
-    writes = _writes(source.tree, name)
+    names_written = binding_counts(source.tree)
+    if names_written["*"]:
+        return None
+    writes = names_written[name]
     if not writes and before and isinstance(vars(builtins).get(name), type):
         return ""
     if writes != 1:
