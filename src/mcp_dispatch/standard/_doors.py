@@ -8,7 +8,13 @@ from types import MappingProxyType
 
 from ._door_values import assigned, class_header, row, signature, untyped
 from ._exports import export_names
-from ._inheritance import LocalClass, class_graph, import_names
+from ._inheritance import (
+    LocalClass,
+    binding_counts,
+    class_graph,
+    complete_bases,
+    import_names,
+)
 from ._records import Breach
 from ._source import Source, statements
 
@@ -66,26 +72,60 @@ def _index(module: str, source: Source) -> dict[str, Binding]:
     return names
 
 
+def _imported(
+    index: Index, binding: _Import, module: str, name: str
+) -> tuple[str, str] | str:
+    """Distinguish a module import from an explicit package re-export."""
+    if binding.owner.split(".")[0] not in index:
+        return f"from {binding.owner}"
+    owner, _, target = binding.target.rpartition(".")
+    explicit = target in index.get(owner, {}) and (owner, target) != (module, name)
+    if binding.target in index and (binding.target == binding.owner or not explicit):
+        return "module"
+    return owner, target
+
+
+def _shadowed(index: Index, binding: _Import) -> bool:
+    """An aliased dotted import can read an attribute rebound by a package."""
+    path = binding.target
+    while "." in path:
+        path, _, name = path.rpartition(".")
+        parent = index.get(path, {})
+        if "*" in parent or "__getattr__" in parent:
+            return True
+        if name in parent and parent[name] != binding:
+            return True
+    return False
+
+
+def _ambiguous(index: Index, binding: Binding) -> bool:
+    """Private status cannot be proved through a computed binding or star."""
+    if isinstance(binding, ast.Assign | ast.AnnAssign):
+        return not isinstance(binding.value, ast.Constant)
+    if isinstance(binding, _Import):
+        if binding.owner == binding.target and _shadowed(index, binding):
+            return True
+        owner = index.get(binding.owner, {})
+        return "*" in owner or "__getattr__" in owner
+    return binding == ""
+
+
 def _lookup(
-    index: Index, module: str, name: str
+    index: Index, module: str, name: str, *, possible: _Import | None = None
 ) -> tuple[str, str, ast.stmt | str] | None:
     seen = set()
-    while (module, name) not in seen:
+    binding = possible if possible is not None else index.get(module, {}).get(name)
+    while binding is not None and (module, name) not in seen:
         seen.add((module, name))
-        binding = index.get(module, {}).get(name)
-        if binding is None:
+        if possible is not None and _ambiguous(index, binding):
             return None
         if not isinstance(binding, _Import):
             return module, name, binding
-        if binding.owner.split(".")[0] not in index:
-            return module, name, f"from {binding.owner}"
-        owner, _, target = binding.target.rpartition(".")
-        explicit = target in index.get(owner, {}) and (owner, target) != (module, name)
-        if binding.target in index and (
-            binding.target == binding.owner or not explicit
-        ):
-            return module, name, "module"
-        module, name = owner, target
+        ref = _imported(index, binding, module, name)
+        if isinstance(ref, str):
+            return module, name, ref
+        module, name = ref
+        binding = index.get(module, {}).get(name)
     return None
 
 
@@ -137,6 +177,48 @@ def _members(
                 and (not name.startswith("_") or name == "__init__")
             ):
                 yield name, info.module, f"{info.name}.{name}", child
+
+
+def _possible(root: str, source: Source, index: Index) -> Iterator[ast.stmt | None]:
+    """Consider even bindings inside branches of an undeclared initializer."""
+    for stmt in statements(source.tree):
+        for name, binding in _bindings(stmt, root):
+            if isinstance(binding, ast.stmt):
+                yield binding
+            elif isinstance(binding, _Import):
+                result = _lookup(index, root, name, possible=binding)
+                if result is None:
+                    yield None
+                elif isinstance(result[2], ast.stmt):
+                    yield result[2]
+
+
+def _evidence_index(module: str, source: Source) -> dict[str, Binding]:
+    """Withhold possible re-exports with unsupported or multiple bindings."""
+    names = _index(module, source)
+    for name, count in binding_counts(source.tree).items():
+        if count != 1 or name not in names:
+            names[name] = ""
+    return names
+
+
+def possible_exports(
+    sources: Sources, roots: frozenset[str]
+) -> frozenset[ast.stmt] | None:
+    """Exclude uncertain forwarders without ever making them public rows."""
+    index = {name: _evidence_index(name, src) for name, src in sources.items()}
+    graph = class_graph(sources)
+    possible: set[ast.stmt] = set()
+    for root in sorted(roots):
+        for node in _possible(root, sources[root], index):
+            if node is None:
+                return None
+            possible.add(node)
+            if isinstance(node, ast.ClassDef):
+                if not complete_bases(node, graph, sources):
+                    return None
+                possible.update(child for *_, child in _members(node, graph))
+    return frozenset(possible)
 
 
 def _value(node: ast.stmt | str, method: bool) -> str:

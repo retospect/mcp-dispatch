@@ -8,11 +8,12 @@ from types import MappingProxyType
 from typing import Any
 
 from . import _doors, _form, _legacy
+from ._exports import undeclared
 from ._inputs import Snapshot
 from ._layers import layers
 from ._owners import Layout, assign, normalized, strings
 from ._records import Breach
-from ._size import _counts
+from ._size import _counts, sizes
 from ._source import Source, definitions
 
 
@@ -266,6 +267,85 @@ def read(snapshot: Snapshot, *, prior_release: bool = False) -> Tree:
         MappingProxyType(skipped),
         MappingProxyType(counts),
     )
+
+
+def unconfigured(tree: Tree) -> bool:
+    """Missing configuration is different from a missing or unreadable project."""
+    data = tree.snapshot.files.get("pyproject.toml")
+    if data is None or tree.form.standard is not None:
+        return False
+    try:
+        tool = tomllib.loads(data.decode()).get("tool", {})
+    except (ValueError, RecursionError):
+        return False
+    dispatch = tool.get("mcp-dispatch", {}) if isinstance(tool, dict) else None
+    return isinstance(dispatch, dict) and "standard" not in dispatch
+
+
+def _original(tree: Tree) -> bool:
+    if tree.snapshot.revision is None or not unconfigured(tree):
+        return False
+    if tree.inventory.rows is not None or not tree.inventory.breaches:
+        return False
+    roots = set(tree.roots) | {"src"}
+    if tree.snapshot.breaches:
+        data = tomllib.loads(tree.snapshot.files["pyproject.toml"].decode())
+        folders = _setting(data, "tool.setuptools.packages.find.where")
+        if strings(folders):
+            roots.update(p for f in folders if (p := normalized(f)))
+    return not any(
+        issue.file == root
+        or issue.file.startswith(root + "/")
+        or root.startswith(issue.file + "/")
+        for issue in tree.snapshot.breaches
+        for root in roots
+    )
+
+
+def _missing_lists(tree: Tree) -> frozenset[str]:
+    omitted = frozenset(
+        root
+        for root in tree.roots
+        if (source := tree.sources.get(root.rsplit("/", 1)[-1])) is not None
+        and source.file == f"{root}/__init__.py"
+        and undeclared(source)
+    )
+    missing = {f"{root}/__init__.py" for root in omitted}
+    for fault in tree.inventory.breaches:
+        if fault.check != "doors.literal" or fault.file not in missing:
+            return frozenset()
+    return omitted
+
+
+def entry_evidence(base: Tree, head: Tree) -> list[Breach]:
+    """Read only prior file findings, never rows for either comparison."""
+    if not head.legacy.files or head.inventory.rows is None or not _original(base):
+        return []
+    omitted = _missing_lists(base)
+    if not omitted:
+        return []
+    # Keep every original source, literal export and project entry. Relax
+    # only the requirement that the affected roots provide a list.
+    declared = _inventory(base.form, base.roots - omitted, base.sources, "", {})
+    if declared.rows is None:
+        return []
+    paths = {
+        path
+        for path in head.legacy.files
+        if path in head.counts and head.counts[path] <= base.counts.get(path, 0)
+    }
+    names = frozenset(root.rsplit("/", 1)[-1] for root in omitted)
+    possible = _doors.possible_exports(base.sources, names)
+    if possible is None:
+        return []
+    issues = [b for b in declared.breaches if b.file in paths]
+    for name, source in base.sources.items():
+        if source.file in paths and name not in names:
+            public = declared.public[name] | possible
+            issues.extend(
+                b for b in sizes(source, public) if b.check == "size.forwarder"
+            )
+    return issues
 
 
 def docstrings(tree: Tree, changed: Mapping[str, frozenset[int]]) -> list[Breach]:

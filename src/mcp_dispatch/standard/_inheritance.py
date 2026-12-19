@@ -1,6 +1,8 @@
 """Follow local Python bases without importing the project."""
 
 import ast
+import builtins
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
@@ -139,6 +141,103 @@ def class_graph(sources: Mapping[str, Source]) -> dict[ast.ClassDef, LocalClass]
         parents = tuple(classes[key][0] for key in resolved if key in classes)
         graph[node] = LocalClass(module, name, parents)
     return graph
+
+
+def binding_counts(tree: ast.Module) -> Counter[str]:
+    """Count even conditional imports, unpacking and pattern captures."""
+    counts: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        match node:
+            case (
+                ast.Name(id=target, ctx=ast.Store() | ast.Del())
+                | ast.MatchMapping(rest=target)
+                | ast.MatchAs(name=target)
+                | ast.MatchStar(name=target)
+                | ast.ExceptHandler(name=target)
+                | ast.ClassDef(name=target)
+                | ast.FunctionDef(name=target)
+                | ast.AsyncFunctionDef(name=target)
+            ) if target:
+                counts[target] += 1
+            case ast.alias():
+                counts[node.asname or node.name.partition(".")[0]] += 1
+            case ast.Global(names=names) | ast.Nonlocal(names=names):
+                counts.update(names)
+    return counts
+
+
+type _Sources = Mapping[str, Source]
+
+
+def _origin(
+    source: Source, module: str, name: str, before: int | None
+) -> ast.ClassDef | str | None:
+    """Accept just one direct declaration in effect before the class statement."""
+    names_written = binding_counts(source.tree)
+    if names_written["*"]:
+        return None
+    writes = names_written[name]
+    if not writes and before and isinstance(vars(builtins).get(name), type):
+        return ""
+    if writes != 1:
+        return None
+    package = (
+        module if source.file.endswith("/__init__.py") else module.rpartition(".")[0]
+    )
+    for node in source.tree.body:
+        if before and node.lineno >= before:
+            break
+        if isinstance(node, ast.ClassDef) and node.name == name:
+            return node
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            if name in (names := import_names(node, package)):
+                return names[name]
+    return None
+
+
+def _parent(
+    sources: _Sources, module: str, node: ast.ClassDef, expr: ast.expr
+) -> ast.ClassDef | str | None:
+    """Follow only direct, unambiguous parents and local class re-exports."""
+    root = expr
+    while isinstance(root, ast.Attribute):
+        root = root.value
+    if not isinstance(root, ast.Name):
+        return None
+    bound = _origin(sources[module], module, root.id, node.lineno)
+    if isinstance(bound, str) and bound.partition(".")[0] not in sources:
+        return bound if bound or expr is root else None
+    if expr is not root:
+        return None
+    seen: set[str] = set()
+    while isinstance(bound, str):
+        owner, _, name = bound.rpartition(".")
+        if bound in seen or owner not in sources:
+            return None
+        seen.add(bound)
+        bound = _origin(sources[owner], owner, name, None)
+    return bound
+
+
+def complete_bases(
+    node: ast.ClassDef, graph: Mapping[ast.ClassDef, LocalClass], sources: _Sources
+) -> bool:
+    """Compare every base in the inventory graph with its prior binding."""
+    pending = [node]
+    seen = set()
+    while pending:
+        parent = pending.pop()
+        if parent in seen:
+            continue
+        seen.add(parent)
+        info = graph[parent]
+        bases = [_parent(sources, info.module, parent, b) for b in parent.bases]
+        if None in bases:
+            return False
+        if tuple(b for b in bases if isinstance(b, ast.ClassDef)) != info.parents:
+            return False
+        pending.extend(info.parents)
+    return True
 
 
 def _depths(graph: Mapping[ast.ClassDef, LocalClass]) -> dict[ast.ClassDef, int]:

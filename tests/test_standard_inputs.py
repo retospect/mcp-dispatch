@@ -7,7 +7,10 @@ from pathlib import Path
 
 import pytest
 
+from mcp_dispatch.standard import run
 from mcp_dispatch.standard._inputs import release, snapshot
+from tests.test_standard_static import MANIFEST
+from tests.test_standard_static import snapshot as example
 
 pytestmark = pytest.mark.contract
 
@@ -261,3 +264,86 @@ def test_a_gitlink_cannot_masquerade_as_a_regular_package_input(repo: Path) -> N
     assert view.tracked == {"vendor"}
     assert view.files == {}
     assert [(b.check, b.file) for b in view.breaches] == [("form.layout", "vendor")]
+
+
+_ROOT, _API = "src/demo/__init__.py", "src/demo/api.py"
+_BARE, _LITERAL = b"current = 1\n", b'__all__ = ["current"]\ncurrent = 1\n'
+_BODY = b"""__all__ = ["fetch"]
+def fetch(key):
+    return key.strip()
+def _relay(key):
+    return fetch(key)
+class Plugin:
+    pass
+raise AssertionError("Static checks must never run the application")
+"""
+_OLD = MANIFEST.split(b"[tool.mcp-dispatch.standard]")[0] + (
+    b'[project.entry-points."demo.plugins"]\nentry="demo.api:Plugin"\n'
+)
+_ADOPT = b'[tool.mcp-dispatch.standard]\nlayers=[["api"]]\nlegacy.files=["src/demo/api.py"]\n'
+_DEFECTS = {
+    ("doors.documented", _API, "Plugin"),
+    ("doors.documented", _API, "fetch"),
+    ("doors.typed", _API, "fetch"),
+    ("size.forwarder", _API, "_relay"),
+}
+_UNUSED = _DEFECTS | {("legacy.stale", _API, "")}
+
+
+def _adopt(repo: Path, root: bytes = _BARE, exports: bytes = b'["fetch"]') -> None:
+    """Tag a pre-standard release on old, then adopt the standard on main."""
+    api = _BODY.replace(b'["fetch"]', exports)
+    old = dict(example().files) | {"pyproject.toml": _OLD, _ROOT: root, _API: api}
+    new = {"pyproject.toml": _OLD + _ADOPT, _ROOT: _LITERAL, _API: _BODY}
+    commit(repo)
+    for label, files in (("old", old), ("adopted", new)):
+        for name, data in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_bytes(data)
+        commit(repo)
+        git(repo, "branch", label)
+    git(repo, "tag", "v1.0.0", "old")
+
+
+@pytest.mark.parametrize(
+    ("root", "exports", "visible"),
+    [
+        (_BARE, b'["fetch"]', set()),
+        (_BARE, b"[]", {d for d in _DEFECTS if d[2] == "fetch"}),
+        (b"__all__ = names()\n", b'["fetch"]', _UNUSED),
+        (_BARE, b'["fetch", "gone"]', _UNUSED),
+    ],
+    ids=["proven", "new-export", "dynamic-root", "unresolved-name"],
+)
+def test_first_adoption_exempts_only_defects_proven_by_the_original_bytes(
+    repo: Path, root: bytes, exports: bytes, visible: set[tuple[str, str, str]]
+) -> None:
+    """A missing root list hides no proven evidence and creates no verdict."""
+    _adopt(repo, root, exports)
+    report = run(repo, "old", measured=False)
+    assert {(b.check, b.file, b.symbol) for b in report.breaches} == visible
+    assert report.base == git(repo, "rev-parse", "old")
+    assert report.door_list and report.doors is None and report.bump is None
+    reasons = {row["check"]: row["reason"] for row in report.skipped}
+    assert reasons["report.doors"] == reasons["form.bump"] == f"unreadable {_ROOT}"
+
+
+def test_a_literal_base_root_still_compares_doors_and_release(repo: Path) -> None:
+    """A complete original inventory already matches and compares."""
+    _adopt(repo, _LITERAL)
+    report = run(repo, "old", measured=False)
+    assert report.breaches == ()
+    assert report.doors == {"added": (), "removed": (), "changed": ()}
+    assert report.bump == "none"
+
+
+def test_evidence_comes_only_from_the_revision_that_was_chosen(repo: Path) -> None:
+    """An earlier or unknown base is never swapped for the tagged old branch."""
+    _adopt(repo)
+    report = run(repo, "old~1", measured=False)
+    expected = _UNUSED | {("legacy.grew", _API, "")}
+    assert {(b.check, b.file, b.symbol) for b in report.breaches} == expected
+    assert report.base == git(repo, "rev-parse", "old~1")
+    assert report.doors is None and report.bump is None
+    with pytest.raises(ValueError, match="known Git commit"):
+        run(repo, "absent", measured=False)

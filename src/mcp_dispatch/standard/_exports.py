@@ -3,7 +3,7 @@
 import ast
 
 from ._records import Breach
-from ._source import Source
+from ._source import Source, statements
 
 _MUTATORS = frozenset(
     {
@@ -50,6 +50,98 @@ def _writes(node: ast.stmt) -> bool:
                 return True
         pending.extend(ast.iter_child_nodes(part))
     return False
+
+
+_DYNAMIC = frozenset(
+    {
+        "__all__",
+        "__dict__",
+        "__getattr__",
+        "__setattr__",
+        "__delattr__",
+        "__class__",
+        "f_globals",
+        "__dir__",
+        "globals",
+        "locals",
+        "vars",
+        "setattr",
+        "delattr",
+        "exec",
+        "eval",
+    }
+)
+
+
+def _plain_definition(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+) -> bool:
+    """Check only the parts that can execute when a definition is imported."""
+    if node.decorator_list or node.type_params:
+        return False
+    if isinstance(node, ast.ClassDef):
+        if node.keywords or not all(isinstance(base, ast.Name) for base in node.bases):
+            return False
+        return all(_plain_statement(stmt, {}) for stmt in statements(node))
+    # Defaults and annotations are evaluated at definition time on supported
+    # interpreters. The statements of a function run only when called.
+    return all(
+        isinstance(part, ast.Name | ast.Constant)
+        for root in (node.args, node.returns)
+        if root is not None
+        for part in ast.walk(root)
+        if isinstance(part, ast.expr)
+    )
+
+
+def _plain_statement(node: ast.stmt, metadata: dict[str, str]) -> bool:
+    """Do not infer absence from arbitrary execution in an initializer."""
+    match node:
+        case (
+            ast.Expr(value=ast.Constant())
+            | ast.Pass()
+            | ast.Import()
+            | ast.ImportFrom()
+        ):
+            return True
+        case ast.Try() | ast.If(test=ast.Name() | ast.Constant()):
+            return True  # statements() also checks all branches.
+        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+            return _plain_definition(node)
+        case ast.Assign(targets=[ast.Name()], value=ast.Constant()):
+            return True
+        case ast.Assign(
+            targets=[ast.Name(id=target)],
+            value=ast.Call(func=ast.Name(id=func), args=args, keywords=[]),
+        ):
+            return metadata.get(func) == target and all(
+                isinstance(arg, ast.Constant | ast.Name) for arg in args
+            )
+        case _:
+            return False
+
+
+def undeclared(source: Source) -> bool:
+    """Require absence even in attribute, keyword, alias and pattern fields."""
+    known = {
+        ("importlib.metadata", "version"): "__version__",
+        ("pkgutil", "extend_path"): "__path__",
+    }
+    metadata = {
+        item.asname or item.name: target
+        for stmt in source.tree.body
+        if isinstance(stmt, ast.ImportFrom) and not stmt.level
+        for item in stmt.names
+        if (target := known.get((stmt.module or "", item.name)))
+    }
+    if not all(_plain_statement(stmt, metadata) for stmt in statements(source.tree)):
+        return False
+    return not any(
+        isinstance(node, ast.Global)
+        or (isinstance(node, ast.alias) and node.name == "*")
+        or any(isinstance(v, str) and v in _DYNAMIC for _, v in ast.iter_fields(node))
+        for node in ast.walk(source.tree)
+    )
 
 
 def _literal(node: ast.stmt) -> tuple[str, ...] | None:

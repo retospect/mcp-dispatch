@@ -2,11 +2,12 @@
 
 A plugin author needs :class:`Plugin`, :func:`action`, :func:`searches`, the
 names of the tools and :class:`DispatchError`. A host needs :class:`Dispatch`,
-and :mod:`calltext` to write a call into a text or to read one out of it.
+:mod:`calltext` to write a call into a text or to read one out of it, and
+:mod:`toon` to serialise flat tabular records for an assistant.
 An assistant that builds on this starts with the guide: ``mcp-dispatch guide``.
 """
 
-from mcp_dispatch import calltext
+from mcp_dispatch import calltext, toon
 from mcp_dispatch._execution import Host, Outcome
 from mcp_dispatch._file_plugin import PackageFileHit, package_file_plugin
 from mcp_dispatch._package_files import FileDirectory, PackageFiles
@@ -34,7 +35,7 @@ from mcp_dispatch.tags import (
     standard_tools,
 )
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 
 __all__ = [
     "BAD_INPUT",
@@ -69,4 +70,5 @@ __all__ = [
     "package_file_plugin",
     "searches",
     "standard_tools",
+    "toon",
 ]
