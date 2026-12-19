@@ -35,6 +35,7 @@ src/mcp_dispatch/
   _skill_meaning.py   the model, which the process owns, and the bars measured for it
   docs.py        Google docstrings read into their parts
   calltext.py    a call as text, `<tool> <one JSON object>`: render, a strict parse of one call, find every call in a text with its span; the one place the form is written and read
+  toon.py        TOON tabular serialiser and deserialiser (`dump`, `load`, `escape_cell`, `unescape_cell`) for flat homogeneous records
   lenient.py     JSON sent as text, read with repairs
   dispatch.py    Dispatch: a host in a few lines (tools, plugins, the initial message, the server)
   mcp_tools.py   the tools as an MCP server shows them (`register` and the annotations need the extra `mcp`; the schemas do not)

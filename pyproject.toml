@@ -146,7 +146,7 @@ layers = [
     ["_help", "_skill_files"],
     ["_batch", "_guide", "_package_files"],
     ["_init", "_resources", "_reflection", "calltext", "index"],
-    ["_baseline", "_guides", "_request", "_scaffold", "_skill_meaning", "_tags", "docs", "errors", "lenient", "tables", "trials"],
+    ["_baseline", "_guides", "_request", "_scaffold", "_skill_meaning", "_tags", "docs", "errors", "lenient", "tables", "toon", "trials"],
     ["standard"],
     ["standard._controller"],
     ["standard._mutation"],
@@ -195,6 +195,7 @@ sources = [
     "src/mcp_dispatch/skills.py",
     "src/mcp_dispatch/tables.py",
     "src/mcp_dispatch/tags.py",
+    "src/mcp_dispatch/toon.py",
 ]
 tests = [
     "tests/__init__.py",
@@ -225,6 +226,7 @@ tests = [
     "tests/test_skills.py",
     "tests/test_standard.py",
     "tests/test_tables.py",
+    "tests/test_toon.py",
     "tests/test_transports.py",
     "tests/test_typed_requests.py",
     "tests/test_workflow_identity.py",
