@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0 (19 Dec 2026)
+
+- **`mcp_dispatch.toon`** (standard library only): flat homogeneous-rows TOON serialiser and deserialiser (`dump`, `load`, `escape_cell`, `unescape_cell`) with braced `{...}` headers, visible cell-breaker escapes, and best-effort round-tripping. Exported at the package root alongside `calltext`.
+- Harden first-entry standard recovery: resolve imports consistently, prove parent bindings across full local import chains, and withhold entry credit for ambiguous or indirect re-exports.
+
 ## 1.1.1 (14 Dec 2026)
 
 - Compare pre-standard release tags whose package initializer contains only a docstring and a literal version assignment. New packages still need explicit exports.
