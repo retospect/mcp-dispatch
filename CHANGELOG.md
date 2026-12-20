@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 (20 Dec 2026)
+
+- Route bare handle and URI reads through registered get actions, including mixed lists. Resolve canonical paths before policy checks. Share visited neighbors within the authorized request.
+
 ## 1.2.0 (19 Dec 2026)
 
 - **`mcp_dispatch.toon`** (standard library only): flat homogeneous-rows TOON serialiser and deserialiser (`dump`, `load`, `escape_cell`, `unescape_cell`) with braced `{...}` headers, visible cell-breaker escapes, and best-effort round-tripping. Exported at the package root alongside `calltext`.

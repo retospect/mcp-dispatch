@@ -6,7 +6,6 @@ import inspect as inspect
 from collections.abc import Callable as Callable
 from collections.abc import Iterator, Mapping, Sequence
 from contextvars import ContextVar
-from copy import copy
 from dataclasses import dataclass, field
 from functools import partial
 from importlib.metadata import entry_points
@@ -29,7 +28,9 @@ from mcp_dispatch import calltext as calltext
 from mcp_dispatch import lenient as lenient
 from mcp_dispatch import tables as tables
 from mcp_dispatch._batch import Batch as Batch
+from mcp_dispatch._batch import current_get as current_get
 from mcp_dispatch._batch import failed as failed
+from mcp_dispatch._batch import get_scope as get_scope
 from mcp_dispatch._batch import label as label
 from mcp_dispatch._batch import repaired as repaired
 from mcp_dispatch._batch import report as report
@@ -79,6 +80,8 @@ class Plugin:
     registry: Registry
     #: the modules whose tagged functions are this package's actions
     modules: Sequence[ModuleType] = ()
+    get_codes: Sequence[str] = ()
+    get_schemes: Sequence[str] = ()
     package_files: PackageFiles | None = None
 
     @staticmethod
@@ -217,6 +220,7 @@ class Registry:
         self._skill_search = _SkillSearch(self.index)
         self.skill_problems: list[str] = []
         self.tools, self.read_tool = _registration.tools(tools, search)
+        self._routes = _batch.GetRoutes()
         self._packages: dict[str, Package] = {}
         self._skills: dict[str, Skill] = {}
         self._entries = _registration.EntryPoints()
@@ -277,6 +281,10 @@ class Registry:
             name, directory, self.tools, self._skills, self.skill_problems
         )
         _registration.resources(self.files, name, plugin_cls, directory)
+        if plugin.get_codes or plugin.get_schemes:
+            if "get" not in actions or actions["get"].tool != "get":
+                raise ValueError("Declare a get action to register get prefixes")
+            self._routes.add(name, plugin.get_codes, plugin.get_schemes)
         self._packages[name] = package
         self._skills.update({skill.name: skill for skill in found})
         self._skill_search.keep(self._skills.values())
@@ -372,65 +380,40 @@ class Registry:
 
     # ---------------------------------------------------------------- the call
 
+    resolve_alias: Callable[[str], str | None] | None = None
+
+    def register_get(
+        self, kind: str, *, codes: Sequence[str] = (), schemes: Sequence[str] = ()
+    ) -> None:
+        """Register numeric handle prefixes or schemes without a trailing colon."""
+        if kind not in self.names():
+            raise ValueError("Register the package before its get prefixes")
+        self._routes.add(kind, codes, schemes)
+
+    def route_get(
+        self,
+        item: Mapping[str, Any],
+        *,
+        resolve: Callable[[str], str | None] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return ordered scalar get calls. A host may supply alias ownership."""
+        if "path" not in item and "id" in item:
+            self._load_all()
+        return self._routes.route(item, resolve or self.resolve_alias)
+
     def batch(self, arguments: Mapping[str, Any], tool: str = "") -> Batch | None:
-        """The calls of ``{"calls": [...]}``, each to be resolved as if it had
-        come alone; ``None`` when the arguments are one call. The list, or a
-        call in it, may come as JSON text. ``tool`` is the tool they came on:
-        a refusal shows the form of that tool's calls (a search has no path)."""
-        if CALLS_KEY not in arguments:
-            return None
-        return _batch.parse_batch(arguments, tool)
+        """Expand explicit batches and mixed get reads in request order."""
+        return _batch.batch(self.route_get, arguments, tool)
 
     def resolve(self, tool: str, arguments: Mapping[str, Any]) -> Help | Bound:
         """What a call on ``tool`` asks for: help, or a checked call to run."""
-        args = dict(arguments)
+        args = _batch.canonical(self.route_get, tool, arguments)
         target = _binding.route(self, tool, args)
         if target is None:
-            return self._resolve_search(args)
+            return _binding.resolve_search(self, args)
         if isinstance(target, Help):
             return target
         return self.bind(target, args)
-
-    def _resolve_search(self, args: dict[str, Any]) -> Bound:
-        """The one search: to the package that finds the kind ``t``, or,
-        without ``t``, to every package whose search takes these arguments."""
-        searchers = self.searchers()
-        kind = args.get(KIND_KEY)
-        if kind is None:
-            if not searchers:
-                raise DispatchError(NOT_FOUND, "nothing installed here can be searched")
-            bound, refusal = [], None
-            for action in searchers:
-                try:
-                    bound.append(self.bind_search(action, args))
-                except DispatchError as exc:
-                    refusal = refusal or exc
-            bound = self._unasked_skills(bound, args.get("q"))
-            if not bound and refusal is not None:
-                raise refusal
-        else:
-            chosen = _binding.for_kind(self, kind, args, searchers)
-            bound = [self.bind_search(action, args) for action in chosen]
-        if len(bound) == 1:
-            return bound[0]
-        # Share the first operation without repeating validation or lookup.
-        first = copy(bound[0])
-        object.__setattr__(first, "others", tuple(bound[1:]))
-        repairs = tuple(r for one in bound for r in one.repairs)
-        object.__setattr__(first, "repairs", repairs)
-        return first
-
-    def _unasked_skills(self, bound: list[Bound], q: Any) -> list[Bound]:
-        """Word-only hosts can choose the answering packages during binding.
-        Matching by meaning waits until the bound search actually runs."""
-        skills = [b for b in bound if b.action.package == self.builtin_skills]
-        if len(bound) == 1 or not skills or not self._skill_search.words_only:
-            return bound
-        if not self._skill_search.matches(
-            self.skills.values(), q if isinstance(q, str) else "", beside=True
-        )[0]:
-            return [b for b in bound if b.action.package != self.builtin_skills]
-        return bound
 
     def bind_search(self, action: Action, args: Mapping[str, Any]) -> Bound:
         """``t`` chose the package; it is passed on only to a search that

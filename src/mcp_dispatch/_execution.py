@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from mcp_dispatch._scope import scoped
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError
-from mcp_dispatch.registry import Bound, Help, Registry, repaired
+from mcp_dispatch.registry import Bound, Help, Registry, get_scope, repaired
 
 log = logging.getLogger("mcp_dispatch")
 
@@ -195,7 +195,13 @@ def execute(
         return [failure] * count
     prepared = [_prepare(view, tool, item) for item in items]
     plan = [_authorize(item, host) for item in prepared]
-    results = _execute(plan, host)
+    foci = [
+        str(p.params["id"])
+        for p in plan
+        if tool == "get" and isinstance(p, Bound) and "id" in p.params
+    ]
+    with get_scope(foci):
+        results = _execute(plan, host)
     if batch:
         results[0] = _note(results[0], batch.repairs)
     return results

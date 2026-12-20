@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -122,3 +125,135 @@ label.__module__ = "mcp_dispatch.registry"
 report.__module__ = "mcp_dispatch.registry"
 failed.__module__ = "mcp_dispatch.registry"
 repaired.__module__ = "mcp_dispatch.registry"
+
+
+class GetRoutes:
+    """Resolve unqualified read identifiers before checking any path permissions."""
+
+    def __init__(self) -> None:
+        self.codes: dict[str, str] = {}
+        self.schemes: dict[str, str] = {}
+
+    def add(self, kind: str, codes: Sequence[str], schemes: Sequence[str]) -> None:
+        entries = [(self.codes, codes), (self.schemes, schemes)]
+        for table, names in entries:
+            if isinstance(names, str):
+                raise ValueError("Supply codes and schemes as sequences of names")
+            for name in names:
+                if not re.fullmatch(r"[a-z][a-z0-9+._-]*", name):
+                    raise ValueError(f"Invalid get prefix {name!r} for {kind}")
+                if table.get(name, kind) != kind:
+                    raise ValueError(f"Duplicate get prefix {name!r} for {kind}")
+        for table, names in entries:
+            table.update(dict.fromkeys(names, kind))
+
+    def resolve(self, value: str) -> str | None:
+        scheme, colon, rest = value.partition(":")
+        if colon:
+            return self.schemes.get(scheme.lower()) if rest else None
+        prefix = max(
+            (
+                code
+                for code in self.codes
+                if value.startswith(code) and re.fullmatch("[0-9]+", value[len(code) :])
+            ),
+            key=len,
+            default=None,
+        )
+
+        return self.codes[prefix] if prefix else None
+
+    def route(
+        self, item: Mapping[str, Any], resolve: Callable[[str], str | None] | None
+    ) -> list[dict[str, Any]]:
+        if "path" in item or "kind" in item or "id" not in item:
+            return [dict(item)]
+        ids = item["id"]
+        values = ids if isinstance(ids, list) else [ids]
+        hint = 'get {"path":"?"}'
+        if not values or len(values) > MAX_CALLS:
+            raise DispatchError(BAD_INPUT, f"Pass 1 to {MAX_CALLS} ids", hint=hint)
+        calls = []
+        for value in values:
+            if type(value) not in (str, int) or not str(value).strip():
+                raise DispatchError(BAD_INPUT, "Pass a handle or alias", hint=hint)
+            handle = str(value)
+            kind = self.resolve(handle)
+            if kind is None and resolve is not None:
+                kind = resolve(handle)
+            if not kind:
+                raise DispatchError(
+                    BAD_INPUT, "Unknown id. Supply its explicit get path", hint=hint
+                )
+            calls.append({**item, "id": value, "path": f"{kind}/get"})
+        return calls
+
+
+def batch(
+    route: Callable[[Mapping[str, Any]], list[dict[str, Any]]],
+    arguments: Mapping[str, Any],
+    tool: str = "",
+) -> Batch | None:
+    """The calls of ``{"calls": [...]}``, each to be resolved as if it had
+    come alone; ``None`` when the arguments are one call. The list, or a
+    call in it, may come as JSON text. ``tool`` is the tool they came on:
+    a refusal shows the form of that tool's calls (a search has no path)."""
+    batch = parse_batch(arguments, tool) if CALLS_KEY in arguments else None
+    if tool != "get":
+        return batch
+    items = batch.calls if batch else [arguments]
+    if not any("path" not in i and "kind" not in i and "id" in i for i in items):
+        return batch
+    calls: list[Mapping[str, Any]] = [call for item in items for call in route(item)]
+    if len(calls) > MAX_CALLS:
+        raise DispatchError(
+            BAD_INPUT,
+            f"Send at most {MAX_CALLS} ids in one call",
+            hint="use smaller lists",
+        )
+    return Batch(calls, batch.repairs if batch else ())
+
+
+def canonical(
+    route: Callable[[Mapping[str, Any]], list[dict[str, Any]]],
+    tool: str,
+    arguments: Mapping[str, Any],
+) -> dict[str, Any]:
+    args = dict(arguments)
+    if tool == "get" and "path" not in args and "id" in args:
+        routed = route(args)
+        if len(routed) != 1:
+            raise DispatchError(
+                BAD_INPUT,
+                "Resolve each id through Registry.batch",
+                hint="use Dispatch.execute",
+            )
+        args = routed[0]
+    return args
+
+
+@dataclass
+class GetScope:
+    """Only authorized requests share visited neighbors, never successive calls."""
+
+    foci: frozenset[str]
+    visited: set[str]
+
+
+_current: ContextVar[GetScope | None] = ContextVar("current_get", default=None)
+
+
+@contextmanager
+def get_scope(foci: Sequence[str]) -> Iterator[GetScope]:
+    """Hosts with custom execution install this scope after authorization."""
+    state = GetScope(frozenset(foci), set())
+    token = _current.set(state)
+    try:
+        yield state
+    finally:
+        _current.reset(token)
+
+
+def current_get() -> GetScope | None:
+    """The authorized foci and visited neighbors for this request, if any."""
+    return _current.get()
