@@ -35,13 +35,24 @@ def _decision(index: int, result: Outcome) -> str:
     return " ".join(fields)
 
 
-def _shorten(text: str, limit: int) -> str:
+def _shorten(text: str, limit: int, *, read_index: int | None) -> str:
     data = text.encode("utf-8", "replace")
     if len(data) <= limit:
         return data.decode()
     if limit < 3:
         return ""
-    return data[: limit - 3].decode("utf-8", "ignore") + "…"
+    prefix = ""
+    if read_index is not None:
+        hint = (
+            "Request this read separately."
+            if len(data) <= _DISPLAY_BYTES
+            else "Request a smaller result."
+        )
+        notice = f"[Incomplete read {read_index}. {hint}]\n"
+        if len(notice.encode()) + 3 <= limit:
+            prefix = notice
+    available = limit - len(prefix.encode()) - 3
+    return prefix + data[:available].decode("utf-8", "ignore") + "…"
 
 
 def render(results: list[Outcome]) -> Display:
@@ -53,11 +64,18 @@ def render(results: list[Outcome]) -> Display:
     ]
     reserved = sum(len(d.encode()) + bool(d) for d in decisions)
     left = max(0, _DISPLAY_BYTES - reserved - 2 * (len(results) - 1))
+    payloads = [_payload(result.payload) for result in results]
+    sizes = [len(text.encode("utf-8", "replace")) for text, _ in payloads]
+    # Give short replies just what they need before sharing the rest. The
+    # order of calls must not cut off a reply when the whole batch fits.
+    for i, index in enumerate(sorted(range(len(sizes)), key=sizes.__getitem__)):
+        sizes[index] = min(sizes[index], left // (len(sizes) - i))
+        left -= sizes[index]
     items, parts = [], []
     for i, (decision, result) in enumerate(zip(decisions, results, strict=True)):
-        text, payload = _payload(result.payload)
-        shown = _shorten(text, left // (len(results) - i))
-        left -= len(shown.encode())
+        text, payload = payloads[i]
+        read_index = i + 1 if many and result.status == "read" else None
+        shown = _shorten(text, sizes[i], read_index=read_index)
         fields = (decision, shown) if many else (shown, decision)
         parts.append("\n".join(filter(None, fields)))
         items.append(
