@@ -142,7 +142,7 @@ def test_static_input_needs_no_repository_and_is_immutable(tmp_path: Path) -> No
     (tmp_path / "sub" / "data").write_bytes(b"edited")
     assert view.files == {"sub/data": b"original"}
     assert view.tracked is view.revision is None
-    assert release(tmp_path) is None
+    assert release(tmp_path).previous is None
     with pytest.raises(TypeError):
         view.files["sub/data"] = b"changed"
     with pytest.raises(FrozenInstanceError):
@@ -156,7 +156,7 @@ def test_static_input_needs_no_repository_and_is_immutable(tmp_path: Path) -> No
 def test_unborn_repository_and_bad_revisions_are_distinct(repo: Path) -> None:
     """An empty tree is a valid current input but it has no HEAD or release."""
     assert snapshot(repo).tracked == frozenset()
-    assert release(repo) is None
+    assert release(repo).previous is None
     commit(repo)
     for rev in ("nonexistent", "--help", "--verify", "HEAD^{tree}", ""):
         with pytest.raises(ValueError):
@@ -225,7 +225,7 @@ def test_release_is_the_highest_prior_ancestral_version(repo: Path) -> None:
     git(repo, "tag", "v8.0.0-alpha")
     commit(repo)
     git(repo, "tag", "v3.0.0")
-    assert release(repo) == ("2.10.0", best)
+    assert release(repo).previous == ("2.10.0", best)
     assert snapshot(repo, "v2.10.0").revision == best
 
 
@@ -233,9 +233,129 @@ def test_a_tag_on_the_initial_commit_is_not_its_own_predecessor(repo: Path) -> N
     """There is no release baseline at the very first candidate."""
     revision = commit_revision(repo)
     git(repo, "tag", "v1.0.0")
-    assert release(repo) is None
+    assert release(repo).previous is None
     (repo / "new.py").write_bytes(b"added")
-    assert release(repo) == ("1.0.0", revision)
+    assert release(repo).previous == ("1.0.0", revision)
+
+
+def project(folder: Path, name: str, version: str) -> Path:
+    folder.mkdir(exist_ok=True)
+    meta = folder / "pyproject.toml"
+    meta.write_text(f'[project]\nname = "{name}"\nversion = "{version}"\n')
+    return meta
+
+
+def test_nested_release_retains_root_tags_as_separate_evidence(repo: Path) -> None:
+    """A first nested release can coexist with complete root release history."""
+    project(repo, "Root_Pkg", "8.0.0")
+    first = commit_revision(repo)
+    git(repo, "tag", "v8.0.0")
+    child = repo / "a folder"
+    project(child, "child", "1.0.0")
+    published = commit_revision(repo)
+    git(repo, "tag", "-a", "v1.0.0", "-m", "child")
+    history = release(child)
+    assert history.previous is None and history.uncertain is None
+    assert history.excluded == (("v8.0.0", first, "root-pkg"),)
+    assert release(repo).previous == ("8.0.0", first)
+    project(repo, "Root_Pkg", "9.0.0")
+    last = commit_revision(repo)
+    git(repo, "tag", "v9.0.0")
+    project(child, "child", "1.1.0")
+    commit(repo)
+    from mcp_dispatch.standard import _static
+
+    data = _static.compare(child, None)
+    evidence = _static.release_inputs(data)
+    assert evidence["tag"] == "v1.0.0"
+    assert evidence["revision"] == published
+    assert evidence["excluded_distribution_tags"] == (
+        ("v9.0.0", last, "root-pkg"),
+        ("v8.0.0", first, "root-pkg"),
+    )
+    assert release(repo).previous == ("9.0.0", last)
+
+
+def test_a_higher_nested_version_is_not_a_root_predecessor(repo: Path) -> None:
+    """The root also needs its own release, even with multiple distributions."""
+    project(repo, "root", "1.0.0")
+    first = commit_revision(repo)
+    git(repo, "tag", "v1.0.0")
+    child = repo / "sub"
+    project(child, "Child.Pkg", "9.0.0")
+    published = commit_revision(repo)
+    git(repo, "tag", "v9.0.0")
+    project(repo, "root", "1.1.0")
+    commit(repo)
+    history = release(repo)
+    assert history.excluded == (("v9.0.0", published, "child-pkg"),)
+    assert history.previous == ("1.0.0", first)
+    assert release(child).previous == ("9.0.0", published)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "root moved",
+        "different path",
+        "different project",
+        "ambiguous",
+        "same version",
+        "uncommitted rename",
+        "missing",
+        "symlink",
+        "bad toml",
+        "bad name",
+        "version mismatch",
+        "short version",
+        "dynamic",
+        "missing version",
+        "wrong type",
+    ],
+)
+def test_an_uncertain_owner_never_discards_the_prior_tag(repo: Path, case: str) -> None:
+    """Do not infer a first release from missing, ambiguous or moved metadata."""
+    child = repo / "sub"
+    meta = project(repo, "root", "8.0.0")
+    if case == "root moved":
+        project(repo, "Child_Pkg", "8.0.0")
+    if case == "different path":
+        project(repo / "earlier", "Child.Pkg", "0.5.0")
+    if case == "different project":
+        project(child, "other", "0.5.0")
+    if case == "ambiguous":
+        project(repo / "other", "other", "8.0.0")
+    if case == "same version":
+        project(child, "child-pkg", "8.0.0")
+    if case == "missing":
+        meta.unlink()
+    if case == "symlink":
+        project(repo / "link", "third", "2.0.0").unlink()
+        (repo / "link/pyproject.toml").symlink_to("../pyproject.toml")
+    if case == "bad toml":
+        meta.write_bytes(b"\xff")
+    if case == "bad name":
+        project(repo, "bad name", "8.0.0")
+    if case == "version mismatch":
+        project(repo, "root", "9.0.0")
+    if case == "short version":
+        project(repo, "root", "8.0")
+    if case == "dynamic":
+        meta.write_text(meta.read_text() + 'dynamic=["version"]\n')
+    if case == "missing version":
+        meta.write_text('[project]\nname="root"\n')
+    if case == "wrong type":
+        meta.write_text('[project]\nname=42\nversion="8.0.0"\n')
+    old = commit_revision(repo)
+    git(repo, "tag", "v8.0.0")
+    project(repo, "root", "9.0.0")
+    project(child, "child-pkg", "1.0.0")
+    commit(repo)
+    if case == "uncommitted rename":
+        project(child, "renamed", "1.0.0")
+    history = release(child)
+    assert history.previous == ("8.0.0", old)
+    assert history.uncertain == ("v8.0.0", old) and not history.excluded
 
 
 def test_unstaged_file_directory_swaps_are_additions_and_deletions(repo: Path) -> None:

@@ -76,3 +76,13 @@ The CLI in the dispatch unit uses `mcp_dispatch.tooling` and supplies the defaul
 ## Earlier design work
 
 See `docs/services.md` for the service proposal and the Git history of `AGENTS.md` for earlier porting notes. Verify limitations against current code and tests.
+
+## Release history review, 24 December 2026 UTC
+
+The `topic/catpath-release-history` branch is a tooling companion for CATPATH in the `catpath` repository. The viewer lives in `viewer/` and shares the engine's Git history. Its release preparation commit is `de609e4c53db917b3c47756e6377db71e06765f5`. The Dispatch base is `feat/unified-get` at `733b7ef04e78d5048cdc79c165322f495e6fd5bf`.
+
+Run the setup and checks above with the search model cached. For the package comparison, add `--base 733b7ef04e78d5048cdc79c165322f495e6fd5bf`. The built wheel passed all 1,693 tests and nine package scenarios. Ruff, formatting and mypy passed. The focused Git cases are in `tests/test_standard_inputs.py`.
+
+The checker excludes a tag only if a different distribution uniquely owns the version in the tagged tree. The report lists each excluded tag examined before choosing a predecessor. Ambiguous ownership keeps the existing comparison and records `uncertain_tag`. Dynamic metadata, moved projects and shared versions can still require manual review. A first release needs an independent worker decision.
+
+This topic awaits framework review. It adds no runtime dependency, setting, role, secret or migration. Do not publish a second wheel under the existing distribution version. The framework owner chooses the release version and promotes the checker. No further decision is needed from Reto on the CATPATH first-release status.
