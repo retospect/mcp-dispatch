@@ -35,7 +35,7 @@ from mcp_dispatch.tags import (
     standard_tools,
 )
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 __all__ = [
     "BAD_INPUT",

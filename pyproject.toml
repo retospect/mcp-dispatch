@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-dispatch"
-version = "1.3.0"
+version = "1.4.0"
 description = "A few MCP tools with paths behind them: plugins publish actions and skills, help comes from signatures and docstrings, and a check keeps what an assistant reads in order."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -146,7 +146,7 @@ layers = [
     ["_help", "_skill_files"],
     ["_batch", "_guide", "_package_files"],
     ["_init", "_resources", "_reflection", "calltext", "index"],
-    ["_baseline", "_guides", "_request", "_scaffold", "_skill_meaning", "_tags", "docs", "errors", "lenient", "tables", "toon", "trials"],
+    ["_baseline", "_guides", "_request", "_scaffold", "_skill_meaning", "_tags", "capabilities", "docs", "errors", "lenient", "tables", "toon", "trials"],
     ["standard"],
     ["standard._controller"],
     ["standard._mutation"],
@@ -182,6 +182,7 @@ sources = [
     "src/mcp_dispatch/_tags.py",
     "src/mcp_dispatch/_workflows.py",
     "src/mcp_dispatch/calltext.py",
+    "src/mcp_dispatch/capabilities.py",
     "src/mcp_dispatch/check.py",
     "src/mcp_dispatch/cli.py",
     "src/mcp_dispatch/command.py",
@@ -203,6 +204,7 @@ tests = [
     "tests/helpers.py",
     "tests/shelf_functions.py",
     "tests/test_calltext.py",
+    "tests/test_capabilities.py",
     "tests/test_check.py",
     "tests/test_cli.py",
     "tests/test_command.py",
@@ -231,7 +233,7 @@ tests = [
     "tests/test_typed_requests.py",
     "tests/test_workflow_identity.py",
 ]
-exports = ["mcp_dispatch", "mcp_dispatch.check"]
+exports = ["mcp_dispatch", "mcp_dispatch.capabilities", "mcp_dispatch.check"]
 requires = ["tooling"]
 
 [tool.mcp-dispatch.standard.units.tooling]

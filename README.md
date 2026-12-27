@@ -61,6 +61,40 @@ dispatch.server("bookshelf").run()
 
 Install with `pip install "mcp-dispatch[mcp]"` for a host, `pip install mcp-dispatch` for a plugin.
 
+## Run a one-off function or submit it to a host
+
+Declare a synchronous function in a module such as `tasks.py`. Give it one
+positional argument and return a JSON object.
+
+```python
+from mcp_dispatch.capabilities import capability
+
+@capability("books.count")
+def count(payload: dict) -> dict:
+    return {"count": len(payload["titles"])}
+```
+
+The host chooses which modules to inspect. Discovery reads their own
+declarations, skips imports and rejects duplicate names.
+
+```python
+import tasks
+from mcp_dispatch.capabilities import discover
+
+task = discover(tasks)["books.count"]
+payload = {"titles": ["Dune"]}
+assert task.run(payload) == {"count": 1}
+
+# The host supplies submit(name, payload) and returns a JSON receipt.
+receipt = task.send(payload, submit)
+```
+
+Both paths copy the payload and reply through UTF-8 JSON. Use dictionaries
+with string keys, lists, strings, finite numbers, booleans and `None`.
+Invalid inputs fail before the call. A bad receipt can arrive after the host
+has accepted work, so check the job before retrying. The host owns
+authorization, scheduling and storage. The library never retries a call.
+
 ## Package defaults in 1.1
 
 Plugins can ship templates and reference text in a read-only directory. An opted-in host exposes `get {"path":"package-file/get"}` to list them. Give `id` a package to narrow the list or a full name such as `almanac/templates/calendar.json` to open a file.
