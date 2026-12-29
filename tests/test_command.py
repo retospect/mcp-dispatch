@@ -4,6 +4,7 @@ same tools, paths and arguments as over MCP."""
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -456,6 +457,77 @@ def test_each_help_request_and_batch_uses_one_scoped_host(host, capsys):
     )
     assert code == 0 and text.count("[error:NotFound] payload") == 2
     assert host.LOG == ["factory"] * 4 + ["shelf/show"] * 2
+
+
+def test_a_large_first_reply_stays_whole_when_the_batch_fits():
+    """Keep the same complete UTF-8 reply at either end of a batch."""
+    from mcp_dispatch import _render
+
+    recipe = json.dumps({"notes": "界" * 1700}, ensure_ascii=False)
+    batch = [Outcome("read", recipe)] + [Outcome("read", {"n": i}) for i in range(6)]
+    for results in (batch, batch[::-1]):
+        shown = _render.render(results)
+        assert shown.success
+        assert [item["payload"] for item in shown.items] == [r.payload for r in results]
+        assert recipe in shown.text and len(shown.text.encode()) <= 24_000
+
+
+def test_an_oversized_batch_shares_space_left_by_shorter_replies(monkeypatch):
+    """Let every call use the space released by the short replies."""
+    from mcp_dispatch import _render
+
+    monkeypatch.setattr(_render, "_DISPLAY_BYTES", 900)
+    short = Outcome("read", "a" * 30)
+    regular = Outcome("read", "b" * 300)
+    long = Outcome("read", "c" * 1000)
+    for batch in (
+        [regular, long, short],
+        [short, regular, long],
+        [long, short, regular],
+    ):
+        shown = _render.render(batch)
+        assert len(shown.text.encode()) <= 900
+        assert shown.items[batch.index(regular)]["payload"] == regular.payload
+        clipped = shown.items[batch.index(long)]["payload"]
+        assert (
+            clipped.startswith(
+                f"[Incomplete read {batch.index(long) + 1}. Request a smaller result.]"
+            )
+            and len(clipped) > 400
+        )
+
+
+def test_large_reads_explain_how_to_recover_without_recommending_another_write():
+    """Distinguish a repeatable read from the receipt of a completed write."""
+    from mcp_dispatch import _render
+
+    reads = [Outcome("read", "界" * 4500), Outcome("read", "Ω" * 6500)]
+    saved = Outcome("committed", "c" * 13000, receipt="kept")
+    shown = _render.render([*reads, saved])
+    assert shown.success and len(shown.text.encode()) <= 24_000
+    assert shown.text.count("Request this read separately.") == 2
+    assert "�" not in shown.text
+    for i, (read, item) in enumerate(zip(reads, shown.items[:2], strict=True), 1):
+        assert item["payload"].startswith(
+            f"[Incomplete read {i}. Request this read separately.]"
+        )
+        assert item["payload"].endswith("…")
+        assert _render.render([read]).text == read.payload
+    assert shown.items[2]["payload"].endswith("…")
+    assert shown.items[2]["receipt"] == "kept"
+
+
+def test_a_recovery_hint_must_fit_together_with_the_ellipsis():
+    """Include the full notice only when the byte budget permits it."""
+    from mcp_dispatch import _render
+
+    text = "界" * 100
+    notice = "[Incomplete read 1. Request this read separately.]\n"
+    limit = len((notice + "…").encode())
+    assert _render._shorten(text, limit, read_index=1) == notice + "…"
+    short = _render._shorten(text, limit - 1, read_index=1)
+    assert short.startswith("界") and short.endswith("…")
+    assert len(short.encode()) < limit
 
 
 def test_a_short_display_preserves_order_receipts_and_retry_advice(monkeypatch):

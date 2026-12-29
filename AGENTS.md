@@ -73,6 +73,22 @@ Read `docs/upgrading.md` before changing the host or call contract. The CLI and 
 
 The CLI in the dispatch unit uses `mcp_dispatch.tooling` and supplies the default plugin group. Tooling loads `mcp_dispatch.standard` only for measured checks. Each has its own source and test ownership in `pyproject.toml`. Trials remain independent. They all ship in one wheel.
 
+## SE companion change, 24 December 2026
+
+Branch `topic/me8893523-batch` is based on Melchior's `feat/unified-get`
+at `733b7ef04e78d5048cdc79c165322f495e6fd5bf`. It shares the existing
+display budget among batch replies and identifies truncated reads. Long
+replies can still need projection or pagination. Write receipts keep
+their original retry policy. There are no settings, migrations or secrets.
+Run the checks above and compare with the base using
+`mcp-dispatch check package --base 733b7ef04e78d5048cdc79c165322f495e6fd5bf`
+with `FASTEMBED_CACHE_PATH` pointing to the existing local skill model
+and the checker installed non-editably. All 1,680 tests, Ruff, mypy
+and the package check with nine scenarios passed on this branch.
+The framework maintainer owns integration. SE and PCB also run on the
+unmodified base. See the private handoff for package commits. No open
+decision for Reto on this topic.
+
 ## Earlier design work
 
 See `docs/services.md` for the service proposal and the Git history of `AGENTS.md` for earlier porting notes. Verify limitations against current code and tests.
