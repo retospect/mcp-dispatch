@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0 (27 Dec 2026)
+
+- Declare one-off functions with `mcp_dispatch.capabilities.capability` and discover them by name in a module. Run a function locally or send its payload to a host with the same JSON checks.
+
 ## 1.3.0 (20 Dec 2026)
 
 - Route bare handle and URI reads through registered get actions, including mixed lists. Resolve canonical paths before policy checks. Share visited neighbors within the authorized request.
