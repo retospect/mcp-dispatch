@@ -170,30 +170,37 @@ class MemoryIndex:
     def _closest(
         self, q: str, things: dict[Key, _Thing]
     ) -> dict[Key, tuple[int, float]] | None:
-        cur = meaning.generation()
-        if self._generation != cur:
-            for thing in self._things.values():
-                thing.vectors.clear()
-            self._generation = cur
-        pending = [
-            (t, p)
-            for t in things.values()
-            for p in sorted(t.texts)
-            if p not in t.vectors
-        ]
-        emb = meaning.embedded([t.texts[p] for t, p in pending], q)
-        if emb is None:
-            return None
-        vectors, query = emb
-        for (thing, piece), vector in zip(pending, vectors, strict=True):
-            thing.vectors[piece] = vector
-        return {
-            k: max(
-                ((p, sumprod(query, t.vectors[p])) for p in sorted(t.vectors)),
-                key=lambda x: x[1],
-            )
-            for k, t in things.items()
-        }
+        for _ in range(3):
+            cur = meaning.generation()
+            if self._generation != cur:
+                for thing in self._things.values():
+                    thing.vectors.clear()
+                self._generation = cur
+            pending = [
+                (t, p)
+                for t in things.values()
+                for p in sorted(t.texts)
+                if p not in t.vectors
+            ]
+            snap = meaning.embedded_snapshot([t.texts[p] for t, p in pending], q)
+            if snap is None:
+                return None
+            vectors, query, gen = snap
+            if gen != cur:
+                for thing in self._things.values():
+                    thing.vectors.clear()
+                self._generation = None
+                continue
+            for (thing, piece), vector in zip(pending, vectors, strict=True):
+                thing.vectors[piece] = vector
+            return {
+                k: max(
+                    ((p, sumprod(query, t.vectors[p])) for p in sorted(t.vectors)),
+                    key=lambda x: x[1],
+                )
+                for k, t in things.items()
+            }
+        return None
 
 
 def _word_score(asked: set[str], ref: str, thing: _Thing) -> int:

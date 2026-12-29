@@ -107,8 +107,10 @@ def reset_meaning() -> None:
         _runtime.retry_at, _runtime.generation = 0.0, _runtime.generation + 1
 
 
-def embedded(texts: list[str], q: str) -> tuple[list[list[float]], list[float]] | None:
-    """Vectors of ``texts`` and ``q``, or None while the model is unavailable."""
+def embedded_snapshot(
+    texts: list[str], q: str
+) -> tuple[list[list[float]], list[float], tuple[int, int]] | None:
+    """Vectors of ``texts``, ``q``, and active generation under one lock."""
     with _runtime.lock:
         if monotonic() < _runtime.retry_at:
             return None
@@ -116,7 +118,16 @@ def embedded(texts: list[str], q: str) -> tuple[list[list[float]], list[float]] 
             _runtime.embed = _runtime.embed or _load()
             vectors = _runtime.embed(texts) if texts else []
             (query,) = _runtime.embed([_QUERY + q])
+            gen = (id(_runtime), _runtime.generation)
         except Exception:
-            _runtime.embed, _runtime.retry_at = None, monotonic() + _RETRY_SECONDS
+            _runtime.embed = None
+            _runtime.retry_at = monotonic() + _RETRY_SECONDS
+            _runtime.generation += 1
             return None
-    return vectors, query
+    return vectors, query, gen
+
+
+def embedded(texts: list[str], q: str) -> tuple[list[list[float]], list[float]] | None:
+    """Vectors of ``texts`` and ``q``, or None while the model is unavailable."""
+    snap = embedded_snapshot(texts, q)
+    return None if snap is None else (snap[0], snap[1])
