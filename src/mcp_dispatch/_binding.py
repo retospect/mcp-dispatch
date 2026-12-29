@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from copy import copy
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from pydantic import BaseModel, ValidationError
 
 from mcp_dispatch import calltext, lenient
-from mcp_dispatch._guide import Skill
+from mcp_dispatch._guide import Skill, _SkillSearch
 from mcp_dispatch._help import several_kinds
 from mcp_dispatch._reflection import (
     CALL,
@@ -276,3 +277,66 @@ def handed(action: Action, call: Any) -> list[Any]:
                 hint=NO_REPAIR,
             ) from None
     return handed
+
+
+class _Bound(Protocol):
+    @property
+    def action(self) -> Action: ...
+
+    @property
+    def repairs(self) -> tuple[str, ...]: ...
+
+
+class _SearchRegistry[B](_Catalogue, Protocol):
+    _skill_search: _SkillSearch
+
+    def searchers(self) -> list[Action]: ...
+
+    def bind_search(self, action: Action, args: Mapping[str, Any]) -> B: ...
+
+
+def resolve_search[Bound: _Bound](
+    self: _SearchRegistry[Bound], args: dict[str, Any]
+) -> Bound:
+    """The one search: to the package that finds the kind ``t``, or,
+    without ``t``, to every package whose search takes these arguments."""
+    searchers = self.searchers()
+    kind = args.get(KIND_KEY)
+    if kind is None:
+        if not searchers:
+            raise DispatchError(NOT_FOUND, "nothing installed here can be searched")
+        bound, refusal = [], None
+        for action in searchers:
+            try:
+                bound.append(self.bind_search(action, args))
+            except DispatchError as exc:
+                refusal = refusal or exc
+        bound = _unasked_skills(self, bound, args.get("q"))
+        if not bound and refusal is not None:
+            raise refusal
+    else:
+        chosen = for_kind(self, kind, args, searchers)
+        bound = [self.bind_search(action, args) for action in chosen]
+    if len(bound) == 1:
+        return bound[0]
+    # Share the first operation without repeating validation or lookup.
+    first = copy(bound[0])
+    object.__setattr__(first, "others", tuple(bound[1:]))
+    repairs = tuple(r for one in bound for r in one.repairs)
+    object.__setattr__(first, "repairs", repairs)
+    return first
+
+
+def _unasked_skills[Bound: _Bound](
+    self: _SearchRegistry[Bound], bound: list[Bound], q: Any
+) -> list[Bound]:
+    """Word-only hosts can choose the answering packages during binding.
+    Matching by meaning waits until the bound search actually runs."""
+    skills = [b for b in bound if b.action.package == self.builtin_skills]
+    if len(bound) == 1 or not skills or not self._skill_search.words_only:
+        return bound
+    if not self._skill_search.matches(
+        self.skills.values(), q if isinstance(q, str) else "", beside=True
+    )[0]:
+        return [b for b in bound if b.action.package != self.builtin_skills]
+    return bound

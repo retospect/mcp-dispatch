@@ -168,6 +168,13 @@ class Scope(Registry):
         self._seen.add(package.name)
         if view.actions or view.search:
             self._packages[package.name] = view
+            if "get" in view.actions:
+                routes = self._source._routes
+                self._routes.add(
+                    package.name,
+                    [k for k, v in routes.codes.items() if v == package.name],
+                    [k for k, v in routes.schemes.items() if v == package.name],
+                )
 
     def _show_guide(self, skill: Skill) -> bool:
         if self.read_tool not in self.tools:

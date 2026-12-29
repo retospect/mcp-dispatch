@@ -1642,3 +1642,50 @@ def test_an_entry_point_whose_name_another_class_has_taken_stops_the_start(insta
     installed(Point("skill", Flipper))
     with pytest.raises(PluginError, match="package 'skill' is registered already"):
         Registry().load_entry_points("anything")
+
+
+def test_mixed_get_routes_schemes_aliases_and_handles_before_policy():
+    from mcp_dispatch import Dispatch, Host, Outcome
+
+    class Notes(Plugin):
+        get_codes: tuple[str, ...] = ("nt",)
+        get_schemes = ("ref",)
+
+        @action(GET)
+        def get(self, call: Any, *, id: str) -> str:
+            return id
+
+    class Other(Notes):
+        get_codes = ()
+        get_schemes = ("other",)
+
+    app = Dispatch(builtin_skills=False)
+    app.add("note", Notes)
+    app.add("other", Other)
+    r = app.registry
+    assert r.route_get({"id": "nickname"}, resolve=lambda _: "note") == [
+        {"path": "note/get", "id": "nickname"}
+    ]
+    seen = []
+
+    def authorize(bound: Bound) -> None:
+        seen.append((bound.action.path, bound.params["id"]))
+        if bound.action.path == "other/get":
+            raise DispatchError("Denied", "No")
+
+    host = Host(
+        lambda tool, path: True,
+        authorize,
+        lambda bound: Outcome("read", bound.run(None)),
+    )
+    results = app.execute(GET, {"id": ["nt2", "other:s", "ref:topic"]}, host=host)
+    assert [o.status for o in results] == ["read", "refused", "read"]
+    assert seen == [
+        ("note/get", "nt2"),
+        ("other/get", "other:s"),
+        ("note/get", "ref:topic"),
+    ]
+    with pytest.raises(ValueError, match="Duplicate"):
+        r.register_get("other", codes=["nt"])
+    with pytest.raises(DispatchError):
+        r.route_get({"id": ["not-known"]})
