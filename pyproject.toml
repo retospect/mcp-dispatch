@@ -163,7 +163,6 @@ layers = [
 [tool.mcp-dispatch.standard.units.dispatch]
 sources = [
     "src/mcp_dispatch/__init__.py",
-    "src/mcp_dispatch/__main__.py",
     "src/mcp_dispatch/_action_checks.py",
     "src/mcp_dispatch/_batch.py",
     "src/mcp_dispatch/_binding.py",
@@ -185,7 +184,6 @@ sources = [
     "src/mcp_dispatch/_tags.py",
     "src/mcp_dispatch/_workflows.py",
     "src/mcp_dispatch/check.py",
-    "src/mcp_dispatch/cli.py",
     "src/mcp_dispatch/command.py",
     "src/mcp_dispatch/dispatch.py",
     "src/mcp_dispatch/errors.py",
@@ -200,7 +198,6 @@ tests = [
     "tests/helpers.py",
     "tests/shelf_functions.py",
     "tests/test_check.py",
-    "tests/test_cli.py",
     "tests/test_command.py",
     "tests/test_dispatch.py",
     "tests/test_doc_limit.py",
@@ -223,8 +220,17 @@ tests = [
     "tests/test_typed_requests.py",
     "tests/test_workflow_identity.py",
 ]
-exports = ["mcp_dispatch", "mcp_dispatch.check"]
-requires = ["formats", "index", "tooling"]
+exports = ["mcp_dispatch", "mcp_dispatch.check", "mcp_dispatch.command"]
+requires = ["formats", "index"]
+
+[tool.mcp-dispatch.standard.units.cli]
+sources = [
+    "src/mcp_dispatch/__main__.py",
+    "src/mcp_dispatch/cli.py",
+]
+tests = ["tests/test_cli.py"]
+exports = ["mcp_dispatch.cli"]
+requires = ["dispatch", "tooling"]
 
 [tool.mcp-dispatch.standard.units.formats]
 sources = [

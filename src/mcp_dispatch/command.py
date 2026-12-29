@@ -10,8 +10,11 @@ from typing import Any
 
 from mcp_dispatch._execution import Host, Outcome, execute, local_host
 from mcp_dispatch._render import render
+from mcp_dispatch._scope import scoped
 from mcp_dispatch.errors import BAD_INPUT, DispatchError
 from mcp_dispatch.registry import PATH_KEY, Bound, Registry
+
+__all__ = ["answer", "arguments", "help_text", "outcome", "render"]
 
 #: what a host does with one checked call: it answers with its text
 Run = Callable[[Bound], str]
@@ -119,3 +122,16 @@ def answer(
 ) -> str:
     """The rendered decisions and payloads of a single request."""
     return outcome(registry, tool, arguments, run, host=host)[0]
+
+
+def help_text(
+    registry: Registry,
+    path: str,
+    *,
+    host: Host,
+    exact: bool = False,
+    width: int = 100,
+) -> str:
+    """Render scoped help text for ``path`` in exact or terminal form."""
+    view = scoped(registry, host.visible)
+    return view.help(path) if exact else view.terminal_help(path, width)

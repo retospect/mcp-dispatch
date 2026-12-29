@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from mcp_dispatch import check, cli
+from mcp_dispatch import check
 from mcp_dispatch._execution import Outcome
 from mcp_dispatch._scenarios import Case, Key, Make, _inventory, observe
 from mcp_dispatch.dispatch import Dispatch
@@ -72,6 +72,18 @@ def _entries(selection: Mapping[str, Any]) -> list[EntryPoint]:
     return points
 
 
+def _load_host(host: str) -> Dispatch:
+    module, _, name = host.partition(":")
+    if not module or not name:
+        raise ValueError(f'host is "<module>:<name>"; got {host!r}')
+    found = getattr(importlib.import_module(module), name)
+    if not isinstance(found, Dispatch) and callable(found):
+        found = found()
+    if not isinstance(found, Dispatch):
+        raise ValueError(f"{host} is not a Dispatch, nor a function that returns one")
+    return found
+
+
 class Workflows:
     """Collect IDs before a fixture starts and record calls from the same run."""
 
@@ -89,11 +101,12 @@ class Workflows:
 
     def _host(self, module: Any, entries: list[EntryPoint]) -> Dispatch:
         if host := self.selection.get("host"):
-            return cli.load(host, self.selection["group"])
+            return _load_host(host)
         selected = getattr(module, "dispatch", None)
         if isinstance(selected, Dispatch):
             return selected
-        dispatch = cli.load(None, self.selection["group"])
+        dispatch = Dispatch(group=self.selection["group"])
+        dispatch.find_plugins()
         for entry in entries:
             if self.selection.get("mode") == "package" and entry.dist is None:
                 dispatch.add(entry.name, entry.load())

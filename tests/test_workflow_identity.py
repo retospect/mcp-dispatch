@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from mcp_dispatch import Dispatch, _scenarios, _workflows, cli
+from mcp_dispatch import Dispatch, _scenarios, _workflows
 from mcp_dispatch.check import check_scenarios
 from tests import test_scenarios as fixture
 
@@ -409,7 +409,7 @@ def test_the_configured_host_must_register_the_declared_plugin(selection, monkey
     selection["host"] = "demo:dispatch"
     installed_plugin(selection, monkeypatch, "memory", MEMORY_TARGET)
     empty = Dispatch(skill_search="words", builtin_skills=False)
-    monkeypatch.setattr(cli, "load", lambda *_: empty)
+    monkeypatch.setattr(_workflows, "_load_host", lambda *_: empty)
     plugin = plan(selection)
     assert plugin.dispatch is empty and plugin.problems
 

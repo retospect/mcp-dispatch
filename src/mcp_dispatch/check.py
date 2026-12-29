@@ -29,17 +29,12 @@ from typing import Any, Unpack
 
 from mcp_dispatch import _action_checks, calltext
 from mcp_dispatch import skills as skill_files
-from mcp_dispatch._action_checks import (
-    assert_host_contract as assert_host_contract,
-)
-from mcp_dispatch._action_checks import (
-    check_skill_retrieval as check_skill_retrieval,
-)
-from mcp_dispatch._scenarios import check_scenarios as check_scenarios
+from mcp_dispatch._action_checks import assert_host_contract, check_skill_retrieval
+from mcp_dispatch._scenarios import check_scenarios
 from mcp_dispatch.dispatch import Dispatch, PluginOptions, _check_keywords
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
-from mcp_dispatch.registry import KIND_KEY as KIND_KEY
 from mcp_dispatch.registry import (
+    KIND_KEY,
     PATH_KEY,
     SEARCH_PATH,
     Action,
@@ -58,9 +53,12 @@ __all__ = [
     "check_scenarios",
     "check_skill_retrieval",
     "integrity",
+    "nothing_found",
+    "plugins",
     "problems",
     "run_examples",
     "run_problems",
+    "summary",
 ]
 
 MAX_SUMMARY = 100  # characters of a docstring's first line (its first paragraph)

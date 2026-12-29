@@ -37,16 +37,33 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, cast
 
+from mcp_dispatch import (
+    GROUP,
+    Dispatch,
+    DispatchError,
+    Host,
+    PluginError,
+    command,
+    local_host,
+    tooling,
+)
 from mcp_dispatch import check as checks
-from mcp_dispatch import command, tooling
-from mcp_dispatch._execution import Host, local_host
-from mcp_dispatch._scope import scoped
-from mcp_dispatch.dispatch import Dispatch
-from mcp_dispatch.errors import DispatchError, PluginError
-from mcp_dispatch.registry import GROUP
 from mcp_dispatch.tooling import GUIDES as GUIDES
 from mcp_dispatch.tooling import guide as guide
 from mcp_dispatch.tooling import rule as rule
+
+__all__ = [
+    "GONE",
+    "GUIDES",
+    "HostError",
+    "call",
+    "gone",
+    "guide",
+    "load",
+    "main",
+    "rule",
+    "settings",
+]
 
 
 def settings(directory: Path | None = None) -> dict[str, Any]:
@@ -193,12 +210,10 @@ def call(dispatch: Dispatch, tool: str, words: Sequence[str], host: Host) -> int
 def _help(dispatch: Dispatch, args: argparse.Namespace, host: Host) -> int:
     path = args.path.rstrip("?")
     try:
-        view = scoped(dispatch.registry, host.visible)
-        if args.exact:
-            message = view.help(path)
-        else:
-            width = shutil.get_terminal_size(fallback=(100, 24)).columns
-            message = view.terminal_help(path, width)
+        width = shutil.get_terminal_size(fallback=(100, 24)).columns
+        message = command.help_text(
+            dispatch.registry, path, host=host, exact=args.exact, width=width
+        )
     except DispatchError:
         raise
     except Exception as exc:
@@ -327,6 +342,7 @@ def _initialize(args: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run the ``mcp-dispatch`` command-line interface and return its exit code."""
     args = _parser().parse_args(argv)
     if args.command == "guide":
         return _guide(args)
