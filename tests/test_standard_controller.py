@@ -127,7 +127,7 @@ def test_modified_source_blocks_measurement_and_digest_changes(tmp_path):
 
 
 def test_source_stage_writes_dist_info_for_importlib_metadata(tmp_path):
-    """Source mode installs editable .dist-info so entry_points and distribution resolve."""
+    """Source mode installs editable .dist-info with extras, entry_points and metadata."""
     from importlib import metadata
 
     project = tmp_path / "project"
@@ -139,6 +139,12 @@ def test_source_stage_writes_dist_info_for_importlib_metadata(tmp_path):
         "version": "0.2.0",
         "description": "Oracle plugin",
         "requires-python": ">=3.12",
+        "dependencies": ["pydantic>=2.7"],
+        "optional-dependencies": {
+            "mcp": ["mcp>=1.30,<2"],
+            "meaning": ["fastembed>=0.9.1"],
+            "dev": ["pytest>=9,<10; python_version >= '3.12'"],
+        },
         "scripts": {"oracle-cli": "precis_oracle.cli:main"},
         "entry-points": {"mcp_dispatch.plugins": {"oracle": "precis_oracle:Oracle"}},
     }
@@ -146,6 +152,16 @@ def test_source_stage_writes_dist_info_for_importlib_metadata(tmp_path):
     (dist,) = metadata.distributions(name="precis-oracle", path=[str(site)])
     assert dist.version == "0.2.0"
     assert dist.metadata["Summary"] == "Oracle plugin"
+    assert sorted(dist.metadata.get_all("Provides-Extra") or ()) == [
+        "dev",
+        "mcp",
+        "meaning",
+    ]
+    reqs = dist.requires or []
+    assert "pydantic>=2.7" in reqs
+    assert "mcp>=1.30,<2; extra == 'mcp'" in reqs
+    assert "fastembed>=0.9.1; extra == 'meaning'" in reqs
+    assert "pytest>=9,<10; (python_version >= '3.12') and extra == 'dev'" in reqs
     eps = {(ep.group, ep.name): ep.value for ep in dist.entry_points}
     assert eps[("console_scripts", "oracle-cli")] == "precis_oracle.cli:main"
     assert eps[("mcp_dispatch.plugins", "oracle")] == "precis_oracle:Oracle"

@@ -15,8 +15,10 @@ from typing import Any
 import pytest
 
 from mcp_dispatch import check, cli
+from mcp_dispatch._execution import Outcome
 from mcp_dispatch._scenarios import Case, Key, Make, _inventory, observe
 from mcp_dispatch.dispatch import Dispatch
+from mcp_dispatch.registry import Bound
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -117,6 +119,8 @@ class Workflows:
         reg_actions: list[str] = []
         for pkg in sorted(check.plugins(self.dispatch.registry), key=lambda p: p.name):
             reg_actions.extend(sorted(a.path for a in pkg.actions.values()))
+            if pkg.search is not None:
+                reg_actions.append(f"{pkg.name}/search")
         reg_skills = sorted(
             skill.name
             for skill in self.dispatch.registry.skills.values()
@@ -177,19 +181,24 @@ class Workflows:
         self.started.update(planned)
         return True
 
-    def _record_call(self, tool: str, arguments: Mapping[str, Any]) -> None:
-        raw = arguments.get("calls")
-        items = raw if isinstance(raw, list) else [arguments]
-        for item in items:
-            if not isinstance(item, Mapping):
-                continue
-            path = item.get("path")
-            if isinstance(path, str) and "/" in path and not path.endswith("?"):
-                self.exercised_actions.add(path)
-                if path == "skill/get" and isinstance(item.get("name"), str):
-                    self.exercised_skills.add(item["name"])
-            elif tool == "search":
-                self.exercised_actions.add("search")
+    def _record_call(self, bound: Bound, outcome: Outcome) -> None:
+        builtin_get = (
+            f"{self.dispatch.registry.builtin_skills}/get"
+            if self.dispatch.registry.builtin_skills
+            else None
+        )
+        for one in (bound, *bound.others):
+            action = one.action
+            if action.search:
+                self.exercised_actions.add(f"{action.package}/search")
+            else:
+                self.exercised_actions.add(action.path)
+                if (
+                    action.path == builtin_get
+                    and outcome.status == "read"
+                    and isinstance(name := one.params.get("name"), str)
+                ):
+                    self.exercised_skills.add(name)
 
     def record(self, row: dict[str, object], test: str | None) -> None:
         key = (row["capability"], row["case"])

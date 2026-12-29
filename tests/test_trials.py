@@ -332,7 +332,7 @@ def test_rows_are_added_to_a_file_and_texts_have_one_hash(tmp_path):
 
 
 def test_tool_call_refused_detects_v1_single_and_batch_refusals():
-    """ToolCall.refused recognizes legacy [error:] and v1.0 [N] refused lines."""
+    """ToolCall.refused matches envelope refusals without matching payload prose."""
     assert trials.ToolCall("mcp__s__get", {}, output="[error:NotFound] nope").refused
     assert trials.ToolCall(
         "mcp__s__create",
@@ -350,6 +350,18 @@ def test_tool_call_refused_detects_v1_single_and_batch_refusals():
     assert not trials.ToolCall(
         "mcp__s__get", {}, output="The book says the offer was refused."
     ).refused
+    # Prose inside a successful read payload mentioning [1] refused must NOT match
+    assert not trials.ToolCall(
+        "mcp__s__get",
+        {},
+        output="Minutes:\n[1] refused the proposal\nNext item.",
+    ).refused
+    assert not trials.ToolCall(
+        "mcp__s__get",
+        {},
+        output='Log excerpt:\n\n[2] refused error="BadInput" retry=fix\nend of log',
+    ).refused
+    assert not trials.ToolCall("mcp__s__get", {}, output="").refused
 
 
 def test_custom_runner_adapter_executes_non_claude_sessions(tmp_path: Path):

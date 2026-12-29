@@ -172,6 +172,30 @@ def _entry_points_text(project_table: Mapping[str, object]) -> str:
     return "\n\n".join(blocks) + ("\n" if blocks else "")
 
 
+def _with_extra(requirement: str, extra: str) -> str:
+    if ";" not in requirement:
+        return f"{requirement}; extra == {extra!r}"
+    base, _, marker = requirement.partition(";")
+    return f"{base.strip()}; ({marker.strip()}) and extra == {extra!r}"
+
+
+def _extra_lines(project_table: Mapping[str, object]) -> list[str]:
+    extras = project_table.get("optional-dependencies")
+    if not isinstance(extras, Mapping):
+        return []
+    lines: list[str] = []
+    for extra, reqs in sorted(extras.items()):
+        if not isinstance(extra, str) or not isinstance(reqs, list):
+            continue
+        lines.append(f"Provides-Extra: {extra}")
+        lines.extend(
+            f"Requires-Dist: {_with_extra(req, extra)}"
+            for req in reqs
+            if isinstance(req, str)
+        )
+    return lines
+
+
 def _write_dist_info(
     project_table: Mapping[str, object], project: Path, site: Path
 ) -> None:
@@ -195,6 +219,7 @@ def _write_dist_info(
         meta.append(f"Requires-Python: {req_py}")
     if isinstance(deps := project_table.get("dependencies"), list):
         meta.extend(f"Requires-Dist: {dep}" for dep in deps if isinstance(dep, str))
+    meta.extend(_extra_lines(project_table))
     (dist_info / "METADATA").write_text("\n".join(meta) + "\n", encoding="utf-8")
     (dist_info / "direct_url.json").write_text(
         json.dumps({"url": project.as_uri(), "dir_info": {"editable": True}}),

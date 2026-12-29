@@ -246,34 +246,84 @@ def _made(make: Make) -> Iterator[Any]:
         yield handed
 
 
-def shown_calls(registry: Registry) -> list[tuple[str, str, dict[str, Any]]]:
-    """Every call that is shown to an assistant, once, with where it stands:
-    the example of each action and of each package's search, then each call a
-    skill names. One that cannot be read as a call is left out: the check
-    names it."""
+def _take_calls(
+    registry: Registry,
+    where: str,
+    text: str,
+    seen: set[str],
+    errors: list[str] | None,
+) -> list[tuple[str, str, dict[str, Any]]]:
+    try:
+        calls = list(registry.example_calls(text))
+    except ValueError as exc:
+        if errors is not None:
+            errors.append(f"{where}: {exc}")
+        return []
+    added: list[tuple[str, str, dict[str, Any]]] = []
+    for tool, arguments in calls:
+        key = calltext.render(tool, arguments)
+        if key not in seen:
+            seen.add(key)
+            added.append((where, tool, arguments))
+    return added
+
+
+def _collect_shown(
+    registry: Registry, *, errors: list[str] | None
+) -> list[tuple[str, str, dict[str, Any]]]:
     found: list[tuple[str, str, dict[str, Any]]] = []
-    seen = set()
-
-    def take(where: str, text: str) -> None:
-        try:
-            calls = list(registry.example_calls(text))
-        except ValueError:
-            return
-        for tool, arguments in calls:
-            key = calltext.render(tool, arguments)
-            if key not in seen:
-                seen.add(key)
-                found.append((where, tool, arguments))
-
+    seen: set[str] = set()
     for package in sorted_by_name(registry.packages):
         published = sorted_by_name(package.actions)
         if package.search is not None:
             published.append(package.search)
         for action in published:
-            take(_action_checks.location(action), action.doc.example)
+            found.extend(
+                _take_calls(
+                    registry,
+                    _action_checks.location(action),
+                    action.doc.example,
+                    seen,
+                    errors,
+                )
+            )
+        if errors is not None and package.skills_dir is not None:
+            errors.extend(_scanned(registry, package)[1])
     for skill in registry.skills.values():
-        take(f"{skill.package}: skills/{skill.file.name}", skill.text)
+        where = f"{skill.package}: skills/{skill.file.name}"
+        found.extend(_take_calls(registry, where, skill.text, seen, errors))
     return found
+
+
+def shown_calls(registry: Registry) -> list[tuple[str, str, dict[str, Any]]]:
+    """Every call that is shown to an assistant, once, with where it stands:
+    the example of each action and of each package's search, then each call a
+    skill names. One that cannot be read as a call is left out: the check
+    names it."""
+    return _collect_shown(registry, errors=None)
+
+
+def _run_one(
+    found: Bound,
+    make: Make,
+    refusals: tuple[type[BaseException], ...],
+    *,
+    strict_label: tuple[str, str] | None,
+) -> str | None:
+    try:
+        with _made(make) as call:
+            found.run(call)
+    except DispatchError as exc:
+        if exc.code == UNAVAILABLE:
+            return f"cannot be run: {exc.message}"
+        if strict_label is not None and strict_label[0] != strict_label[1]:
+            return f"was refused ({exc.code}): {exc.message}"
+    except refusals as exc:
+        if strict_label is not None:
+            return f"was refused ({type(exc).__name__}): {exc}"
+    except Exception as exc:
+        return f"raised {type(exc).__name__}: {exc}"
+    return None
 
 
 def _run_shown(
@@ -284,31 +334,26 @@ def _run_shown(
     allow_refusals: bool,
 ) -> list[str]:
     registry = dispatch.registry
-    builtin_get = f"{registry.builtin_skills}/get" if registry.builtin_skills else None
-    out = []
-    for where, tool, arguments in shown_calls(registry):
+    builtin_get = f"{registry.builtin_skills}/get" if registry.builtin_skills else ""
+    out: list[str] = []
+    calls = _collect_shown(registry, errors=None if allow_refusals else out)
+    for where, tool, arguments in calls:
         shown = calltext.render(tool, arguments)
         try:
             found = registry.resolve(tool, arguments)
-        except DispatchError:
-            continue  # not a call that is accepted: the check says so
-        if not isinstance(found, Bound):
-            continue
-        try:
-            with _made(make) as call:
-                found.run(call)
         except DispatchError as exc:
-            if exc.code == UNAVAILABLE:
-                out.append(f"{where}: {shown} cannot be run: {exc.message}")
-            elif not allow_refusals and where != builtin_get:
-                out.append(f"{where}: {shown} was refused ({exc.code}): {exc.message}")
-        except refusals as exc:
             if not allow_refusals:
                 out.append(
-                    f"{where}: {shown} was refused ({type(exc).__name__}): {exc}"
+                    f"{where}: {shown} is not accepted ({exc.code}): {exc.message}"
                 )
-        except Exception as exc:
-            out.append(f"{where}: {shown} raised {type(exc).__name__}: {exc}")
+            continue
+        if not isinstance(found, Bound):
+            if not allow_refusals:
+                out.append(f"{where}: {shown} asks for help instead of running")
+            continue
+        strict_label = None if allow_refusals else (where, builtin_get)
+        if issue := _run_one(found, make, refusals, strict_label=strict_label):
+            out.append(f"{where}: {shown} {issue}")
     return out
 
 
