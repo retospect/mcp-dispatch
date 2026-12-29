@@ -539,3 +539,119 @@ def test_scope_reference_search_action_hidden_package_and_availability():
     root = view.help("")
     assert "secret" not in root
     assert "depends on" not in root
+
+
+def test_alias_dispatch_error_scoped_direct_route_and_p1f_reference_filtering(tmp_path):
+    """Alias DispatchError is per-item; hidden read_tool skips alias on direct batch/resolve; P1-F filters cleanly."""
+    from mcp_dispatch import PackageFiles, package_file_plugin
+    from mcp_dispatch._scope import scoped
+    from mcp_dispatch.errors import DispatchError
+
+    # P1-E: alias DispatchError per-position + direct view.batch/resolve skips resolve_alias.
+    class Notes(Plugin):
+        """Notes."""
+
+        get_codes = ("nt",)
+
+        @action(GET)
+        def get(self, call, *, id: str) -> str:
+            """Read note."""
+            return f"n:{id}"
+
+    d = Dispatch(skill_search="words")
+    d.add("note", Notes)
+    alias_hits: list[str] = []
+
+    def _alias(raw: str) -> str | None:
+        alias_hits.append(raw)
+        if raw == "bad-alias":
+            raise DispatchError("BadInput", "malformed alias")
+        return None
+
+    d.registry.resolve_alias = _alias
+    host = local_host(lambda: nullcontext(None))
+    rows = d.execute(GET, {"id": ["nt1", "bad-alias", "nt2"]}, host=host)
+    assert [r.status for r in rows] == ["read", "refused", "read"]
+    assert rows[0].payload == "n:nt1" and rows[2].payload == "n:nt2"
+
+    alias_hits.clear()
+    hide_get = scoped(d.registry, lambda t, p: t != GET)
+    with pytest.raises(DispatchError):
+        hide_get.batch({"id": "secret-alias"}, GET)
+    with pytest.raises(DispatchError):
+        hide_get.resolve(GET, {"id": "secret-alias"})
+    assert alias_hits == []
+
+    # P1-F: secret/? in availability, padded skill/get, double-space file call, file-only package.
+    fdir = tmp_path / "assets_files"
+    fdir.mkdir()
+    (fdir / "pub.txt").write_text("public", encoding="utf-8")
+    (fdir / "sec.txt").write_text("secret", encoding="utf-8")
+    sdir = tmp_path / "skills_p1f"
+    write_skill(sdir, "hidden-target", body='get {"path": "note/get", "id": "nt1"}')
+    write_skill(
+        sdir,
+        "padded-skill-ref",
+        body='get {"path": " skill/get ", "name": "hidden-target"}',
+    )
+    write_skill(
+        sdir,
+        "double-space-file",
+        body='get  {"calls": [{"path": "package-file/get", "id": "assets/sec.txt"}]}',
+    )
+    write_skill(
+        sdir,
+        "file-only-guide",
+        body='get {"path": "package-file/get", "id": "assets/pub.txt"}\nSee assets/files.',
+    )
+
+    class Secret(Plugin):
+        """Secret."""
+
+        @action(GET)
+        def get(self, call) -> str:
+            """Secret get."""
+            return "s"
+
+    class Assets(Plugin):
+        """File-only package with zero actions or searchers."""
+
+        package_files = PackageFiles(fdir)
+
+        @classmethod
+        def skills_dir(cls):
+            return sdir
+
+    d2 = Dispatch(skill_search="words")
+    d2.add("note", Notes)
+    d2.add("secret", Secret)
+    d2.add("assets", Assets)
+    d2.add("package-file", package_file_plugin(GET))
+    d2.registry.availability = lambda: {"note": "See secret/? for outage details."}
+
+    # Allow-all: file-only package guide is visible and readable.
+    allow_all = local_host(lambda: nullcontext(None))
+    (ok_guide,) = d2.execute(
+        GET, {"path": "skill/get", "name": "file-only-guide"}, host=allow_all
+    )
+    assert ok_guide.status == "read" and "assets/pub.txt" in str(ok_guide.payload)
+
+    # Scoped: secret/? scrubbed, padded skill/get hidden, double-space denied file rejected.
+    vis = lambda t, p: (  # noqa: E731
+        not p.startswith("secret/")
+        and p != "assets/hidden-target"
+        and p != "assets/files/sec.txt"
+    )
+    view2 = scoped(d2.registry, vis)
+    assert "secret/?" not in view2.help("")
+    assert "padded-skill-ref" not in view2.skills
+
+    sc_host = local_host(lambda: nullcontext(None), visible=vis)
+    (ref_pad,) = d2.execute(
+        GET, {"path": "skill/get", "name": "padded-skill-ref"}, host=sc_host
+    )
+    assert ref_pad.status == "refused"
+    (ref_dbl,) = d2.execute(
+        GET, {"path": "skill/get", "name": "double-space-file"}, host=sc_host
+    )
+    assert ref_dbl.status == "refused"

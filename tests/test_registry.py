@@ -1844,3 +1844,46 @@ def test_failed_get_prefix_registration_atomic_backcompat_hints_and_fallback(
     monkeypatch.setitem(sys.modules, "fastembed", None)
     fallback_reg = Registry(builtin_skills=False)
     assert fallback_reg.index.by == "words"
+
+
+def test_register_snapshots_get_codes_once_and_logs_meaning_fallback(
+    tmp_path, monkeypatch, caplog
+):
+    """register() snapshots get_codes/get_schemes once; Registry logs warning on meaning->words fallback."""
+    import logging
+    import sys
+
+    from mcp_dispatch import PackageFiles
+
+    fdir = tmp_path / "snap"
+    fdir.mkdir()
+    (fdir / "f.txt").write_text("x", encoding="utf-8")
+    calls = 0
+
+    class FlakyPrefix(Plugin):
+        """Returns valid codes once, then invalid codes if re-read."""
+
+        package_files = PackageFiles(fdir)
+
+        @property
+        def get_codes(self):  # type: ignore[override]
+            nonlocal calls
+            calls += 1
+            return ("fp",) if calls <= 2 else ("BAD!",)
+
+        @action(GET)
+        def get(self, call: Any, *, id: str) -> str:
+            """Read."""
+            return id
+
+    reg = Registry(builtin_skills=False)
+    reg.register("flaky", FlakyPrefix)
+    assert calls == 2 and reg.route_get({"id": "fp1"}) == [
+        {"id": "fp1", "path": "flaky/get"}
+    ]
+
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    with caplog.at_level(logging.WARNING, logger="mcp_dispatch"):
+        fb = Registry(builtin_skills=False, skill_search="meaning")
+    assert fb.index.by == "words"
+    assert any("falling back to 'words'" in r.message for r in caplog.records)

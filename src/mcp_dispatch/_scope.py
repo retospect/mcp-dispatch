@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from functools import cache
@@ -126,8 +127,10 @@ class Scope(Registry):
         ]
         if targets:
             return all(self._permitted(t) for t in targets)
-        return any(self._permitted(a) for a in owner.actions.values()) or (
-            owner.search is not None and self._permitted(owner.search)
+        return (
+            any(self._permitted(a) for a in owner.actions.values())
+            or (owner.search is not None and self._permitted(owner.search))
+            or bool(self.files.names(package))
         )
 
     def _text(self, text: str) -> str:
@@ -219,6 +222,9 @@ class Scope(Registry):
     def _body(self, text: str) -> bool:
         """Check the exact text served in case a file changed after registration."""
         tools = tuple(self._source.tools)
+        if tools:
+            names = "|".join(map(re.escape, tools))
+            text = re.sub(rf"(?<![\w./-])({names})[ \t]+(?=\{{)", r"\1 ", text)
         try:
             uses, links = references(text, tools)
             calls = list(example_calls(text, tools))

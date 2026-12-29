@@ -30,13 +30,25 @@ def _finite(raw: str) -> float:
     return val
 
 
+def _check_depth(root: Any, limit: int = 128) -> None:
+    stack: list[tuple[Any, int]] = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, dict | list):
+            if depth + 1 > limit:
+                raise ValueError("nesting is too deep")
+            children = node.values() if isinstance(node, dict) else node
+            stack.extend((v, depth + 1) for v in children)
+
+
 def _parse_json(text: str) -> dict[str, Any]:
     def no_const(name: str) -> Any:
         raise ValueError(f"{name} is not a JSON value")
 
     try:
         found = json.loads(text, parse_constant=no_const, parse_float=_finite)
-    except ValueError as exc:
+        _check_depth(found)
+    except (ValueError, RecursionError) as exc:
         raise DispatchError(
             BAD_INPUT, f"the call is not JSON: {exc}", hint=FORM
         ) from exc

@@ -199,11 +199,12 @@ class Registry:
         self._source: Registry | None = None
         self._guide_allowed: Callable[[str], bool] | None = None
         self.builtin_skills: str | None = SKILL_PACKAGE if builtin_skills else None
-        mode: Literal["meaning", "words"] = (
-            "words"
-            if skill_search == "meaning" and not _meaning_available()
-            else skill_search
-        )
+        mode: Literal["meaning", "words"] = skill_search
+        if skill_search == "meaning" and not _meaning_available():
+            log.warning(
+                "skill_search='meaning' requested without fastembed; falling back to 'words'"
+            )
+            mode = "words"
         self.index = MemoryIndex(mode)
         self._skill_search = _SkillSearch(self.index)
         self.skill_problems: list[str] = []
@@ -263,16 +264,20 @@ class Registry:
         package = Package(
             name, plugin, parse(plugin_cls.__doc__), actions, search, directory
         )
-        if plugin.get_codes or plugin.get_schemes:
+        raw_codes, raw_schemes = plugin.get_codes, plugin.get_schemes
+        if isinstance(raw_codes, str) or isinstance(raw_schemes, str):
+            raise ValueError("Supply codes and schemes as sequences of names")
+        codes, schemes = tuple(raw_codes), tuple(raw_schemes)
+        if codes or schemes:
             if "get" not in actions or actions["get"].tool != self.read_tool:
                 raise ValueError("Declare a get action to register get prefixes")
-            self._routes.add(name, plugin.get_codes, plugin.get_schemes, commit=False)
+            self._routes.add(name, codes, schemes, commit=False)
         found = _registration.guides(
             name, directory, self.tools, self._skills, self.skill_problems
         )
         _registration.resources(self.files, name, plugin_cls, directory)
-        if plugin.get_codes or plugin.get_schemes:
-            self._routes.add(name, plugin.get_codes, plugin.get_schemes)
+        if codes or schemes:
+            self._routes.add(name, codes, schemes)
         self._packages[name] = package
         self._skills.update({skill.name: skill for skill in found})
         self._skill_search.keep(self._skills.values())
@@ -374,6 +379,11 @@ class Registry:
         *,
         resolve: Callable[[str], str | None] | None = None,
     ) -> list[dict[str, Any] | DispatchError]:
+        if self.read_tool not in self.tools:
+            if _batch._bare_get(item):
+                msg = f"this host has no tool {self.read_tool!r}"
+                return [DispatchError(NOT_FOUND, msg)]
+            return [dict(item)]
         if "path" not in item and "id" in item:
             self._load_all()
         routes = (self._source or self)._routes

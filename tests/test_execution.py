@@ -489,3 +489,94 @@ def test_mixed_read_batch_bare_id_partial_refusal_foci_and_independent_help():
     assert "Each runs on its own and all are answered together." in str(
         ind_help.payload
     )
+
+
+def test_run_local_reraises_cancelled_error_and_invocation_freezes_defaults_and_extras(
+    monkeypatch,
+):
+    """_run_local re-raises CancelledError; authorize and handler share copied defaults and model_extra."""
+    import concurrent.futures
+    import types
+
+    from pydantic import BaseModel, ConfigDict
+
+    from mcp_dispatch import GET, Plugin, action
+    from mcp_dispatch._execution import _run_local
+
+    # P0-A: concurrent.futures.CancelledError must not be converted to Outcome("unknown").
+    class CancelMod(Plugin):
+        """Cancel test."""
+
+        @action(CREATE)
+        def write_op(self, call) -> str:
+            """Write."""
+            raise concurrent.futures.CancelledError()
+
+    d = Dispatch(skill_search="words")
+    d.add("canc", CancelMod)
+    bound_c = d.registry.resolve(CREATE, {"path": "canc/write_op"})
+    assert isinstance(bound_c, Bound)
+    with pytest.raises(concurrent.futures.CancelledError):
+        _run_local(lambda: nullcontext(None), bound_c, writable=True)
+
+    # P0-C: mutable default + monkeypatched default + nested BaseModel extra="allow".
+    mod = types.ModuleType("_r2_mod")
+
+    @action(GET)
+    def mutate(call, *, items: list[str] = []) -> str:  # noqa: B006
+        """Mutate default."""
+        items.append("x")
+        return ",".join(items)
+
+    @action(GET)
+    def mode_op(call, *, mode: str = "orig") -> str:
+        """Mode."""
+        return mode
+
+    mutate.__module__ = mode_op.__module__ = mod.__name__
+    mod.mutate = mutate  # type: ignore[attr-defined]
+    mod.mode_op = mode_op  # type: ignore[attr-defined]
+
+    class _Nested(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        known: str
+
+    class _Req(BaseModel):
+        nested: _Nested
+
+    class Defaults(Plugin):
+        """Defaults and extras."""
+
+        modules = (mod,)
+
+        @action(GET)
+        def typed_extra(self, call, request: _Req) -> str:
+            """Typed with extra."""
+            return str(request.nested.model_extra)
+
+    d.add("defp", Defaults)
+    seen_auth: list[tuple[dict[str, object], frozenset[str]]] = []
+    host = local_host(
+        lambda: nullcontext(None),
+        authorize=lambda b: seen_auth.append((dict(b.params), b.supplied)),
+    )
+
+    (r1,) = d.execute(GET, {"path": "defp/mutate"}, host=host)
+    (r2,) = d.execute(GET, {"path": "defp/mutate"}, host=host)
+    assert r1.payload == "x" and r2.payload == "x"
+    assert seen_auth == [({"items": ()}, frozenset()), ({"items": ()}, frozenset())]
+
+    seen_auth.clear()
+    monkeypatch.setattr(mod, "mode_op", lambda call, *, mode="patched": mode)
+    (rm,) = d.execute(GET, {"path": "defp/mode_op"}, host=host)
+    assert rm.payload == "patched"
+    assert seen_auth == [({"mode": "patched"}, frozenset())]
+
+    seen_auth.clear()
+    (re_,) = d.execute(
+        GET,
+        {"path": "defp/typed_extra", "nested": {"known": "a", "secret": [1, 2]}},
+        host=host,
+    )
+    assert re_.status == "read"
+    assert seen_auth[0][0]["nested"]["secret"] == (1, 2)

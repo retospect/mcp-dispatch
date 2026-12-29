@@ -408,3 +408,53 @@ def test_check_freezable_recursive_alias_typeddict_wrappers_and_unfreezable_iter
 
     with pytest.raises(TypeError, match="cannot be frozen"):
         reg.register("baditer", BadIter)
+
+
+from collections import deque as _Deque
+from typing import NewType as _NewType
+
+import typing_extensions as _te
+
+_WrappedIter = _NewType("_WrappedIter", _Deque[int])
+type _AliasToNewTypeIter = _WrappedIter
+
+
+class _ReadOnlyMeta(_TypedDict):
+    tag: _te.ReadOnly[str]
+
+
+def test_check_freezable_rejects_deque_and_nested_alias_newtype_and_accepts_te_readonly():
+    """check_freezable rejects deque and TypeAlias->NewType->Iterable, and accepts typing_extensions.ReadOnly."""
+
+    class OkRO(Plugin):
+        """ReadOnly TypedDict."""
+
+        @action(GET)
+        def show(self, call: Any, *, meta: _ReadOnlyMeta) -> str:
+            """Show."""
+            return meta["tag"]
+
+    class BadDeque(Plugin):
+        """Unfreezable deque."""
+
+        @action(GET)
+        def feed(self, call: Any, *, xs: _Deque[int]) -> str:
+            """Feed."""
+            return str(list(xs))
+
+    class BadAliasNewType(Plugin):
+        """TypeAliasType wrapping NewType wrapping Iterable."""
+
+        @action(GET)
+        def feed(self, call: Any, *, xs: _AliasToNewTypeIter) -> str:
+            """Feed."""
+            return str(list(xs))
+
+    reg = Registry(builtin_skills=False)
+    reg.register("okro", OkRO)
+    b = reg.resolve(GET, {"path": "okro/show", "meta": {"tag": "v1"}})
+    assert isinstance(b, Bound) and b.run(None) == "v1"
+
+    for name, cls in (("badd", BadDeque), ("badan", BadAliasNewType)):
+        with pytest.raises(TypeError, match="cannot be frozen"):
+            reg.register(name, cls)

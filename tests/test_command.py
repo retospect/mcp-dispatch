@@ -616,6 +616,7 @@ def test_render_sanitizes_lone_surrogates_and_command_rejects_nonfinite_json():
         '{"path": "shelf/add", "x": 1e500}',
         '{"path": "shelf/add", "x": NaN}',
         '{"path": "shelf/add", "x": Infinity}',
+        '{"a":' + "[" * 2000 + "]" * 2000 + "}",
     ):
         with pytest.raises(DispatchError) as exc_info:
             command.arguments([raw])

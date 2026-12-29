@@ -15,6 +15,7 @@ from types import NoneType, UnionType
 from typing import Any, TypeAliasType, Union, get_args, get_origin
 from uuid import UUID
 
+import typing_extensions
 from pydantic import BaseModel, TypeAdapter
 from pydantic.fields import FieldInfo
 
@@ -31,16 +32,15 @@ _OK = (
     dt.time,
     dt.timedelta,
 )
-_SEQ = (dict, list, tuple, set, frozenset, Mapping, Sequence)
+_CONTAINERS = (dict, list, tuple, set, frozenset, Mapping)
+_SEQ = (*_CONTAINERS, Sequence)
 _WRAPPERS = tuple(
-    w
-    for w in (
-        typing.Annotated,
-        typing.Required,
-        typing.NotRequired,
-        getattr(typing, "ReadOnly", None),
+    dict.fromkeys(
+        w
+        for mod in (typing, typing_extensions)
+        for name in ("Annotated", "Required", "NotRequired", "ReadOnly")
+        if (w := getattr(mod, name, None)) is not None
     )
-    if w
 )
 
 
@@ -54,7 +54,7 @@ def not_finite(v: Any) -> bool:
 
 
 def _check_cls(where: str, cls: type[Any], seen: set[Any]) -> None:
-    if issubclass(cls, (_OK, Enum)) or cls in _SEQ or cls in seen:
+    if issubclass(cls, (_OK, Enum, *_CONTAINERS)) or cls is Sequence or cls in seen:
         return
     seen.add(cls)
     if typing.is_typeddict(cls) or is_dataclass(cls):
@@ -68,19 +68,21 @@ def _check_cls(where: str, cls: type[Any], seen: set[Any]) -> None:
 
 
 def _unwrap(ann: Any, seen: set[Any]) -> tuple[Any, bool]:
-    while hasattr(ann, "__supertype__"):
-        ann = ann.__supertype__
-    while isinstance(ann, TypeAliasType):
-        if ann in seen:
-            return None, True
-        seen.add(ann)
-        ann = ann.__value__
-    return ann, False
+    while True:
+        if hasattr(ann, "__supertype__"):
+            ann = ann.__supertype__
+        elif isinstance(ann, TypeAliasType):
+            if ann in seen:
+                return None, True
+            seen.add(ann)
+            ann = ann.__value__
+        else:
+            return ann, False
 
 
 def _is_container(orig: Any) -> bool:
-    return orig in (Union, UnionType) or (
-        isinstance(orig, type) and issubclass(orig, _SEQ)
+    return orig in (Union, UnionType, Sequence) or (
+        isinstance(orig, type) and issubclass(orig, _CONTAINERS)
     )
 
 

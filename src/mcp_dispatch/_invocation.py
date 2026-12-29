@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 from collections.abc import Callable, Mapping
@@ -27,7 +28,10 @@ log = logging.getLogger("mcp_dispatch")
 def _freeze(value: Any) -> Any:
     """Copy containers all the way down, including nested validated models."""
     if isinstance(value, BaseModel):
-        value = {key: getattr(value, key) for key in type(value).model_fields}
+        data = {key: getattr(value, key) for key in type(value).model_fields}
+        if value.model_extra:
+            data.update(value.model_extra)
+        value = data
     elif is_dataclass(value) and not isinstance(value, type):
         value = {f.name: getattr(value, f.name) for f in fields(value)}
     if isinstance(value, Mapping):
@@ -57,31 +61,36 @@ class Operation:
 
     def view(self) -> Mapping[str, Any]:
         if isinstance(self.values, BaseModel):
-            return MappingProxyType(
-                {
-                    p.name: _freeze(getattr(self.values, p.name))
-                    for p in self.action.params
-                }
-            )
-
-        def default_of(p: Param) -> Any:
-            return p.default if p.raw_default is _REQUIRED else p.raw_default
-
-        return MappingProxyType(
-            {
-                p.name: _freeze(
-                    self.values[p.name] if p.name in self.values else default_of(p)
-                )
-                for p in self.action.params
-                if p.name in self.values or not p.required
-            }
-        )
+            frozen: Mapping[str, Any] = _freeze(self.values)
+            return frozen
+        return MappingProxyType({k: _freeze(v) for k, v in self.values.items()})
 
     def invoke(self, call: Any) -> object:
         positional = _binding.handed(self.action, call)
         if isinstance(self.values, BaseModel):
             return self.action.fn(*positional, self.values)
         return self.action.fn(*positional, **deepcopy(self.values))
+
+
+def _with_defaults(
+    fn: Callable[..., Any], params: tuple[Param, ...], values: dict[str, Any]
+) -> dict[str, Any]:
+    out = dict(values)
+    sig: Mapping[str, inspect.Parameter]
+    try:
+        sig = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        sig = {}
+    for p in params:
+        if p.name in out or p.required:
+            continue
+        sp = sig.get(p.name)
+        if sp is not None and sp.default is not inspect.Parameter.empty:
+            raw = sp.default
+        else:
+            raw = p.default if p.raw_default is _REQUIRED else p.raw_default
+        out[p.name] = deepcopy(raw)
+    return out
 
 
 def prepare(
@@ -93,6 +102,8 @@ def prepare(
     """Resolve the current module function or bound method exactly once."""
     captured = replace(action, fn=action.function(), owner=None)
     values, repairs = _binding.arguments(captured, deepcopy(dict(args)))
+    if isinstance(values, dict):
+        values = _with_defaults(captured.fn, captured.params, values)
     return Operation(captured, tool, values, repairs, beside)
 
 

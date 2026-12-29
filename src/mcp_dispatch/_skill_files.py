@@ -39,7 +39,12 @@ def references(text: str, tools: Sequence[str]) -> tuple[tuple[str, ...], Refere
     guides: list[str] = []
     paths = PATH.findall(text)
     for tool, arguments in example_calls(text, tools):
-        path = SEARCH if tool == SEARCH else str(arguments["path"])
+        raw = arguments.get("path")
+        path = (
+            SEARCH
+            if tool == SEARCH
+            else (raw.strip() if isinstance(raw, str) else str(raw))
+        )
         if path not in uses:
             uses.append(path)
         if tool == SEARCH and isinstance(kind := arguments.get("t"), str):

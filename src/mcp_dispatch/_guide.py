@@ -18,7 +18,7 @@ from mcp_dispatch.index import (
 )
 
 _KEY_RE = re.compile(r"^([A-Za-z][\w-]*):(.*)$")
-PATH = re.compile(r"(?<![\w/])([a-z][a-z0-9_-]*)/([\w-]+)")
+PATH = re.compile(r"(?<![\w/])([a-z][a-z0-9_-]*)/([\w-]+|\?)")
 
 
 @dataclass(frozen=True)

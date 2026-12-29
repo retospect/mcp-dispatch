@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import logging
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
@@ -86,6 +87,8 @@ def _run_local(
             state = "invoke"
             result = bound.invoke(call)
             state = "exit"
+    except concurrent.futures.CancelledError:
+        raise
     except DispatchError as exc:
         return _refused(exc) if state != "exit" else _uncertain(bound.tool.writes)
     except Exception:

@@ -170,7 +170,11 @@ class GetRoutes:
                 )
                 continue
             key = str(v)
-            kind = self.resolve(key) or (resolve(key) if resolve else None)
+            try:
+                kind = self.resolve(key) or (resolve(key) if resolve else None)
+            except DispatchError as exc:
+                out.append(exc)
+                continue
             if kind and (allowed is None or allowed(kind)):
                 out.append({**item, "id": v, "path": f"{kind}/get"})
             else:
