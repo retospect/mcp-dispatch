@@ -318,7 +318,16 @@ def test_plugin_and_host_guides_cover_mcp_design_best_practices():
         '""',
         '"<pkg>/<action>"',
         '"<pkg>/<skill>"',
+        '"<pkg>/skills/<skill>"',
         '"<pkg>/search"',
         '"<pkg>/"',
     ):
         assert shape in host_doc
+    for topic in (
+        "MountOptions",
+        "deadline_s",
+        "on_deadline",
+        "mcp-dispatch[meaning]",
+        "thread affinity",
+    ):
+        assert topic in host_doc

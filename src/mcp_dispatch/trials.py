@@ -43,7 +43,15 @@ FILE_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
 #: the tools of a session that writes code
 CODING = ("Bash", *FILE_TOOLS)
 _MCP = "mcp__"
-_REFUSED_LINE = re.compile(r"^\[\d+\]\s+refused(?:\s|$)", re.MULTILINE)
+_DECISION_TAIL = (
+    r'(?: receipt="(?:\\.|[^"\\])*")?(?: error="(?:\\.|[^"\\])*")?'
+    r" retry=(?:none|fix|reread|reconcile)"
+)
+_BATCH_FIRST = re.compile(
+    rf"^\[1\] (?:read|committed|refused|failed|unknown|unstarted){_DECISION_TAIL}$"
+)
+_SINGLE_REFUSED = re.compile(rf"^\[1\] refused{_DECISION_TAIL}$")
+_BATCH_REFUSED = re.compile(rf"(?:^|\n\n)\[\d+\] refused{_DECISION_TAIL}(?:\n|$)")
 
 
 class Runner(Protocol):
@@ -119,9 +127,15 @@ class ToolCall:
     @property
     def refused(self) -> bool:
         """The host answered with a refusal (``[error:Code]`` or ``[N] refused``)."""
-        return self.output.lstrip().startswith("[error:") or bool(
-            _REFUSED_LINE.search(self.output)
-        )
+        text = self.output.strip()
+        if not text:
+            return False
+        if text.startswith("[error:"):
+            return True
+        lines = text.splitlines()
+        if _SINGLE_REFUSED.match(lines[-1]):
+            return True
+        return bool(_BATCH_FIRST.match(lines[0]) and _BATCH_REFUSED.search(text))
 
 
 @dataclass

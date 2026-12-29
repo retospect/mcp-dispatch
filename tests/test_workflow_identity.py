@@ -135,18 +135,28 @@ def test_an_assertion_can_live_in_a_called_helper():
     assert row["outcome"] == "passed"
 
 
-def test_assertions_accept_raises_and_helpers_and_reject_vacuous_constants():
-    """Accept pytest.raises and check/assert helpers while rejecting constant asserts."""
+def test_assertions_accept_explicit_assertions_and_reject_non_assertion_calls():
+    """Accept pytest.raises/fail and assert_* helpers; reject checkout() and constant asserts."""
 
     def with_raises(send, state):
         with pytest.raises(KeyError):
             _ = state.notes["missing"]
 
-    def with_attr_check(send, state):
-        state.check_ok()
+    def with_fail(send, state):
+        if not state.notes:
+            pytest.fail("missing")
 
     def with_attr_assert(send, state):
         state.assert_valid()
+
+    def with_unittest_assert(send, state):
+        state.assertEqual(state.notes, {})
+
+    def non_assertion_checkout(send, state):
+        state.checkout()
+
+    def non_assertion_check(send, state):
+        state.check_balance()
 
     def vacuous_true(send, state):
         assert True
@@ -158,11 +168,103 @@ def test_assertions_accept_raises_and_helpers_and_reject_vacuous_constants():
         assert not False and (1 + 1 == 2)
 
     assert _scenarios._assertions(with_raises, set()) is True
-    assert _scenarios._assertions(with_attr_check, set()) is True
+    assert _scenarios._assertions(with_fail, set()) is True
     assert _scenarios._assertions(with_attr_assert, set()) is True
+    assert _scenarios._assertions(with_unittest_assert, set()) is True
+    assert _scenarios._assertions(non_assertion_checkout, set()) is False
+    assert _scenarios._assertions(non_assertion_check, set()) is False
     assert _scenarios._assertions(vacuous_true, set()) is False
     assert _scenarios._assertions(vacuous_compare, set()) is False
     assert _scenarios._assertions(vacuous_compound, set()) is False
+
+
+def test_workflow_coverage_tracks_executed_actions_search_and_excludes_unstarted(
+    selection, monkeypatch
+):
+    """Surface coverage credits resolved executed actions/search and ignores unstarted/unknown."""
+
+    def workflow(send, state):
+        # Unknown path: must NOT be credited
+        (bad,) = send("get", {"path": "memory/unknown"})
+        assert bad.status == "refused"
+        # Preflight-failed write batch: memory/edit is unstarted, must NOT be credited
+        first, second = send(
+            "create",
+            {
+                "calls": [
+                    {
+                        "path": "memory/edit",
+                        "target": "A",
+                        "old": "red",
+                        "new": "blue",
+                    },
+                    {"path": "memory/unknown"},
+                ]
+            },
+        )
+        assert first.status == "unstarted" and second.status == "refused"
+        # Real read + real search: MUST be credited
+        (ok,) = send("get", {"path": "memory/read", "target": "A"})
+        assert ok.status == "read"
+        (found,) = send("search", {"q": "solstice", "t": "package-file"})
+        assert found.status == "read"
+
+    monkeypatch.setattr(fixture, "scenarios", ({KEY: workflow}, fixture.make))
+    plugin = plan(selection, assigned=False)
+    plugin.pytest_sessionfinish()
+    assert not plugin.problems
+    assert "package-file/search" in plugin.registered["actions"]
+    assert "memory/read" in plugin.exercised_actions
+    assert "package-file/search" in plugin.exercised_actions
+    assert "memory/unknown" not in plugin.exercised_actions
+    assert "memory/edit" not in plugin.exercised_actions
+
+
+def test_workflow_coverage_credits_bare_id_routed_reads(selection, monkeypatch):
+    """Bare-ID get calls credit the resolved plugin's get action via Bound execution."""
+    from mcp_dispatch import GET, Host, Outcome, Plugin, action
+
+    class Books(Plugin):
+        """Books catalog."""
+
+        @action(GET)
+        def get(self, call, *, id: str) -> str:
+            """Read a book.
+
+            Args:
+                id: Book id, e.g. "bk1".
+
+            Returns:
+                Book text.
+
+            Example:
+                get {"path": "book/get", "id": "bk1"}
+            """
+            return f"book:{id}"
+
+    routed = Dispatch(skill_search="words", builtin_skills=False)
+    routed.add("book", Books)
+    routed.registry.register_get("book", codes=["bk"])
+
+    @contextmanager
+    def make_books():
+        host = Host(
+            lambda _t, _p: True,
+            lambda _b: None,
+            lambda b: Outcome("read", b.invoke(None)),
+        )
+        yield host, None
+
+    def read_bare(send, _state):
+        (res,) = send("get", {"id": "bk42"})
+        assert res.status == "read" and res.payload == "book:bk42"
+
+    monkeypatch.setattr(fixture, "dispatch", routed)
+    monkeypatch.setattr(fixture, "scenarios", ({KEY: read_bare}, make_books))
+    plugin = plan(selection, assigned=False)
+    plugin.pytest_sessionfinish()
+    assert not plugin.problems
+    assert "book/get" in plugin.exercised_actions
 
 
 @pytest.mark.parametrize(

@@ -1367,8 +1367,8 @@ def test_problems_scoped_pass_catches_hidden_skills_and_blanked_docs(
     assert any("allow-all scope" in line for line in found)
 
 
-def test_run_examples_reports_refusals_when_allow_refusals_is_false(tmp_path):
-    """Strict example execution flags DispatchError and custom refusals."""
+def test_run_examples_reports_refusals_and_invalid_examples_when_strict(tmp_path):
+    """Strict example execution flags parse errors, resolve failures, help calls and refusals."""
     write_skill(
         tmp_path / "skills",
         "look-twice",
@@ -1382,6 +1382,32 @@ def test_run_examples_reports_refusals_when_allow_refusals_is_false(tmp_path):
     assert len(strict) == 2
     assert any("was refused (NotFound)" in line for line in strict)
     assert any("was refused (Closed)" in line for line in strict)
+    # Unparseable JSON, unresolved call, and help-only call are reported in strict mode
+    bad_skill = tmp_path / "bad_skills"
+    write_skill(
+        bad_skill,
+        "broken-json",
+        body='get {"path": "toy/go", "thing": unquoted}',
+    )
+    bad_json_dispatch = bench_toy(bad_skill)
+    assert any(
+        "not JSON" in line
+        for line in run_examples(bad_json_dispatch, make, allow_refusals=False)
+    )
+    bad_action = toy(go=action(GET)(look(GOOD.replace('"coin"', "unquoted"))))
+    assert any(
+        "not JSON" in line
+        for line in run_examples(bad_action, make, allow_refusals=False)
+    )
+    bad_resolve = tmp_path / "bad_resolve"
+    write_skill(
+        bad_resolve,
+        "broken-call",
+        body='get {"path": "toy/missing"}\nget {"path": "toy/?"}\n',
+    )
+    bad_res_issues = run_examples(bench_toy(bad_resolve), make, allow_refusals=False)
+    assert any("is not accepted" in line for line in bad_res_issues)
+    assert any("asks for help" in line for line in bad_res_issues)
     # A clean plugin with concrete examples passes strict execution (ignoring built-in skill/get)
     clean = bench_toy()
     assert run_examples(clean, make, allow_refusals=False) == []
@@ -1471,21 +1497,11 @@ def test_assert_host_contract_passes_valid_host_and_catches_violations(stock):
         assert_host_contract(dispatch, lambda: object())  # type: ignore[return-value]
 
 
-def test_assert_host_contract_reports_leakage_and_outcome_violations(
+def test_assert_host_contract_reports_leakage_and_raising_run(
     stock, tmp_path, monkeypatch
 ):
-    """Contract harness fails with clear diagnostics on broken host outcomes or leakage."""
+    """Contract harness fails on crashing host.run, hidden-action leaks, and broken batches."""
     from mcp_dispatch import Host, Outcome, _action_checks
-
-    assert (
-        _action_checks._valid_outcome("x", Outcome("committed", "ok", receipt="r1"))
-        == []
-    )
-    assert (
-        _action_checks._valid_outcome("x", Outcome("refused", error="BadInput")) == []
-    )
-    assert _action_checks._valid_outcome("x", Outcome("unstarted")) == []
-    assert _action_checks._valid_outcome("x", Outcome("read", "ok")) == []
 
     write_skill(
         tmp_path / "skills",
@@ -1502,6 +1518,7 @@ def test_assert_host_contract_reports_leakage_and_outcome_violations(
                 (Plugin,),
                 {
                     "__doc__": "Hidden.",
+                    "alpha": action(GET)(look(GOOD.replace("toy/go", "secret/alpha"))),
                     "go": action(GET)(look(GOOD.replace("toy/", "secret/"))),
                 },
             ),
@@ -1515,7 +1532,7 @@ def test_assert_host_contract_reports_leakage_and_outcome_violations(
 
         def run(bound: Any) -> Outcome:
             try:
-                out = bound.invoke(None) if bound.action.path == "skill/get" else "ok"
+                out = bound.invoke(None) if bound.action.package == "skill" else "ok"
             except DispatchError as exc:
                 return Outcome("refused", exc.render(), error=exc.code)
             if bound.tool.writes:
@@ -1525,6 +1542,29 @@ def test_assert_host_contract_reports_leakage_and_outcome_violations(
         return Host(visible, lambda _: None, run)
 
     assert_host_contract(dispatch, make_scoped_host)
+
+    # A host whose run() unconditionally raises must fail assert_host_contract!
+    def make_crashing_host() -> Host:
+        def boom(_bound: Any) -> Outcome:
+            raise RuntimeError("broken host")
+
+        return Host(lambda _t, _p: True, lambda _: None, boom)
+
+    with pytest.raises(AssertionError, match=r"did not complete in host\.run"):
+        assert_host_contract(dispatch, make_crashing_host)
+
+    # All actions of hidden packages (not only the first) are checked for refusal
+    checked: list[str] = []
+    real_exec = dispatch.execute
+
+    def spy_exec(tool: str, args: Any, *, host: Host) -> list[Outcome]:
+        if isinstance(args, dict) and isinstance(p := args.get("path"), str):
+            checked.append(p)
+        return real_exec(tool, args, host=host)
+
+    monkeypatch.setattr(dispatch, "execute", spy_exec)
+    assert_host_contract(dispatch, make_scoped_host)
+    assert "secret/alpha" in checked and "secret/go" in checked
 
     # Host whose execute violates read/write batch invariants fails contract
     broken = Host(

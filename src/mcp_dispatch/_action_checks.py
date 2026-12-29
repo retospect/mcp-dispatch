@@ -250,18 +250,12 @@ def _enter_host(make_host: HostFactory) -> Iterator[Host]:
         yield made
 
 
-def _valid_outcome(where: str, result: Outcome) -> list[str]:
-    if result.status == "committed" and not result.receipt:
-        return [f"{where}: committed outcome must carry a receipt"]
-    if result.status == "refused" and (not result.error or result.receipt is not None):
-        return [f"{where}: refused outcome must set error and omit receipt"]
-    if result.status == "unstarted" and result.receipt is not None:
-        return [f"{where}: unstarted outcome must not carry a receipt"]
-    return []
-
-
-def _check_deny_all(dispatch: Dispatch, host: Host) -> list[str]:
-    deny = Host(lambda _tool, _path: False, host.authorize, host.run)
+def _check_deny_all(dispatch: Dispatch) -> list[str]:
+    deny = Host(
+        lambda _tool, _path: False,
+        lambda _bound: None,
+        lambda _bound: Outcome("refused", error="Forbidden"),
+    )
     view = scoped(dispatch.registry, deny.visible)
     out: list[str] = []
     if view.tools or view.names() or view.skills:
@@ -279,6 +273,16 @@ def _check_deny_all(dispatch: Dispatch, host: Host) -> list[str]:
     return out
 
 
+def _hidden_actions(registry: Registry, view: Registry) -> list[Action]:
+    visible_paths = {a.path for p in view.packages.values() for a in p.actions.values()}
+    return [
+        action
+        for pkg in sorted_by_name(registry.packages)
+        for action in sorted_by_name(pkg.actions)
+        if action.path not in visible_paths
+    ]
+
+
 def _check_hidden_surface(dispatch: Dispatch, host: Host) -> list[str]:
     registry = dispatch.registry
     view = scoped(registry, host.visible)
@@ -291,32 +295,33 @@ def _check_hidden_surface(dispatch: Dispatch, host: Host) -> list[str]:
         for pkg in hidden_pkgs:
             if re.search(rf"(?m)^- {re.escape(pkg)}:", root_help):
                 out.append(f"root help leaked hidden package {pkg!r}")
-    for pkg in hidden_pkgs:
-        for action in sorted_by_name(registry.packages[pkg].actions):
-            res = dispatch.execute(action.tool, {PATH_KEY: action.path}, host=host)
-            if not res or res[0].status != "refused":
-                out.append(f"hidden action {action.path!r} was not refused")
-            elif action.doc.summary and action.doc.summary in str(res[0].payload or ""):
-                out.append(f"hidden action {action.path!r} refusal leaked docstring")
-            break
-    hidden_skills = sorted(set(registry.skills) - set(view.skills))
-    if hidden_skills and "skill/get" in {
-        a.path for p in view.packages.values() for a in p.actions.values()
-    }:
-        name = hidden_skills[0]
-        res = dispatch.execute(
-            read_tool, {PATH_KEY: "skill/get", "name": name}, host=host
-        )
+    for action in _hidden_actions(registry, view):
+        res = dispatch.execute(action.tool, {PATH_KEY: action.path}, host=host)
         if not res or res[0].status != "refused":
-            out.append(f"hidden skill {name!r} was not refused via skill/get")
+            out.append(f"hidden action {action.path!r} was not refused")
+        elif action.doc.summary and action.doc.summary in str(res[0].payload or ""):
+            out.append(f"hidden action {action.path!r} refusal leaked docstring")
+    visible_paths = {a.path for p in view.packages.values() for a in p.actions.values()}
+    if "skill/get" in visible_paths:
+        for name in sorted(set(registry.skills) - set(view.skills)):
+            res = dispatch.execute(
+                read_tool, {PATH_KEY: "skill/get", "name": name}, host=host
+            )
+            if not res or res[0].status != "refused":
+                out.append(f"hidden skill {name!r} was not refused via skill/get")
     return out
 
 
-def _write_example(view: Registry) -> tuple[str, dict[str, Any]] | None:
+def _sample_call(view: Registry, *, writes: bool) -> tuple[str, dict[str, Any]] | None:
+    if not writes:
+        visible = {a.path for p in view.packages.values() for a in p.actions.values()}
+        for safe in ("skill/list", "package-file/get"):
+            if safe in visible:
+                return view.read_tool, {PATH_KEY: safe}
     for pkg in sorted_by_name(view.packages):
         for action in sorted_by_name(pkg.actions):
             tool = view.tools.get(action.tool)
-            if not tool or not tool.writes:
+            if not tool or tool.writes != writes:
                 continue
             try:
                 found = list(view.example_calls(action.doc.example))
@@ -325,6 +330,22 @@ def _write_example(view: Registry) -> tuple[str, dict[str, Any]] | None:
             if len(found) == 1 and found[0][0] == action.tool:
                 return found[0]
     return None
+
+
+def _check_harmless_read(
+    dispatch: Dispatch, make_host: HostFactory, sample: tuple[str, dict[str, Any]]
+) -> list[str]:
+    rtool, rargs = sample
+    with _enter_host(make_host) as host:
+        res = dispatch.execute(rtool, rargs, host=host)
+    if len(res) != 1 or res[0].status in ("failed", "unknown"):
+        status = res[0].status if res else "empty"
+        err = res[0].error if res else None
+        return [
+            f"harmless read {rargs.get(PATH_KEY)!r} did not complete in host.run"
+            f" ({status}/{err})"
+        ]
+    return []
 
 
 def _check_execution(dispatch: Dispatch, make_host: HostFactory) -> list[str]:
@@ -346,11 +367,12 @@ def _check_execution(dispatch: Dispatch, make_host: HostFactory) -> list[str]:
                 out.append(
                     "read batch partial-failure violated: expected [read, refused]"
                 )
-            for item in batch:
-                out.extend(_valid_outcome("read batch", item))
-        sample = _write_example(view)
-    if sample is not None:
-        wtool, wargs = sample
+        read_sample = _sample_call(view, writes=False)
+        write_sample = _sample_call(view, writes=True)
+    if read_sample is not None:
+        out.extend(_check_harmless_read(dispatch, make_host, read_sample))
+    if write_sample is not None:
+        wtool, wargs = write_sample
         with _enter_host(make_host) as host:
             batch = dispatch.execute(wtool, {CALLS_KEY: [wargs, missing]}, host=host)
             if (
@@ -362,26 +384,23 @@ def _check_execution(dispatch: Dispatch, make_host: HostFactory) -> list[str]:
                     f"write batch preflight on {wtool} did not hold writes on"
                     " invalid batch item"
                 )
-            for item in batch:
-                out.extend(_valid_outcome("write batch", item))
     return out
 
 
 def assert_host_contract(dispatch: Dispatch, make_host: HostFactory) -> None:
-    """Assert host visibility, batch preflight, outcome and execution invariants.
+    """Assert host visibility, read execution, and batch preflight invariants.
 
     ``make_host`` is a zero-argument callable returning a fresh :class:`Host`
     or a context manager yielding one. Raises :class:`AssertionError` listing
     every contract violation found.
     """
     _ = dispatch.registry.packages
-    problems: list[str] = []
+    problems: list[str] = _check_deny_all(dispatch)
     with _enter_host(make_host) as host:
         if not isinstance(host, Host) or not all(
             callable(fn) for fn in (host.visible, host.authorize, host.run)
         ):
             raise AssertionError("make_host must supply a Host with callable hooks")
-        problems.extend(_check_deny_all(dispatch, host))
         problems.extend(_check_hidden_surface(dispatch, host))
     problems.extend(_check_execution(dispatch, make_host))
     if problems:

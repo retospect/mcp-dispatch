@@ -18,6 +18,7 @@ from typing import Any
 
 from mcp_dispatch._execution import Host, Outcome
 from mcp_dispatch.dispatch import Dispatch
+from mcp_dispatch.registry import Bound
 
 type Key = tuple[str, str]
 type Case = Callable[..., None]
@@ -26,7 +27,7 @@ type Row = dict[str, object]
 type Emit = Callable[[Row], None]
 
 type Select = Callable[[Dispatch, Mapping[Key, Case], Make], bool]
-type OnCall = Callable[[str, Mapping[str, Any]], None]
+type OnCall = Callable[[Bound, Outcome], None]
 
 _observer: ContextVar[tuple[Emit, Select | None, OnCall | None] | None] = ContextVar(
     "scenario_observer", default=None
@@ -116,7 +117,9 @@ def _is_helper_assertion(node: ast.AST) -> bool:
     if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
         return False
     attr = node.func.attr
-    return attr.startswith(("assert_", "check")) or (
+    if isinstance(node.func.value, ast.Name) and node.func.value.id == "pytest":
+        return attr in ("raises", "fail")
+    return attr.startswith("assert_") or (
         attr.startswith("assert") and len(attr) > 6 and attr[6].isupper()
     )
 
@@ -150,6 +153,18 @@ def _assertions(workflow: Any, seen: set[int]) -> bool:
     return False
 
 
+def _tracked_host(host: Host, on_call: OnCall | None) -> Host:
+    if on_call is None:
+        return host
+
+    def tracked_run(bound: Bound) -> Outcome:
+        res = host.run(bound)
+        on_call(bound, res)
+        return res
+
+    return Host(host.visible, host.authorize, tracked_run)
+
+
 def _exercise(
     dispatch: Dispatch,
     workflow: Case,
@@ -163,11 +178,9 @@ def _exercise(
     reason = "The fixture did not run the workflow."
 
     def send(tool: str, arguments: Mapping[str, Any]) -> list[Outcome]:
-        results = dispatch.execute(tool, arguments, host=host)
+        results = dispatch.execute(tool, arguments, host=active_host)
         if not results:
             raise RuntimeError("Dispatch returned no outcomes.")
-        if on_call is not None:
-            on_call(tool, arguments)
         trace.append({"tool": tool, "outcomes": [_decision(one) for one in results]})
         return results
 
@@ -175,6 +188,7 @@ def _exercise(
         with make() as (host, fixture):
             if not isinstance(host, Host):
                 raise TypeError("The fixture must supply a Host.")
+            active_host = _tracked_host(host, on_call)
             try:
                 workflow(send, fixture)
                 if trace and _assertions(workflow, set()):
