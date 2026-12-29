@@ -9,6 +9,7 @@
 - Align write-batch tool descriptions and help with preflight/stop-on-failure semantics, unify error and help follow-up prefixes on `next:`, fix `Scope` false-positive redaction on non-action slash paths, and close typed-request coercion/schema parity gaps.
 - Harden `toon` (sequence inputs, leading quotes, 1-column empty rows, custom separators, public `encode_cell`), `lenient` (reject `NaN`/`Infinity`/leading zeros, surrogate pairs, depth bounds), and `calltext` (depth bounds).
 - Expand `mcp_dispatch.check` with scoped checks, `TypedAction` example enforcement, `run_examples`, `assert_host_contract`, and `check_skill_retrieval`; add editable `.dist-info` staging in `standard`, shared-repo release history checks, editable `guide` support, `--request-host` in CLI, non-Claude `trials.Runner`, and `mcp_dispatch.capabilities`.
+- Preserve single-worker thread affinity for synchronous hosts, propagate cancellation and deadline timeouts without dropping committed receipts, and separate the `cli`, `formats`, `index`, and `capabilities` standard units.
 
 ## 1.2.0 (19 Dec 2026)
 
