@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from mcp_dispatch import lenient
-from mcp_dispatch._reflection import CALLS_KEY, MAX_CALLS, PATH_KEY
+from mcp_dispatch._reflection import CALLS_KEY, MAX_CALLS, PATH_KEY, SEARCH_PATH
 from mcp_dispatch._tags import SEARCH
 from mcp_dispatch.errors import BAD_INPUT, DispatchError
 
@@ -54,36 +54,59 @@ def parse_batch(arguments: Mapping[str, Any], tool: str) -> Batch:
             _read(o, form, repairs, f"call {n}") if isinstance(o, str) else o
             for n, o in enumerate(calls, 1)
         ]
-    if (
-        not isinstance(calls, list)
-        or not calls
-        or not all(isinstance(o, Mapping) for o in calls)
+    if not (
+        isinstance(calls, list) and calls and all(isinstance(o, Mapping) for o in calls)
     ):
-        raise DispatchError(
-            BAD_INPUT, f'"{CALLS_KEY}" is a list of one or more calls', hint=form
-        )
+        msg = f'"{CALLS_KEY}" is a list of one or more calls'
+        raise DispatchError(BAD_INPUT, msg, hint=form)
     if len(calls) > MAX_CALLS:
         msg = f"{len(calls)} calls in one; the limit is {MAX_CALLS}"
-        raise DispatchError(
-            BAD_INPUT, msg, hint="nothing was done; send them in smaller lists"
-        )
+        hint = "nothing was done; send them in smaller lists"
+        raise DispatchError(BAD_INPUT, msg, hint=hint)
     return Batch(calls, tuple(repairs))
 
 
 _REPAIRED = "note: JSON sent as text was repaired: "
 
 
+def label(arguments: Mapping[str, Any], tool: str = "") -> str:
+    """Batch item label: path, or search on the search tool."""
+    path = arguments.get(PATH_KEY)
+    if isinstance(path, str) and path.strip():
+        return path.strip()
+    return SEARCH_PATH if tool == SEARCH else "(no path)"
+
+
+def failed(answer: str) -> bool:
+    """Whether a rendered text answer starts with an error."""
+    body = answer.partition("\n")[2] if answer.startswith(_REPAIRED) else answer
+    return body.startswith("[error:")
+
+
+def report(answers: list[tuple[str, str]]) -> str:
+    """Format (label, answer) pairs in request order."""
+    lost = [n for n, (_, text) in enumerate(answers, 1) if failed(text)]
+    many = "1 call" if len(answers) == 1 else f"{len(answers)} calls, each on its own"
+    head = f"{many}: {len(answers) - len(lost)} ok"
+    if lost:
+        more = " A failed call did not stop or undo the others."
+        tail = more if len(answers) > 1 else ""
+        head += f", {len(lost)} failed ({', '.join(map(str, lost))}).{tail}"
+    else:
+        head += "."
+    rows = [f"[{n}] {name}\n{t}" for n, (name, t) in enumerate(answers, 1)]
+    return "\n\n".join([head, *rows])
+
+
 def repaired(repairs: tuple[str, ...], answer: str) -> str:
-    """An answer led by what was repaired to read the call, if anything was."""
+    """Prefix an answer with any JSON repairs performed."""
     if not repairs:
         return answer
-    return (
-        f"{_REPAIRED}{'; '.join(repairs)}."
-        " Check that the call below did what you meant.\n" + answer
-    )
+    note = f"{_REPAIRED}{'; '.join(repairs)}."
+    return f"{note} Check that the call below did what you meant.\n{answer}"
 
 
-# Preserve the original import path for callers that serialize this function.
+label.__module__ = report.__module__ = failed.__module__ = "mcp_dispatch.registry"
 repaired.__module__ = "mcp_dispatch.registry"
 
 
@@ -94,9 +117,15 @@ class GetRoutes:
         self.codes: dict[str, str] = {}
         self.schemes: dict[str, str] = {}
 
-    def add(self, kind: str, codes: Sequence[str], schemes: Sequence[str]) -> None:
-        entries = [(self.codes, codes), (self.schemes, schemes)]
-        for table, names in entries:
+    def add(
+        self,
+        kind: str,
+        codes: Sequence[str],
+        schemes: Sequence[str],
+        *,
+        commit: bool = True,
+    ) -> None:
+        for table, names in ((self.codes, codes), (self.schemes, schemes)):
             if isinstance(names, str):
                 raise ValueError("Supply codes and schemes as sequences of names")
             for name in names:
@@ -104,8 +133,9 @@ class GetRoutes:
                     raise ValueError(f"Invalid get prefix {name!r} for {kind}")
                 if table.get(name, kind) != kind:
                     raise ValueError(f"Duplicate get prefix {name!r} for {kind}")
-        for table, names in entries:
-            table.update(dict.fromkeys(names, kind))
+        if commit:
+            self.codes.update(dict.fromkeys(codes, kind))
+            self.schemes.update(dict.fromkeys(schemes, kind))
 
     def resolve(self, value: str) -> str | None:
         scheme, colon, rest = value.partition(":")
@@ -117,32 +147,61 @@ class GetRoutes:
         prefix = max(matches, key=len, default=None)
         return self.codes[prefix] if prefix else None
 
-    def route(
+    def route_each(
         self,
         item: Mapping[str, Any],
         resolve: Callable[[str], str | None] | None,
         *,
         read_tool: str = "get",
-    ) -> list[dict[str, Any]]:
-        if "path" in item or "kind" in item or "id" not in item:
+        allowed: Callable[[str], bool] | None = None,
+    ) -> list[dict[str, Any] | DispatchError]:
+        if not _bare_get(item):
             return [dict(item)]
         ids = item["id"]
         values = ids if isinstance(ids, list) else [ids]
         hint = f'{read_tool} {{"path":"?"}}'
         if not values or len(values) > MAX_CALLS:
             raise DispatchError(BAD_INPUT, f"Pass 1 to {MAX_CALLS} ids", hint=hint)
-        calls = []
-        for value in values:
-            if type(value) not in (str, int) or not str(value).strip():
-                raise DispatchError(BAD_INPUT, "Pass a handle or alias", hint=hint)
-            handle = str(value)
-            kind = self.resolve(handle) or (resolve(handle) if resolve else None)
-            if not kind:
-                raise DispatchError(
-                    BAD_INPUT, "Unknown id. Supply its explicit get path", hint=hint
+        out: list[dict[str, Any] | DispatchError] = []
+        for v in values:
+            if type(v) not in (str, int) or not str(v).strip():
+                out.append(
+                    DispatchError(BAD_INPUT, "Pass a handle or alias", hint=hint)
                 )
-            calls.append({**item, "id": value, "path": f"{kind}/get"})
-        return calls
+                continue
+            key = str(v)
+            kind = self.resolve(key) or (resolve(key) if resolve else None)
+            if kind and (allowed is None or allowed(kind)):
+                out.append({**item, "id": v, "path": f"{kind}/get"})
+            else:
+                msg = "Unknown id. Supply its explicit get path"
+                out.append(DispatchError(BAD_INPUT, msg, hint=hint))
+        return out
+
+
+def _bare_get(item: Mapping[str, Any]) -> bool:
+    return "path" not in item and "kind" not in item and "id" in item
+
+
+def expand_batch(
+    route_each: Callable[[Mapping[str, Any]], Sequence[dict[str, Any] | DispatchError]],
+    arguments: Mapping[str, Any],
+    tool: str = "",
+    *,
+    read_tool: str = "get",
+) -> tuple[list[Mapping[str, Any] | DispatchError], tuple[str, ...]]:
+    """Expand explicit batches and mixed get reads, preserving per-item refusals."""
+    parsed = parse_batch(arguments, tool) if CALLS_KEY in arguments else None
+    items, repairs = (parsed.calls, parsed.repairs) if parsed else ([arguments], ())
+    if tool != read_tool or not any(_bare_get(i) for i in items):
+        return list(items), repairs
+    calls: list[Mapping[str, Any] | DispatchError] = [
+        c for i in items for c in route_each(i)
+    ]
+    if len(calls) > MAX_CALLS:
+        msg = f"Send at most {MAX_CALLS} ids in one call"
+        raise DispatchError(BAD_INPUT, msg, hint="use smaller lists")
+    return calls, repairs
 
 
 def batch(
@@ -153,20 +212,10 @@ def batch(
     read_tool: str = "get",
 ) -> Batch | None:
     """Expand explicit batches and mixed get reads in request order."""
-    parsed = parse_batch(arguments, tool) if CALLS_KEY in arguments else None
-    if tool != read_tool:
-        return parsed
-    items = parsed.calls if parsed else [arguments]
-    if not any("path" not in i and "kind" not in i and "id" in i for i in items):
-        return parsed
-    calls: list[Mapping[str, Any]] = [c for item in items for c in route(item)]
-    if len(calls) > MAX_CALLS:
-        raise DispatchError(
-            BAD_INPUT,
-            f"Send at most {MAX_CALLS} ids in one call",
-            hint="use smaller lists",
-        )
-    return Batch(calls, parsed.repairs if parsed else ())
+    if CALLS_KEY not in arguments and (tool != read_tool or not _bare_get(arguments)):
+        return None
+    calls, repairs = expand_batch(route, arguments, tool, read_tool=read_tool)
+    return Batch(calls, repairs)  # type: ignore[arg-type]
 
 
 def canonical(
@@ -180,11 +229,8 @@ def canonical(
     if tool == read_tool and "path" not in args and "id" in args:
         routed = route(args)
         if len(routed) != 1:
-            raise DispatchError(
-                BAD_INPUT,
-                "Resolve each id through Registry.batch",
-                hint="use Dispatch.execute",
-            )
+            msg = "Resolve each id through Registry.batch"
+            raise DispatchError(BAD_INPUT, msg, hint="use Dispatch.execute")
         args = routed[0]
     return args
 

@@ -401,3 +401,141 @@ def test_scope_hides_skill_referencing_wildcard_kind_when_wildcard_searcher_is_h
     )
     (listing,) = dispatch.execute(GET, {"path": "skill/list"}, host=hide_wild)
     assert "find-any" not in str(listing.payload)
+
+
+def test_scope_overlapping_prefix_hidden_default_and_batched_file_guide(tmp_path):
+    """Hidden longer prefix refuses rather than falling back; hidden defaults keep real value for policy; batched file guides checked."""
+    from mcp_dispatch import PackageFiles, package_file_plugin
+    from mcp_dispatch._scope import scoped
+
+    files_dir = tmp_path / "pkgfiles"
+    files_dir.mkdir()
+    (files_dir / "secret.txt").write_text("top-secret", encoding="utf-8")
+    skills_dir = tmp_path / "skills"
+    write_skill(
+        skills_dir,
+        "batched-secret",
+        body='get {"calls": [{"path": " package-file/get ", "id": "almanac/secret.txt"}]}',
+    )
+
+    class XShort(Plugin):
+        """Short prefix."""
+
+        get_codes = ("x",)
+
+        @action(GET)
+        def get(self, call, *, id: str) -> str:
+            """Read short."""
+            return f"short:{id}"
+
+    class XLong(Plugin):
+        """Longer overlapping prefix."""
+
+        get_codes = ("x1",)
+
+        @action(GET)
+        def get(self, call, *, id: str) -> str:
+            """Read long."""
+            return f"long:{id}"
+
+    class Vault(Plugin):
+        """Secret vault."""
+
+        @action(CREATE)
+        def add(self, call, *, v: str = "a") -> str:
+            """Add."""
+            return v
+
+    class Almanac(Plugin):
+        """Almanac with default mentioning hidden action and batched file guide."""
+
+        package_files = PackageFiles(files_dir)
+
+        @classmethod
+        def skills_dir(cls):
+            return skills_dir
+
+        @action(GET)
+        def show(self, call, *, target: str = "vault/add") -> str:
+            """Show."""
+            return target
+
+    d = Dispatch(skill_search="words")
+    d.add("xshort", XShort)
+    d.add("xlong", XLong)
+    d.add("vault", Vault)
+    d.add("almanac", Almanac)
+    d.add("package-file", package_file_plugin(GET))
+
+    vis = lambda t, p: (  # noqa: E731
+        not p.startswith("xlong/")
+        and not p.startswith("vault/")
+        and p != "almanac/files/secret.txt"
+    )
+    view = scoped(d.registry, vis)
+
+    # P1.7: x12 matches canonical x1 (hidden) -> refuses instead of routing to xshort.
+    seen_auth: list[dict[str, object]] = []
+    host = local_host(
+        lambda: nullcontext(None),
+        visible=vis,
+        authorize=lambda b: seen_auth.append(dict(b.params)),
+    )
+    (refused_x12,) = d.execute(GET, {"id": "x12"}, host=host)
+    assert refused_x12.status == "refused"
+    (ok_x2,) = d.execute(GET, {"id": "x2"}, host=host)
+    assert ok_x2.status == "read" and ok_x2.payload == "short:x2"
+
+    # P1.9: help hides default, authorize sees real effective default "vault/add".
+    assert "<hidden>" in view.help("almanac/show")
+    assert "vault/add" not in view.help("almanac/show")
+    seen_auth.clear()
+    (shown,) = d.execute(GET, {"path": "almanac/show"}, host=host)
+    assert shown.status == "read" and seen_auth == [{"target": "vault/add"}]
+
+    # P1.10: batched package-file/get with whitespace path hides guide when file denied.
+    (guide_res,) = d.execute(
+        GET, {"path": "skill/get", "name": "batched-secret"}, host=host
+    )
+    assert guide_res.status == "refused"
+
+
+def test_scope_reference_search_action_hidden_package_and_availability():
+    """Scope checks both @action search and @searches, hides fully hidden packages, and scrubs availability."""
+    from mcp_dispatch._scope import scoped
+
+    class Secret(Plugin):
+        """Secret package."""
+
+        @action(GET)
+        def search(self, call, *, q: str = "") -> str:
+            """Action literally named search."""
+            return q
+
+    class Visible(Plugin):
+        """Visible package mentioning secret/search and secret/files."""
+
+        @action(GET)
+        def info(self, call) -> str:
+            """See secret/search for details."""
+            return "ok"
+
+        @action(GET)
+        def files_note(self, call) -> str:
+            """See secret/files for artifacts."""
+            return "ok"
+
+    d = Dispatch(skill_search="words")
+    d.add("secret", Secret)
+    d.add("vis", Visible)
+    d.registry.availability = lambda: {
+        "secret": "down",
+        "vis": "depends on secret/search",
+    }
+
+    view = scoped(d.registry, lambda t, p: not p.startswith("secret/"))
+    assert "secret/search" not in view.help("vis/info")
+    assert "secret/files" not in view.help("vis/files_note")
+    root = view.help("")
+    assert "secret" not in root
+    assert "depends on" not in root

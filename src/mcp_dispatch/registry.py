@@ -29,9 +29,12 @@ from mcp_dispatch import lenient as lenient
 from mcp_dispatch import tables as tables
 from mcp_dispatch._batch import Batch as Batch
 from mcp_dispatch._batch import current_get as current_get
+from mcp_dispatch._batch import failed as failed
 from mcp_dispatch._batch import get_scope as get_scope
+from mcp_dispatch._batch import label as label
 from mcp_dispatch._batch import parse_batch as parse_batch
 from mcp_dispatch._batch import repaired as repaired
+from mcp_dispatch._batch import report as report
 from mcp_dispatch._binding import Help as Help
 from mcp_dispatch._guide import Skill, _SkillSearch
 from mcp_dispatch._package_files import KIND, FileDirectory, PackageFiles
@@ -47,6 +50,7 @@ from mcp_dispatch._reflection import Action as Action
 from mcp_dispatch._reflection import Param as Param
 from mcp_dispatch._reflection import sorted_by_name as sorted_by_name
 from mcp_dispatch._registration import log as log
+from mcp_dispatch._skill_meaning import available as _meaning_available
 from mcp_dispatch._tags import SEARCH, Tool
 from mcp_dispatch._tags import SEARCH_DESCRIPTION as SEARCH_DESCRIPTION
 from mcp_dispatch._tags import TAG_ATTR as TAG_ATTR
@@ -67,12 +71,7 @@ SKILL_PACKAGE = "skill"
 
 
 class Plugin:
-    """Parent of every plugin: a namespace for a package's actions.
-
-    A shared instance serves every caller. During invocation, ``registry``
-    shows only that caller's view. Publish tagged methods of this class or
-    tagged functions defined in its ``modules``. Guides live in ``skills/``.
-    """
+    """Parent of every plugin: a namespace for a package's actions and skills."""
 
     __module__ = "mcp_dispatch.tags"
     registry: Registry
@@ -177,15 +176,7 @@ class Bound:
 
 
 class Registry:
-    """The host's tools, installed plugin packages and their skills.
-
-    The registry adds search to ``tools`` and uses ``search`` as its description.
-    By default the first read tool serves the built-in skill package. A host
-    that provides its own can pass ``builtin_skills=False``. Set
-    ``skill_search="words"`` to match guides without loading a model.
-    The check reports unreadable skills in ``skill_problems`` and limits
-    action docstrings to ``doc_limit`` characters (default ``check.MAX_DOC``).
-    """
+    """The host's tools, installed plugin packages, and their skills."""
 
     files: FileDirectory
 
@@ -204,17 +195,16 @@ class Registry:
             )
         if doc_limit is not None and doc_limit < 1:
             raise ValueError(f"doc_limit is a number of characters, got {doc_limit!r}")
-        #: characters one action's docstring may have in the check; None: the
-        #: library's own limit (``check.MAX_DOC``)
         self.doc_limit = doc_limit
         self._source: Registry | None = None
         self._guide_allowed: Callable[[str], bool] | None = None
-        #: the name of the library's guide package, or None on a host that owns
-        #: the name ``skill`` itself
         self.builtin_skills: str | None = SKILL_PACKAGE if builtin_skills else None
-        #: the store in memory behind the one search (index.py): the how-to
-        #: guides are its first kind
-        self.index = MemoryIndex(skill_search)
+        mode: Literal["meaning", "words"] = (
+            "words"
+            if skill_search == "meaning" and not _meaning_available()
+            else skill_search
+        )
+        self.index = MemoryIndex(mode)
         self._skill_search = _SkillSearch(self.index)
         self.skill_problems: list[str] = []
         self.tools, self.read_tool = _registration.tools(tools, search)
@@ -225,21 +215,19 @@ class Registry:
         self.files = FileDirectory(
             lambda owner: self._entries.load(self.register, self.unavailable, owner)
         )
-        #: the packages that could not be loaded, each with what is wrong
         self.unavailable: dict[str, str] = {}
         if builtin_skills:
             self.register(SKILL_PACKAGE, skills_plugin(self.read_tool))
 
     @property
     def packages(self) -> dict[str, Package]:
-        """Every package, by name. Asking for them loads those that were not
-        used yet: a call for one path loads one package (:meth:`package`)."""
+        """Every installed package by name, loading any pending entry points."""
         self._load_all()
         return self._packages
 
     @property
     def skills(self) -> dict[str, Skill]:
-        """Every skill, by name, of every package: asking loads them all."""
+        """Every skill by name, loading any pending entry points."""
         self._load_all()
         return self._skills
 
@@ -275,13 +263,15 @@ class Registry:
         package = Package(
             name, plugin, parse(plugin_cls.__doc__), actions, search, directory
         )
+        if plugin.get_codes or plugin.get_schemes:
+            if "get" not in actions or actions["get"].tool != self.read_tool:
+                raise ValueError("Declare a get action to register get prefixes")
+            self._routes.add(name, plugin.get_codes, plugin.get_schemes, commit=False)
         found = _registration.guides(
             name, directory, self.tools, self._skills, self.skill_problems
         )
         _registration.resources(self.files, name, plugin_cls, directory)
         if plugin.get_codes or plugin.get_schemes:
-            if "get" not in actions or actions["get"].tool != self.read_tool:
-                raise ValueError("Declare a get action to register get prefixes")
             self._routes.add(name, plugin.get_codes, plugin.get_schemes)
         self._packages[name] = package
         self._skills.update({skill.name: skill for skill in found})
@@ -289,11 +279,7 @@ class Registry:
         return package
 
     def load_entry_points(self, group: str = GROUP) -> None:
-        """Take note of every plugin installed under ``group``. None is loaded
-        here: an entry point's name is the package, and its class is loaded
-        when the package is first used. What can be known without loading
-        stops the start: a name that is no package's name, and one name for
-        two plugins."""
+        """Discover lazy plugin entry points under ``group`` without loading them."""
         self._entries.discover(entry_points(group=group), self._packages)
 
     def _load_all(self) -> None:
@@ -302,8 +288,7 @@ class Registry:
     # ------------------------------------------------------------------ lookup
 
     def shown(self) -> list[Package]:
-        """The packages by name; the skill package only where a plugin ships
-        a skill."""
+        """The packages by name; the skill package only where a plugin ships a skill."""
         return [
             p
             for p in sorted_by_name(self.packages)
@@ -314,47 +299,39 @@ class Registry:
         """One package, loaded if this is its first use; no other is."""
         if name in self._entries.found and name not in self._packages:
             self._entries.load(self.register, self.unavailable, name)
-        found = self._packages.get(name)
-        if found is None and name in self.unavailable:
+        if (found := self._packages.get(name)) is not None:
+            return found
+        if name in self.unavailable:
             raise DispatchError(
-                UNAVAILABLE,
-                f"{name} cannot be loaded on this server",
-                hint=NO_REPAIR,
+                UNAVAILABLE, f"{name} cannot be loaded on this server", hint=NO_REPAIR
             )
-        if found is None:
-            shown = ", ".join(p.name for p in self.shown())
-            raise DispatchError(
-                NOT_FOUND,
-                f"no package {name!r} is installed here",
-                hint=f"installed: {shown}" if shown else None,
-            )
-        return found
+        shown = ", ".join(p.name for p in self.shown())
+        raise DispatchError(
+            NOT_FOUND,
+            f"no package {name!r} is installed here",
+            hint=f"installed: {shown}" if shown else None,
+        )
 
     def action(self, package: str, name: str) -> Action:
         """Look up one action, loading its package on first use."""
-        found = self.package(package).actions.get(name)
-        if found is None:
-            raise DispatchError(
-                NOT_FOUND,
-                f"{package} has no action {name!r}",
-                hint=f'the path "{package}/?" lists its actions',
-            )
-        return found
+        if (found := self.package(package).actions.get(name)) is not None:
+            return found
+        raise DispatchError(
+            NOT_FOUND,
+            f"{package} has no action {name!r}",
+            hint=f'the path "{package}/?" lists its actions',
+        )
 
     def actions(self) -> list[Action]:
         """List all installed actions in registration order."""
         return [a for p in self.packages.values() for a in p.actions.values()]
 
     def searchers(self) -> list[Action]:
-        """Each package's part of the search: those that take any kind first,
-        then by package name. The skill package takes part only when there is a
-        skill to find."""
+        """Each package's part of the search: wildcard first, then by package name."""
         found = [
             p.search
             for p in self.packages.values()
-            if p.search is not None
-            # the skills are asked only where a plugin ships some
-            and (p.name != self.builtin_skills or self.skills)
+            if p.search is not None and (p.name != self.builtin_skills or self.skills)
         ]
         return sorted(found, key=lambda a: (bool(a.kinds), a.package))
 
@@ -369,8 +346,7 @@ class Registry:
         return [s.name for s in self.skills.values() if path in s.uses]
 
     def best_skills(self, q: str, limit: int = 2) -> list[Skill]:
-        """The skills that fit a task said in plain words, best first: for a
-        host that wants to hand an assistant the one or two it will need."""
+        """Return the top ``limit`` guides matching ``q``."""
         if limit <= 0:
             return []
         found, _ = self._skill_search.matches(self.skills.values(), q)
@@ -381,6 +357,8 @@ class Registry:
     resolve_alias: Callable[[str], str | None] | None = None
     availability: Callable[[], Mapping[str, str]] | None = None
     help_limit: int | None = None
+    write_batch: Literal["atomic", "independent"] = "atomic"
+    _get_allowed: Callable[[str], bool] | None = None
 
     def register_get(
         self, kind: str, *, codes: Sequence[str] = (), schemes: Sequence[str] = ()
@@ -390,6 +368,22 @@ class Registry:
             raise ValueError("Register the package before its get prefixes")
         self._routes.add(kind, codes, schemes)
 
+    def _route_each(
+        self,
+        item: Mapping[str, Any],
+        *,
+        resolve: Callable[[str], str | None] | None = None,
+    ) -> list[dict[str, Any] | DispatchError]:
+        if "path" not in item and "id" in item:
+            self._load_all()
+        routes = (self._source or self)._routes
+        return routes.route_each(
+            item,
+            resolve or self.resolve_alias,
+            read_tool=self.read_tool,
+            allowed=self._get_allowed,
+        )
+
     def route_get(
         self,
         item: Mapping[str, Any],
@@ -397,11 +391,12 @@ class Registry:
         resolve: Callable[[str], str | None] | None = None,
     ) -> list[dict[str, Any]]:
         """Return ordered scalar get calls. A host may supply alias ownership."""
-        if "path" not in item and "id" in item:
-            self._load_all()
-        return self._routes.route(
-            item, resolve or self.resolve_alias, read_tool=self.read_tool
-        )
+        out: list[dict[str, Any]] = []
+        for entry in self._route_each(item, resolve=resolve):
+            if isinstance(entry, DispatchError):
+                raise entry
+            out.append(entry)
+        return out
 
     def batch(self, arguments: Mapping[str, Any], tool: str = "") -> Batch | None:
         """Expand explicit batches and mixed get reads in request order."""
@@ -415,32 +410,24 @@ class Registry:
         target = _binding.route(self, tool, args)
         if target is None:
             return _binding.resolve_search(self, args)
-        if isinstance(target, Help):
-            return target
-        return self.bind(target, args)
+        return target if isinstance(target, Help) else self.bind(target, args)
 
     def bind_search(self, action: Action, args: Mapping[str, Any]) -> Bound:
-        """``t`` chose the package; it is passed on only to a search that
-        filters by it."""
+        """Bind a search call, passing ``t`` only if the searcher accepts it."""
         if KIND_KEY not in {p.name for p in action.params}:
             args = {k: v for k, v in args.items() if k != KIND_KEY}
         return self.bind(action, args)
 
     def bind(self, action: Action, args: Mapping[str, Any]) -> Bound:
-        """The call with its arguments as the action's type hints want them,
-        or ``BadInput`` naming every argument that is unknown, missing or of
-        the wrong type."""
+        """Validate and bind ``args`` to ``action``."""
         return Bound(self, action, args)
 
-    # -------------------------------------------------------------------- help
-
     def help(self, path: str) -> str:
-        """Help for a path without its question mark: everything installed,
-        one package, one action, or one parameter of an action."""
+        """Render compact help for ``path`` (without its trailing ``?``)."""
         return _help.render(self, path, width=None)
 
     def terminal_help(self, path: str, width: int) -> str:
-        """Lay out the same help for a person reading it at a terminal."""
+        """Render help wrapped for a terminal of ``width`` columns."""
         return _help.render(self, path, width=width)
 
     def _action_lines(self, page: _help.Page, action: Action) -> None:
@@ -453,8 +440,7 @@ def build_registry(
     search: str | None = None,
     group: str = GROUP,
 ) -> Registry:
-    """The registry of a running host: its tools and every plugin installed
-    under its entry point group."""
+    """Create a Registry and discover entry-point plugins under ``group``."""
     registry = Registry(tools, search=search)
     registry.load_entry_points(group)
     return registry

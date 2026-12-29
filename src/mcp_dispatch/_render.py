@@ -16,11 +16,16 @@ class Display:
     success: bool
 
 
+def _clean_str(text: str) -> str:
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def _payload(value: object) -> tuple[str, object]:
     if isinstance(value, str):
-        return value, value
+        clean = _clean_str(value)
+        return clean, clean
     try:
-        text = json.dumps(value, ensure_ascii=False, allow_nan=False)
+        text = _clean_str(json.dumps(value, ensure_ascii=False, allow_nan=False))
         return text, json.loads(text)
     except (ValueError, TypeError, RecursionError):
         return "[payload unavailable as JSON]", None
@@ -30,7 +35,7 @@ def _decision(index: int, result: Outcome) -> str:
     fields = [f"[{index}] {result.status}"]
     for key, value in (("receipt", result.receipt), ("error", result.error)):
         if value is not None:
-            fields.append(f"{key}={json.dumps(value)}")
+            fields.append(f"{key}={json.dumps(_clean_str(value))}")
     fields.append(f"retry={result.retry}")
     return " ".join(fields)
 
@@ -94,8 +99,10 @@ def render(results: list[Outcome], *, budget: int | None = None) -> Display:
             {
                 "status": result.status,
                 "payload": payload if not truncated else shown,
-                "error": result.error,
-                "receipt": result.receipt,
+                "error": _clean_str(result.error) if result.error else result.error,
+                "receipt": (
+                    _clean_str(result.receipt) if result.receipt else result.receipt
+                ),
                 "retry": result.retry,
                 "truncated": truncated,
             }

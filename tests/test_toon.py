@@ -510,3 +510,10 @@ def test_seeded_random_malformed_toon_never_crashes_or_hangs() -> None:
             and all(isinstance(k, str) and isinstance(v, str) for k, v in row.items())
             for row in parsed
         )
+
+
+def test_boolean_cells_quoted_when_containing_separator() -> None:
+    """Boolean cells pass through quoting when sep appears in 'true'/'false'."""
+    dumped = dump([{"flag": True, "other": False}], sep="t")
+    assert '"true"' in dumped
+    assert load(dumped, sep="t") == [{"flag": "true", "other": "false"}]

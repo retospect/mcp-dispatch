@@ -7,19 +7,20 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import groupby
 from typing import Protocol
 
-from mcp_dispatch import _reflection as _ref
 from mcp_dispatch import calltext, tables
 from mcp_dispatch._guide import Skill
-from mcp_dispatch._reflection import Action, PackageView, Param, sorted_by_name
+from mcp_dispatch._reflection import (
+    CALLS_KEY,
+    KIND_KEY,
+    MAX_CALLS,
+    SEARCH_PATH,
+    Action,
+    PackageView,
+    Param,
+    sorted_by_name,
+)
 from mcp_dispatch._tags import SEARCH, Tool
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError
-
-CALLS_KEY, KIND_KEY, MAX_CALLS, SEARCH_PATH = (
-    _ref.CALLS_KEY,
-    _ref.KIND_KEY,
-    _ref.MAX_CALLS,
-    _ref.SEARCH_PATH,
-)
 
 
 class _Index(Protocol):
@@ -28,19 +29,15 @@ class _Index(Protocol):
     help_limit: int | None
 
     @property
+    def write_batch(self) -> str: ...
+    @property
     def host_tools(self) -> list[Tool]: ...
-
     @property
     def skills(self) -> dict[str, Skill]: ...
-
     def shown(self) -> Sequence[PackageView]: ...
-
     def action(self, package: str, name: str) -> Action: ...
-
     def package(self, name: str) -> PackageView: ...
-
     def _action_lines(self, page: Page, action: Action) -> None: ...
-
     def searchers(self) -> list[Action]: ...
 
 
@@ -80,12 +77,8 @@ class Page:
 
 
 def _param_row(p: Param) -> tuple[str, str, str, str]:
-    return (
-        p.name,
-        p.type_text(),
-        "required" if p.required else json.dumps(p.default),
-        p.text,
-    )
+    default = "required" if p.required else json.dumps(p.default)
+    return (p.name, p.type_text(), default, p.text)
 
 
 def _param_text(row: tuple[str, str, str, str]) -> str:
@@ -142,8 +135,7 @@ def search(registry: _Index, page: Page, param: str | None) -> None:
 
 
 def several_kinds(searchers: list[Action]) -> str:
-    """Two kinds in one call, as it is sent: with kinds that are found
-    here where a package names some, with blanks where none does."""
+    """Example multi-kind search batch for help and hints."""
     kinds = [kind for a in searchers for kind in a.kinds][:2]
     kinds += ["<kind>", "<another kind>"][len(kinds) :]
     calls = [{"q": "<words>", KIND_KEY: kind} for kind in kinds]
@@ -271,6 +263,12 @@ def _help_root(registry: _Index, page: Page) -> None:
             f' "<words>"}}; the path "{SEARCH_PATH}?" shows its arguments.'
         )
     search_hint = f" `{SEARCH}` takes no path." if SEARCH in registry.tools else ""
+    batch_policy = (
+        "Each runs on its own and all are answered together."
+        if registry.write_batch == "independent"
+        else "Reads run on their own; writes are checked first and stop at the"
+        " first failure while keeping earlier receipts."
+    )
     page.prose(
         "",
         'A call is one tool and one JSON object: "path" is "<package>/<action>",'
@@ -279,9 +277,7 @@ def _help_root(registry: _Index, page: Page) -> None:
         + ", ".join(f"`{t.name}` ({_does(t)})" for t in registry.host_tools)
         + f". Each action goes through one of them.{search_hint}",
         f'Several calls at once: {{"{CALLS_KEY}": [{{...}}, {{...}}]}} holds up to'
-        f" {MAX_CALLS} calls for one tool. Reads run on their own; writes are"
-        " checked first and stop at the first failure while keeping earlier"
-        " receipts.",
+        f" {MAX_CALLS} calls for one tool. {batch_policy}",
         'next: "<package>/?" lists a package\'s actions; "<package>/<action>?"'
         " shows its arguments. A path ending in ? runs nothing.",
     )

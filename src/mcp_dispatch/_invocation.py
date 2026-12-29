@@ -17,7 +17,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from mcp_dispatch import _binding
-from mcp_dispatch._reflection import Action
+from mcp_dispatch._reflection import _REQUIRED, Action, Param
 from mcp_dispatch._tags import Tool
 from mcp_dispatch.errors import BAD_INPUT, UNAVAILABLE, DispatchError
 
@@ -63,9 +63,15 @@ class Operation:
                     for p in self.action.params
                 }
             )
+
+        def default_of(p: Param) -> Any:
+            return p.default if p.raw_default is _REQUIRED else p.raw_default
+
         return MappingProxyType(
             {
-                p.name: _freeze(self.values.get(p.name, p.default))
+                p.name: _freeze(
+                    self.values[p.name] if p.name in self.values else default_of(p)
+                )
                 for p in self.action.params
                 if p.name in self.values or not p.required
             }

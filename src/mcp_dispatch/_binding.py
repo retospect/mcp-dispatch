@@ -37,16 +37,12 @@ class Help:
 class _Catalogue(Protocol):
     tools: dict[str, Tool]
     read_tool: str
-
-    def help(self, path: str) -> str: ...
-
-    def action(self, package: str, name: str) -> Action: ...
-
     builtin_skills: str | None
 
+    def help(self, path: str) -> str: ...
+    def action(self, package: str, name: str) -> Action: ...
     @property
     def packages(self) -> Mapping[str, PackageView]: ...
-
     @property
     def skills(self) -> dict[str, Skill]: ...
 
@@ -65,32 +61,26 @@ def route(
         return _on_search(registry, path, args)
     list_hint = 'the path "?" lists what is installed'
     if not isinstance(path, str) or not path.strip():
-        raise DispatchError(
-            BAD_INPUT, 'a call needs a "path": "<package>/<action>"', hint=list_hint
-        )
+        msg = 'a call needs a "path": "<package>/<action>"'
+        raise DispatchError(BAD_INPUT, msg, hint=list_hint)
     path = path.strip()
     if path.endswith("?"):
         return Help(registry.help(path[:-1]))
     if path == SEARCH_PATH and SEARCH in registry.tools:
         msg = f"the search is a tool of its own, `{SEARCH}`, not a path of `{tool}`"
-        raise DispatchError(
-            BAD_INPUT,
-            msg,
-            hint="nothing was done; send " + calltext.render(SEARCH, args),
-        )
+        hint = "nothing was done; send " + calltext.render(SEARCH, args)
+        raise DispatchError(BAD_INPUT, msg, hint=hint)
     parts = path.split("/")
     if len(parts) != 2 or not all(parts):
-        raise DispatchError(
-            BAD_INPUT, f'a path is "<package>/<action>", not {path!r}', hint=list_hint
-        )
+        msg = f'a path is "<package>/<action>", not {path!r}'
+        raise DispatchError(BAD_INPUT, msg, hint=list_hint)
     action = registry.action(parts[0], parts[1])
     _through(tool, action.path, action.tool)
     return action
 
 
 def _on_search(registry: _Catalogue, path: Any, args: dict[str, Any]) -> Help | None:
-    """A call on the search tool. It takes no path: the one use of a path
-    there is help. An action's path is told which tool it goes through."""
+    """Route a search-tool call (no path except ``?`` help)."""
     if path is None:
         return None
     text = path.strip() if isinstance(path, str) else ""
@@ -108,9 +98,8 @@ def _on_search(registry: _Catalogue, path: Any, args: dict[str, Any]) -> Help | 
 def _through(tool: str, path: str, right: str) -> None:
     if tool != right:
         msg = f"{path} goes through the `{right}` tool, not `{tool}`"
-        raise DispatchError(
-            BAD_INPUT, msg, hint=f"nothing was done; send the same call with `{right}`"
-        )
+        hint = f"nothing was done; send the same call with `{right}`"
+        raise DispatchError(BAD_INPUT, msg, hint=hint)
 
 
 def _single_kind(kind: Any, args: Mapping[str, Any], searchers: list[Action]) -> str:
@@ -123,15 +112,10 @@ def _single_kind(kind: Any, args: Mapping[str, Any], searchers: list[Action]) ->
     rest = {k: v for k, v in args.items() if k != KIND_KEY}
     if key in ("*", "all", "any"):
         msg = f"`{KIND_KEY}` names one kind; without it every kind is searched"
-        raise DispatchError(
-            BAD_INPUT,
-            msg,
-            hint="nothing was done; send " + calltext.render(SEARCH, rest),
-        )
+        hint = "nothing was done; send " + calltext.render(SEARCH, rest)
+        raise DispatchError(BAD_INPUT, msg, hint=hint)
     if "," in key:
-        several = [
-            {**rest, KIND_KEY: one.strip()} for one in kind.split(",") if one.strip()
-        ]
+        several = [{**rest, KIND_KEY: o.strip()} for o in kind.split(",") if o.strip()]
         hint = "nothing was done; send one call for each kind: " + calltext.render(
             SEARCH, {CALLS_KEY: several}
         )
@@ -141,9 +125,13 @@ def _single_kind(kind: Any, args: Mapping[str, Any], searchers: list[Action]) ->
     return key
 
 
-def _no_search_hint(reg: _Catalogue, pkg: PackageView) -> str:
+def _no_search_hint(reg: _Catalogue, pkg: PackageView) -> str | None:
+    if reg.read_tool not in reg.tools:
+        return None
     reads = [
-        a.path for a in sorted_by_name(pkg.actions) if not reg.tools[a.tool].writes
+        a.path
+        for a in sorted_by_name(pkg.actions)
+        if a.tool in reg.tools and not reg.tools[a.tool].writes
     ]
     call = calltext.render(reg.read_tool, {PATH_KEY: f"{pkg.name}/?"})
     base = f"{call} lists its calls"
@@ -190,9 +178,14 @@ def _repair_args(
     return (updated, repairs) if changed else None
 
 
-def _id_list_hint(action: Action, args: Mapping[str, Any]) -> str:
+def _id_list_hint(action: Action, args: Mapping[str, Any], problems: list[str]) -> str:
     ids = args.get("id")
-    if not action.search and isinstance(ids, list) and 0 < len(ids) <= 20:
+    if (
+        not action.search
+        and isinstance(ids, list)
+        and 0 < len(ids) <= _ref.MAX_CALLS
+        and any(p.startswith("`id`:") for p in problems)
+    ):
         rest = {k: v for k, v in args.items() if k != "id"}
         calls = [{PATH_KEY: action.path, "id": one, **rest} for one in ids]
         rendered = calltext.render(action.tool, {CALLS_KEY: calls})
@@ -219,7 +212,7 @@ def _request(
                 loc = ".".join(map(str, err["loc"])) or "request"
                 problems.append(f"`{loc}`: {err['msg']}")
     msg = f"{action.path}: " + "; ".join(problems)
-    raise DispatchError(BAD_INPUT, msg, hint=_id_list_hint(action, args))
+    raise DispatchError(BAD_INPUT, msg, hint=_id_list_hint(action, args, problems))
 
 
 def arguments(
@@ -247,7 +240,7 @@ def arguments(
         raise DispatchError(
             BAD_INPUT,
             f"{action.path}: " + "; ".join(problems),
-            hint=_id_list_hint(action, args),
+            hint=_id_list_hint(action, args, problems),
         )
     return out, tuple(repairs)
 

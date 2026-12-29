@@ -525,3 +525,17 @@ def test_seeded_calltext_roundtrip_and_fuzz() -> None:
             assert type(exc) is ValueError
         else:
             assert tool in tools and isinstance(args, dict)
+
+
+def test_calltext_rejects_overflow_float_and_lenient_enforces_fast_path_depth() -> None:
+    """calltext rejects overflowing floats; lenient enforces _MAX_DEPTH on strict JSON fast path."""
+    from mcp_dispatch import lenient
+
+    with pytest.raises(ValueError, match="out of range"):
+        parse('get {"path": "a/b", "x": 1e500}', ("get",))
+
+    ok_depth, repairs = lenient.loads("[" * 128 + "]" * 128)
+    assert isinstance(ok_depth, list) and repairs == ()
+
+    with pytest.raises(ValueError, match="nesting is too deep"):
+        lenient.loads("[" * 129 + "]" * 129)

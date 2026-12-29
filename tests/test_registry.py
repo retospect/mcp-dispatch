@@ -1781,3 +1781,66 @@ def test_dispatch_error_format_and_multi_searcher_isolation():
     out = bound.run(None)
     assert '[good]\n{"q": "hello"}' in out
     assert "[bad]\n[error:Unavailable] bad search is unavailable" in out
+
+
+def test_failed_get_prefix_registration_atomic_backcompat_hints_and_fallback(
+    tmp_path, monkeypatch
+):
+    """Failed get_codes leaves no files; label/failed/report work; hints scoped; Registry falls back to words."""
+    import sys
+
+    from mcp_dispatch import PackageFiles
+    from mcp_dispatch._scope import scoped
+    from mcp_dispatch.registry import failed, label, report
+
+    # P1.12: failed get_codes registration must not publish package files.
+    fdir = tmp_path / "f"
+    fdir.mkdir()
+    (fdir / "a.txt").write_text("hi", encoding="utf-8")
+
+    class BadPrefix(Plugin):
+        """Bad prefix with files."""
+
+        get_codes = ("BAD!",)
+        package_files = PackageFiles(fdir)
+
+        @action(GET)
+        def get(self, call: Any, *, id: str) -> str:
+            """Read."""
+            return id
+
+    reg = Registry(builtin_skills=False)
+    with pytest.raises(ValueError, match="Invalid get prefix"):
+        reg.register("badp", BadPrefix)
+    assert reg.files.names() == ()
+
+    # P1.18: back-compat label, failed, report.
+    assert label({"path": "a/b"}) == "a/b"
+    assert label({}, "search") == "search"
+    assert failed("[error:BadInput] x") and not failed("ok")
+    rep = report([("a/b", "ok"), ("c/d", "[error:NotFound] gone")])
+    assert "2 calls, each on its own: 1 ok, 1 failed (2)." in rep
+
+    # P2.4 & P2.5: id-list hint only on id error; non-search hint omitted when read_tool hidden.
+    class Shelf(Plugin):
+        """Shelf without search."""
+
+        @action(GET)
+        def show(self, call: Any, *, id: list[str], title: str) -> str:
+            """Show."""
+            return title
+
+    reg.register("shelf", Shelf)
+    with pytest.raises(DispatchError) as exc_info:
+        reg.resolve(GET, {"path": "shelf/show", "id": ["1", "2"]})
+    assert "calls" not in (exc_info.value.hint or "")
+
+    view = scoped(reg, lambda t, p: t != GET)
+    with pytest.raises(DispatchError) as ns_exc:
+        view.resolve("search", {"q": "x", "t": "shelf"})
+    assert ns_exc.value.hint is None
+
+    # P2.8: Registry() falls back to words when fastembed is absent.
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    fallback_reg = Registry(builtin_skills=False)
+    assert fallback_reg.index.by == "words"

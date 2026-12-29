@@ -235,16 +235,15 @@ def encode_cell(value: Any, sep: str = "\t", *, escape: bool = True) -> str:
     if type(value).__module__ == "numpy" and hasattr(value, "item"):
         value = value.item()
     if value is True:
-        return "true"
-    if value is False:
-        return "false"
-    text = (
-        repr(value)
-        if isinstance(value, float)
-        else value
-        if isinstance(value, str)
-        else str(value)
-    )
+        text = "true"
+    elif value is False:
+        text = "false"
+    elif isinstance(value, float):
+        text = repr(value)
+    elif isinstance(value, str):
+        text = value
+    else:
+        text = str(value)
     if escape:
         text = escape_cell(text)
     if _needs_quotes(text, sep):

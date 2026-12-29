@@ -7,12 +7,12 @@ import inspect
 import json
 import math
 import typing
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import is_dataclass
 from decimal import Decimal
 from enum import Enum
 from types import NoneType, UnionType
-from typing import Annotated, Any, Literal, TypeAliasType, Union, get_args, get_origin
+from typing import Any, TypeAliasType, Union, get_args, get_origin
 from uuid import UUID
 
 from pydantic import BaseModel, TypeAdapter
@@ -31,7 +31,17 @@ _OK = (
     dt.time,
     dt.timedelta,
 )
-_SEQ = (dict, list, tuple, set, frozenset, Mapping, Sequence, Iterable)
+_SEQ = (dict, list, tuple, set, frozenset, Mapping, Sequence)
+_WRAPPERS = tuple(
+    w
+    for w in (
+        typing.Annotated,
+        typing.Required,
+        typing.NotRequired,
+        getattr(typing, "ReadOnly", None),
+    )
+    if w
+)
 
 
 def not_finite(v: Any) -> bool:
@@ -43,7 +53,7 @@ def not_finite(v: Any) -> bool:
     return isinstance(v, (list, tuple, set, frozenset)) and any(map(not_finite, v))
 
 
-def _check_cls(where: str, cls: type[Any], seen: set[type[Any]]) -> None:
+def _check_cls(where: str, cls: type[Any], seen: set[Any]) -> None:
     if issubclass(cls, (_OK, Enum)) or cls in _SEQ or cls in seen:
         return
     seen.add(cls)
@@ -57,23 +67,33 @@ def _check_cls(where: str, cls: type[Any], seen: set[type[Any]]) -> None:
         raise TypeError(f"{where}: {cls!r} cannot be frozen; use a JSON value type")
 
 
-def check_freezable(where: str, ann: Any, seen: set[type[Any]] | None = None) -> None:
+def _unwrap(ann: Any, seen: set[Any]) -> tuple[Any, bool]:
+    while hasattr(ann, "__supertype__"):
+        ann = ann.__supertype__
+    while isinstance(ann, TypeAliasType):
+        if ann in seen:
+            return None, True
+        seen.add(ann)
+        ann = ann.__value__
+    return ann, False
+
+
+def _is_container(orig: Any) -> bool:
+    return orig in (Union, UnionType) or (
+        isinstance(orig, type) and issubclass(orig, _SEQ)
+    )
+
+
+def check_freezable(where: str, ann: Any, seen: set[Any] | None = None) -> None:
     """Reject types that pass JSON schema generation but fail policy freezing."""
     seen = set() if seen is None else seen
-    if ann in (Any, object, None, Ellipsis):
-        return
-    if isinstance(ann, TypeAliasType):
-        return check_freezable(where, ann.__value__, seen)
-    if hasattr(ann, "__supertype__"):
-        return check_freezable(where, ann.__supertype__, seen)
+    ann, cycle = _unwrap(ann, seen)
     orig = get_origin(ann)
-    if orig is Literal:
+    if cycle or ann in (Any, object, None, Ellipsis) or orig is typing.Literal:
         return
-    if orig is Annotated:
+    if orig in _WRAPPERS:
         return check_freezable(where, get_args(ann)[0], seen)
-    if orig in (Union, UnionType) or (
-        isinstance(orig, type) and issubclass(orig, _SEQ)
-    ):
+    if _is_container(orig):
         for arg in get_args(ann):
             check_freezable(where, arg, seen)
     elif isinstance(ann, type):

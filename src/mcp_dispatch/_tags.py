@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 # The names of the standard tools, for a tag: @action(GET).
 GET = "get"
@@ -44,11 +44,22 @@ _FORM = (
     ' package, "<package>/<action>?" the arguments of one. Several calls at once:'
     ' {"calls": [{...}, {...}]};'
 )
-_READ = _FORM + " each runs on its own and all are answered together."
-_WRITE = (
-    _FORM + " every call is checked before any write starts, and a failed write stops"
+_READ_TAIL = " each runs on its own and all are answered together."
+_WRITE_TAIL = (
+    " every call is checked before any write starts, and a failed write stops"
     " later writes while keeping earlier receipts."
 )
+_READ, _WRITE = _FORM + _READ_TAIL, _FORM + _WRITE_TAIL
+
+
+def tool_description(
+    tool: Tool, *, write_batch: Literal["atomic", "independent"] = "atomic"
+) -> str:
+    """Adjust a standard write tool description when ``write_batch='independent'``."""
+    if write_batch == "independent" and tool.writes and _WRITE_TAIL in tool.description:
+        return tool.description.replace(_WRITE_TAIL, _READ_TAIL)
+    return tool.description
+
 
 #: what a client is told about each standard tool unless the host says it
 #: in its own words

@@ -389,3 +389,103 @@ def test_independent_write_batch_and_local_host_policies_and_outcome_content(
     ro = local_host(lambda: nullcontext(None), writable=False)
     (refused_write,) = dispatch.execute(CREATE, write(1), host=ro)
     assert refused_write.status == "refused" and refused_write.error == "Forbidden"
+
+
+def test_local_host_preserves_falsy_visible_and_rejects_awaitable_callbacks(dispatch):
+    """local_host honors falsy callable visible and rejects awaitable authorize/run callbacks."""
+    from mcp_dispatch._execution import execute
+
+    class _FalsyDeny:
+        def __bool__(self) -> bool:
+            return False
+
+        def __call__(self, tool: str, path: str) -> bool:
+            return False
+
+    falsy_host = local_host(lambda: nullcontext(None), visible=_FalsyDeny())
+    (denied,) = dispatch.execute(GET, {"path": "note/get", "id": "1"}, host=falsy_host)
+    assert denied.status == "refused" and denied.error == "NotFound"
+
+    ran = []
+
+    class _CustomAwaitable:
+        def __await__(self):
+            yield None
+
+    async def async_auth(bound):
+        ran.append("async_auth")
+
+    for bad_auth in (async_auth, lambda b: _CustomAwaitable()):
+        bad_host = local_host(lambda: nullcontext(None), authorize=bad_auth)
+        (res,) = dispatch.execute(CREATE, write(1), host=bad_host)
+        assert res.status == "refused" and res.error == "Unavailable"
+    assert not ran
+
+    bad_run_host = Host(
+        lambda *_: True,
+        lambda _: None,
+        lambda _: _CustomAwaitable(),  # type: ignore[return-value]
+    )
+    (bad_run,) = execute(dispatch.registry, CREATE, write(1), host=bad_run_host)
+    assert bad_run.status == "unknown"
+
+
+def test_mixed_read_batch_bare_id_partial_refusal_foci_and_independent_help():
+    """Mixed bare-id read batches refuse only bad items; hidden tools skip alias lookup; None id omitted from foci."""
+    from mcp_dispatch import GET, Plugin, action
+    from mcp_dispatch._batch import current_get
+    from mcp_dispatch._execution import execute
+
+    seen_foci: list[frozenset[str]] = []
+
+    class Notes(Plugin):
+        """Notes."""
+
+        get_codes = ("nt",)
+
+        @action(GET)
+        def get(self, call, *, id: str | None = None) -> str:
+            """Read a note."""
+            scope = current_get()
+            if scope is not None:
+                seen_foci.append(scope.foci)
+            return f"note:{id}"
+
+    d = Dispatch(skill_search="words")
+    d.add("note", Notes)
+    alias_calls: list[str] = []
+
+    def _record_alias(raw: str) -> str | None:
+        alias_calls.append(raw)
+        return None
+
+    d.registry.resolve_alias = _record_alias
+
+    host = local_host(lambda: nullcontext(None))
+    rows = execute(d.registry, GET, {"id": ["nt1", "nope", "nt2"]}, host=host)
+    assert [r.status for r in rows] == ["read", "refused", "read"]
+    assert rows[0].payload == "note:nt1" and rows[2].payload == "note:nt2"
+
+    rows2 = execute(
+        d.registry, GET, {"calls": [{"id": "nt1"}, {"id": "nope"}]}, host=host
+    )
+    assert [r.status for r in rows2] == ["read", "refused"]
+
+    # Hidden tool must not call resolve_alias.
+    alias_calls.clear()
+    hide_get = local_host(lambda: nullcontext(None), visible=lambda t, p: t != GET)
+    (hidden_res,) = execute(d.registry, GET, {"id": "secret-alias"}, host=hide_get)
+    assert hidden_res.status == "refused" and not alias_calls
+
+    # Optional None id must not pollute current_get().foci with "None".
+    seen_foci.clear()
+    (none_res,) = execute(d.registry, GET, {"path": "note/get"}, host=host)
+    assert none_res.status == "read" and seen_foci == [frozenset()]
+
+    # write_batch="independent" updates scoped root help and tool description.
+    (ind_help,) = execute(
+        d.registry, GET, {"path": "?"}, host=host, write_batch="independent"
+    )
+    assert "Each runs on its own and all are answered together." in str(
+        ind_help.payload
+    )

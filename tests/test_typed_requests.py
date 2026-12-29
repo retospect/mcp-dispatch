@@ -366,3 +366,45 @@ def test_typed_request_lenient_json_enum_defaults_and_unfreezable_rejection():
     for name, cls in (("bad1", BadTyped), ("bad2", BadKw)):
         with pytest.raises(TypeError, match="cannot be frozen"):
             reg.register(name, cls)
+
+
+from collections.abc import Iterable as _Iterable
+from typing import NotRequired as _NotRequired
+from typing import Required as _Required
+from typing import TypedDict as _TypedDict
+
+type _TreeNode = list[_TreeNode]
+
+
+class _Meta(_TypedDict):
+    req: _Required[str]
+    opt: _NotRequired[int]
+
+
+def test_check_freezable_recursive_alias_typeddict_wrappers_and_unfreezable_iterable():
+    """check_freezable handles recursive TypeAliasType and TypedDict wrappers, rejecting Iterable."""
+
+    class Good(Plugin):
+        """Recursive alias and TypedDict wrappers."""
+
+        @action(GET)
+        def walk(self, call: Any, *, tree: _TreeNode, meta: _Meta) -> str:
+            """Walk."""
+            return f"{len(tree)}:{meta['req']}"
+
+    class BadIter(Plugin):
+        """Unfreezable Iterable annotation."""
+
+        @action(GET)
+        def feed(self, call: Any, *, xs: _Iterable[int]) -> str:
+            """Feed."""
+            return str(list(xs))
+
+    reg = Registry(builtin_skills=False)
+    reg.register("good", Good)
+    bound = reg.resolve(GET, {"path": "good/walk", "tree": [[]], "meta": {"req": "ok"}})
+    assert isinstance(bound, Bound)
+    assert bound.run(None) == "1:ok"
+
+    with pytest.raises(TypeError, match="cannot be frozen"):
+        reg.register("baditer", BadIter)

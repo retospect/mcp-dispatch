@@ -213,24 +213,40 @@ class _Parser:
         return out
 
 
+def _check_depth(root: Any) -> None:
+    stack: list[tuple[Any, int]] = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if isinstance(node, dict):
+            nxt = depth + 1
+            if nxt > _MAX_DEPTH:
+                raise ValueError("nesting is too deep at character 1")
+            stack.extend((v, nxt) for v in node.values())
+        elif isinstance(node, list):
+            nxt = depth + 1
+            if nxt > _MAX_DEPTH:
+                raise ValueError("nesting is too deep at character 1")
+            stack.extend((v, nxt) for v in node)
+
+
 def loads(text: str) -> tuple[Any, tuple[str, ...]]:
     """The value of a JSON text and what had to be repaired to read it.
 
     Raises ``ValueError`` when it is not JSON even with the repairs.
     """
     try:
-        return (
-            json.loads(
-                text,
-                parse_constant=_no_constant,
-                parse_float=_finite_float,
-            ),
-            (),
+        parsed = json.loads(
+            text,
+            parse_constant=_no_constant,
+            parse_float=_finite_float,
         )
     except RecursionError:
         raise ValueError("nesting is too deep at character 1") from None
     except ValueError:
         pass
+    else:
+        _check_depth(parsed)
+        return parsed, ()
     parser = _Parser(text)
     value = parser.value()
     if parser.peek():

@@ -15,6 +15,7 @@ these and does not carry a copy. Standard library only.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Iterable, Iterator
 from functools import lru_cache
@@ -144,7 +145,14 @@ def _no_constant(name: str) -> Any:
     raise ValueError(f"{name} is not a JSON value; write a number")
 
 
-_DECODER = json.JSONDecoder(parse_constant=_no_constant)
+def _finite_float(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError(f"number out of range {raw!r}")
+    return value
+
+
+_DECODER = json.JSONDecoder(parse_constant=_no_constant, parse_float=_finite_float)
 
 
 def _decode(text: str, found: re.Match[str], noun: str) -> tuple[dict[str, Any], int]:

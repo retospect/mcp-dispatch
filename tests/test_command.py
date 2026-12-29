@@ -597,3 +597,26 @@ def test_render_budget_truncated_flag_single_read_notice_and_legacy_run_refusal(
         registry, "get", {"path": "shelf/show", "book": "B"}, refusing_run
     )
     assert not ok and "[error:NotFound] gone\nnext: check list" in text
+
+
+def test_render_sanitizes_lone_surrogates_and_command_rejects_nonfinite_json():
+    """render replaces lone surrogates in text/items; command.arguments rejects non-finite JSON."""
+    import json
+
+    from mcp_dispatch import _render
+
+    dirty = Outcome("committed", {"a": "hi\ud800there"}, receipt="R\ud8001")
+    shown = _render.render([dirty])
+    shown.text.encode("utf-8")
+    json.dumps(shown.items, ensure_ascii=False).encode("utf-8")
+    assert shown.items[0]["payload"] == {"a": "hi?there"}
+    assert shown.items[0]["receipt"] == "R?1"
+
+    for raw in (
+        '{"path": "shelf/add", "x": 1e500}',
+        '{"path": "shelf/add", "x": NaN}',
+        '{"path": "shelf/add", "x": Infinity}',
+    ):
+        with pytest.raises(DispatchError) as exc_info:
+            command.arguments([raw])
+        assert exc_info.value.code == "BadInput"

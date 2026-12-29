@@ -46,6 +46,7 @@ class Param:
     default: Any
     text: str  # the description from Args or the model field
     typed: bool = False
+    raw_default: Any = _REQUIRED
 
     @property
     def required(self) -> bool:
@@ -77,10 +78,7 @@ class Action:
     owner: Any = None
 
     def function(self) -> Callable[..., Any]:
-        """The function to call now: what its module, or its plugin, has under
-        the action's name at this moment. So a test that replaces a function
-        where it is defined (``monkeypatch.setattr(handlers, "put", ...)``)
-        replaces the action, as it replaces every other use of that name."""
+        """Resolve the current callable on its defining module or plugin."""
         if self.owner is None:
             return self.fn
         found: Callable[..., Any] = getattr(self.owner, self.name, self.fn)
@@ -112,13 +110,10 @@ class PackageView(Protocol):
 
     @property
     def name(self) -> str: ...
-
     @property
     def doc(self) -> Doc: ...
-
     @property
     def actions(self) -> Mapping[str, Action]: ...
-
     @property
     def search(self) -> Action | None: ...
 
@@ -242,7 +237,9 @@ def _parameter(
         ) from exc
     _request.check_freezable(f"{where}.{p.name}", hints[p.name])
     default = _json_default(where, p, adapter)
-    return Param(p.name, adapter, default, doc.args.get(p.name, ""))
+    return Param(
+        p.name, adapter, default, doc.args.get(p.name, ""), raw_default=p.default
+    )
 
 
 def _parameters(

@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
 from copy import deepcopy
 from dataclasses import dataclass, replace
-from inspect import iscoroutine
+from inspect import isawaitable, iscoroutine
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -31,7 +31,7 @@ class Outcome:
     content: tuple[Any, ...] = ()
 
     def __post_init__(self) -> None:
-        allowed = {
+        ok = {
             "committed": ("none",),
             "read": ("none",),
             "unstarted": ("none",),
@@ -39,10 +39,10 @@ class Outcome:
             "failed": ("none", "fix", "reread", "replay"),
             "unknown": ("replay", "reconcile"),
         }
-        if self.retry not in allowed.get(self.status, ()):
+        if self.retry not in ok.get(self.status, ()):
             raise ValueError("Invalid status or retry advice for this outcome.")
-        for value in (self.error, self.receipt):
-            if value is not None and (not isinstance(value, str) or not value.strip()):
+        for v in (self.error, self.receipt):
+            if v is not None and (not isinstance(v, str) or not v.strip()):
                 raise ValueError("Use a nonempty error code or receipt identifier.")
         if (self.status == "committed") != (self.receipt is not None):
             raise ValueError("Only a committed write must have a receipt.")
@@ -106,19 +106,21 @@ def local_host(
     writable: bool = True,
 ) -> Host:
     """Confirm immediate local effects only after the context exits successfully."""
+    check_visible = (lambda t, p: True) if visible is None else visible
 
-    def check(bound: Bound) -> None:
+    def check(bound: Bound) -> Any:
         if not writable and bound.tool.writes:
             raise DispatchError("Forbidden", f"{bound.action.path} is read-only")
-        if authorize is not None:
-            authorize(bound)
+        return authorize(bound) if authorize is not None else None
 
-    return Host(
-        visible or (lambda t, p: True), check, lambda b: _run_local(make, b, writable)
-    )
+    return Host(check_visible, check, lambda b: _run_local(make, b, writable))
 
 
-def _prepare(registry: Registry, tool: str, item: Mapping[str, Any]) -> Bound | Outcome:
+def _prepare(
+    registry: Registry, tool: str, item: Mapping[str, Any] | DispatchError
+) -> Bound | Outcome:
+    if isinstance(item, DispatchError):
+        return _refused(item)
     try:
         if tool not in registry.tools:
             raise DispatchError(NOT_FOUND, f"this host has no tool {tool!r}")
@@ -142,7 +144,7 @@ def _authorize(item: Bound | Outcome, host: Host) -> Bound | Outcome:
             decision = check(target)
             if iscoroutine(decision):
                 decision.close()
-            if decision is not None:
+            if decision is not None or isawaitable(decision):
                 raise TypeError("authorize must return None or raise DispatchError.")
     except DispatchError as exc:
         return _refused(exc)
@@ -158,6 +160,8 @@ def _run(host: Host, bound: Bound) -> Outcome:
         result = host.run(bound)
         if iscoroutine(result):
             result.close()
+        if isawaitable(result):
+            raise TypeError("run must return Outcome synchronously.")
         if isinstance(result, Outcome):
             if result.status in ("refused", "failed", "committed" if write else "read"):
                 return result
@@ -212,26 +216,32 @@ def execute(
         snapshot = deepcopy(dict(arguments))
         if _reg.CALLS_KEY in snapshot:
             count = len(_reg.parse_batch(snapshot, tool).calls)
-        view = scoped(registry, host.visible)
-        batch = view.batch(snapshot, tool)
-        items = batch.calls if batch else [snapshot]
+        view = scoped(registry, host.visible, write_batch=write_batch)
+        if tool not in view.tools:
+            raise DispatchError(NOT_FOUND, f"this host has no tool {tool!r}")
+        from mcp_dispatch._batch import expand_batch
+
+        items, batch_repairs = expand_batch(
+            view._route_each, snapshot, tool, read_tool=view.read_tool
+        )
         count = len(items)
     except DispatchError as exc:
         return [_refused(exc)] * count
     except Exception:
         log.exception("Cannot prepare the request")
-        return [
-            _refused(DispatchError("Unavailable", "cannot prepare this request"))
-        ] * count
+        err = DispatchError("Unavailable", "cannot prepare this request")
+        return [_refused(err)] * count
     prepared = [_prepare(view, tool, item) for item in items]
     plan = [_authorize(item, host) for item in prepared]
     foci = [
         str(p.params["id"])
         for p in plan
-        if tool == view.read_tool and isinstance(p, Bound) and "id" in p.params
+        if tool == view.read_tool
+        and isinstance(p, Bound)
+        and p.params.get("id") is not None
     ]
     with _reg.get_scope(foci):
         results = _execute(plan, host, write_batch == "atomic")
-    if batch:
-        results[0] = _note(results[0], batch.repairs)
+    if batch_repairs:
+        results[0] = _note(results[0], batch_repairs)
     return results
