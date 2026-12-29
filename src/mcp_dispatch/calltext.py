@@ -154,6 +154,11 @@ def _decode(text: str, found: re.Match[str], noun: str) -> tuple[dict[str, Any],
         arguments, end = _DECODER.raw_decode(text, found.end())
     except json.JSONDecodeError as exc:
         raise ValueError(_not_json(text, found.start(), exc, noun)) from exc
+    except RecursionError as exc:
+        raise ValueError(
+            f"the {noun} `{_shown(text, found.start())}` is not JSON:"
+            " nesting is too deep"
+        ) from exc
     except ValueError as exc:  # NaN, Infinity
         raise ValueError(
             f"the {noun} `{_shown(text, found.start())}` is not JSON: {exc}"

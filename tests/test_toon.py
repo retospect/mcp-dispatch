@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import random
+from collections.abc import Iterator, Sequence
 from pathlib import PurePosixPath
 from typing import Any, cast
 
@@ -10,7 +12,7 @@ import pytest
 
 import mcp_dispatch
 from mcp_dispatch import toon
-from mcp_dispatch.toon import _encode_cell, dump, escape_cell, load, unescape_cell
+from mcp_dispatch.toon import dump, encode_cell, escape_cell, load, unescape_cell
 
 #: Tab plus every line break ``str.splitlines`` honours.
 BREAKERS = {
@@ -63,9 +65,11 @@ def _stringify(rows: list[dict[str, object]]) -> list[dict[str, str]]:
 
 
 def test_the_package_offers_the_module() -> None:
-    """Top-level package exports toon in both attribute lookup and __all__."""
+    """Top-level package exports toon and toon exports encode_cell."""
     assert mcp_dispatch.toon is toon
     assert "toon" in mcp_dispatch.__all__
+    assert "encode_cell" in toon.__all__
+    assert toon.encode_cell is encode_cell
 
 
 # --- dump ---------------------------------------------------------------------
@@ -140,12 +144,13 @@ def test_scalar_encoding_and_duck_typed_numpy_scalars() -> None:
 
 
 def test_escape_and_quoting_rules_for_dump() -> None:
-    """Breakers escape visibly, bare quotes pass through, non-tab sep wraps cells."""
+    """Breakers escape visibly, mid-cell quotes stay bare, leading quotes and sep wrap."""
     assert dump([{"a": "ab\tcd"}]) == "{a}\nab\\tcd"
     assert dump([{"a": "line1\nline2"}]) == "{a}\nline1\\nline2"
     assert dump([{"a": "x\ry"}]) == "{a}\nx\\ry"
     assert dump([{"a": 'he said "hi"'}]) == '{a}\nhe said "hi"'
-    assert dump([{"a": '"already-quoted"'}]) == '{a}\n"already-quoted"'
+    assert dump([{"a": '"already-quoted"'}]) == '{a}\n"""already-quoted"""'
+    assert load(dump([{"a": '"already-quoted"'}])) == [{"a": '"already-quoted"'}]
     assert dump([{"a": 'he said "hi"\nthen left'}]) == '{a}\nhe said "hi"\\nthen left'
     assert dump([{"a": "hello world"}]) == "{a}\nhello world"
     assert dump([{"weird\tkey": "v"}]) == "{weird\\tkey}\nv"
@@ -158,17 +163,45 @@ def test_escape_and_quoting_rules_for_dump() -> None:
 
 def test_encode_cell_without_escape_quotes_raw_breakers() -> None:
     """Opting out of escaping preserves backslashes and wraps raw breakers in quotes."""
-    assert _encode_cell(r"\nu", "\t", escape=False) == r"\nu"
-    assert _encode_cell("a\nb", "\t", escape=False) == '"a\nb"'
-    assert _encode_cell('a\t"b"', "\t", escape=False) == '"a\t""b"""'
+    assert encode_cell(r"\nu", escape=False) == r"\nu"
+    assert encode_cell("a\nb", "\t", escape=False) == '"a\nb"'
+    assert encode_cell('a\t"b"', "\t", escape=False) == '"a\t""b"""'
+    assert encode_cell('"lead') == '"""lead"'
 
 
-def test_dump_rejects_invalid_top_level_or_row_types() -> None:
-    """dump raises TypeError for non-list/non-mapping inputs and non-mapping rows."""
-    with pytest.raises(TypeError):
-        dump(cast(Any, "not a row"))
-    with pytest.raises(TypeError):
-        dump(cast(Any, [1, 2, 3]))
+def test_dump_accepts_sequences_and_rejects_invalid_inputs() -> None:
+    """dump accepts tuples and custom Sequences while rejecting strings, bytes and bad rows."""
+
+    class RowSeq(Sequence[dict[str, str]]):
+        def __init__(self, items: list[dict[str, str]]) -> None:
+            self._items = items
+
+        def __getitem__(self, index: Any) -> Any:
+            return self._items[index]
+
+        def __len__(self) -> int:
+            return len(self._items)
+
+        def __iter__(self) -> Iterator[dict[str, str]]:
+            return iter(self._items)
+
+    assert dump(({"a": "1", "b": "2"}, {"a": "3", "b": "4"})) == "{a\tb}\n1\t2\n3\t4"
+    assert dump(RowSeq([{"a": "1"}])) == "{a}\n1"
+    assert dump([{}]) == ""
+    for bad in ("not a row", b"bytes", bytearray(b"ba"), [1, 2, 3], (1,)):
+        with pytest.raises(TypeError):
+            dump(cast(Any, bad))
+
+
+@pytest.mark.parametrize("bad_sep", ["", "\n", "\r", "\r\n", '"', ',"'])
+def test_invalid_separator_is_rejected(bad_sep: str) -> None:
+    """Empty, line-breaking or quote-containing separators raise ValueError."""
+    with pytest.raises(ValueError, match="sep"):
+        dump([{"a": "1"}], sep=bad_sep)
+    with pytest.raises(ValueError, match="sep"):
+        load("{a}\n1", sep=bad_sep)
+    with pytest.raises(ValueError, match="sep"):
+        encode_cell("1", bad_sep)
 
 
 # --- load ---------------------------------------------------------------------
@@ -325,3 +358,155 @@ def test_escapes_are_visible_and_non_tab_sep_quotes_and_escapes() -> None:
 def test_cell_without_a_breaker_is_emitted_unchanged(cell: str) -> None:
     """Backslashes are not doubled so call recipes and LaTeX emit verbatim."""
     assert dump([{"a": cell}]) == "{a}\n" + cell
+
+
+# --- codec hardening regressions & seeded property/fuzz tests -----------------
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{"a": '"hello" world'}],
+        [{"a": '"oops', "b": "ok"}],
+        [{"a": '"', "b": '""'}, {"a": '"""', "b": 'mid"quote'}],
+        [{"a": '"\n"'}],
+        [{"a": ""}],
+        [{"a": None}],
+        [{"a": ""}, {"a": "x"}],
+        [{"a": "x"}, {"a": ""}],
+        [{"a": ""}, {"a": ""}],
+        [{"": "1"}],
+        [{"": ""}],
+        [{"{a}": "1", "b}": "2"}],
+    ],
+)
+def test_leading_quotes_single_empty_rows_and_braced_headers_roundtrip(
+    rows: list[dict[str, object]],
+) -> None:
+    """Leading quotes, 1-column empty rows, empty headers and braced keys round-trip."""
+    dumped = dump(rows)
+    expected = _stringify(rows)
+    assert load(dumped) == expected
+    assert load(dumped + "\n") == expected
+    assert load("\n" + dumped + "\r\n") == expected
+
+
+@pytest.mark.parametrize("sep", [",", "|", " | ", "::"])
+def test_non_tab_separator_in_headers_and_cells_roundtrips(sep: str) -> None:
+    """Headers and cells containing a custom separator survive braced header parsing."""
+    rows = [
+        {f"a{sep}b": f'"{sep}v1', "c": f"x{sep}y", f"d{sep}e": ""},
+        {f"a{sep}b": "", "c": '"', f"d{sep}e": f"{{z{sep}w}}"},
+    ]
+    dumped = dump(rows, sep=sep)
+    assert load(dumped, sep=sep) == rows
+
+
+def test_empty_braced_header_returns_empty_list() -> None:
+    """A bare empty braced header or header with trailing newline yields no rows."""
+    assert load("{}\n1") == []
+    assert load("{a}\n") == []
+
+
+def _rand_text(rng: random.Random, *, sep: str) -> str:
+    alphabet = [
+        "a",
+        "b",
+        "1",
+        " ",
+        '"',
+        "'",
+        "{",
+        "}",
+        ",",
+        "|",
+        ";",
+        "\t",
+        "\n",
+        "\r",
+        "\v",
+        "\f",
+        "\x85",
+        "\u2028",
+        "\u2029",
+        "é",
+        "界",
+        "😀",
+        sep,
+    ]
+    length = rng.randint(0, 12)
+    return "".join(rng.choice(alphabet) for _ in range(length))
+
+
+def test_seeded_random_tables_roundtrip_losslessly() -> None:
+    """Deterministic property test: random TOON tables round-trip across separators."""
+    rng = random.Random(20261229)
+    separators = ("\t", ",", "|", ";", " | ")
+    for _ in range(180):
+        sep = rng.choice(separators)
+        ncols = rng.randint(1, 6)
+        cols: list[str] = []
+        while len(cols) < ncols:
+            name = _rand_text(rng, sep=sep)
+            if name not in cols:
+                cols.append(name)
+        nrows = rng.randint(0, 15)
+        rows: list[dict[str, object]] = []
+        for _ in range(nrows):
+            row: dict[str, object] = {}
+            for col in cols:
+                pick = rng.randint(0, 5)
+                if pick == 0:
+                    row[col] = None
+                elif pick == 1:
+                    row[col] = rng.choice((True, False))
+                elif pick == 2:
+                    row[col] = rng.randint(-1000, 1000)
+                elif pick == 3:
+                    row[col] = round(rng.uniform(-100, 100), 4)
+                else:
+                    row[col] = _rand_text(rng, sep=sep)
+            rows.append(row)
+        data: Any = tuple(rows) if rng.random() < 0.3 else rows
+        use_schema = cols if rng.random() < 0.5 else None
+        dumped = dump(data, sep=sep, schema=use_schema)
+        if not rows:
+            assert load(dumped, sep=sep) == []
+            continue
+        assert not dumped.endswith("\n")
+        assert len(dumped.splitlines()) == 1 + len(rows)
+        expected = _stringify(rows)
+        assert load(dumped, sep=sep) == expected
+        assert load(dumped + "\n", sep=sep) == expected
+
+
+def test_seeded_random_malformed_toon_never_crashes_or_hangs() -> None:
+    """Deterministic fuzz test: arbitrary strings never crash or hang toon.load."""
+    rng = random.Random(20261230)
+    pool = [
+        '"',
+        "{",
+        "}",
+        "\t",
+        ",",
+        "|",
+        "\n",
+        "\r",
+        "\\",
+        "n",
+        "t",
+        "u",
+        "0",
+        "a",
+        " ",
+    ]
+    for _ in range(200):
+        sep = rng.choice(("\t", ",", "|"))
+        raw = "".join(rng.choice(pool) for _ in range(rng.randint(0, 80)))
+        parsed = load(raw, sep=sep)
+        assert isinstance(parsed, list)
+        assert all(
+            isinstance(row, dict)
+            and all(isinstance(k, str) and isinstance(v, str) for k, v in row.items())
+            for row in parsed
+        )

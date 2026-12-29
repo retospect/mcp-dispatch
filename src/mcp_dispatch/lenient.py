@@ -14,23 +14,39 @@ comma, text after the end) is refused: guessing there could change the meaning.
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _WORD_RE = re.compile(r"[A-Za-z_][\w.\-]*")
+_HEX4_RE = re.compile(r"[0-9a-fA-F]{4}")
 _ESCAPES = {
     "n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f",
     "/": "/", "\\": "\\", '"': '"', "'": "'",
 }  # fmt: skip
 _WORDS = {"true": True, "false": False, "null": None}
 _PYTHON_WORDS = {"True": True, "False": False, "None": None}
+_NON_JSON_CONSTANTS = frozenset({"NaN", "Infinity"})
+_MAX_DEPTH = 128
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not a JSON value")
+
+
+def _finite_float(raw: str) -> float:
+    value = float(raw)
+    if not math.isfinite(value):
+        raise ValueError(f"number out of range {raw!r}")
+    return value
 
 
 class _Parser:
     def __init__(self, text: str) -> None:
         self.text = text
         self.at = 0
+        self.depth = 0
         self.repairs: list[str] = []
 
     def note(self, what: str) -> None:
@@ -45,6 +61,31 @@ class _Parser:
     def fail(self, what: str) -> ValueError:
         return ValueError(f"{what} at character {self.at + 1}")
 
+    def _enter(self) -> None:
+        self.depth += 1
+        if self.depth > _MAX_DEPTH:
+            raise self.fail("nesting is too deep")
+
+    def _number(self, raw: str) -> int | float:
+        try:
+            value: int | float = json.loads(raw, parse_float=_finite_float)
+        except ValueError:
+            raise self.fail(f"invalid number {raw!r}") from None
+        self.at += len(raw)
+        return value
+
+    def _word(self, word: str) -> Any:
+        if word in _NON_JSON_CONSTANTS:
+            raise self.fail(f"{word} is not a JSON value")
+        self.at += len(word)
+        if word in _WORDS:
+            return _WORDS[word]
+        if word in _PYTHON_WORDS:
+            self.note(f"`{word}` for `{json.dumps(_PYTHON_WORDS[word])}`")
+            return _PYTHON_WORDS[word]
+        self.note(f"unquoted text `{word}`")
+        return word
+
     def value(self) -> Any:
         c = self.peek()
         if c == "{":
@@ -53,22 +94,32 @@ class _Parser:
             return self.array()
         if c in ('"', "'"):
             return self.string()
+        if self.text.startswith("-Infinity", self.at) and not _WORD_RE.match(
+            self.text, self.at + len("-Infinity")
+        ):
+            raise self.fail("-Infinity is not a JSON value")
         found = _NUMBER_RE.match(self.text, self.at)
         if found:
-            self.at = found.end()
-            return json.loads(found.group(0))
+            return self._number(found.group(0))
         found = _WORD_RE.match(self.text, self.at)
-        if not found:
-            raise self.fail(f"unexpected {c!r}" if c else "the text ends early")
-        self.at = found.end()
-        word = found.group(0)
-        if word in _WORDS:
-            return _WORDS[word]
-        if word in _PYTHON_WORDS:
-            self.note(f"`{word}` for `{json.dumps(_PYTHON_WORDS[word])}`")
-            return _PYTHON_WORDS[word]
-        self.note(f"unquoted text `{word}`")
-        return word
+        if found:
+            return self._word(found.group(0))
+        raise self.fail(f"unexpected {c!r}" if c else "the text ends early")
+
+    def _unicode_escape(self) -> str:
+        digits = self.text[self.at : self.at + 4]
+        if not _HEX4_RE.fullmatch(digits):
+            raise self.fail("a \\u escape needs four hex digits")
+        code = int(digits, 16)
+        self.at += 4
+        if 0xD800 <= code <= 0xDBFF and self.text[self.at : self.at + 2] == "\\u":
+            low_digits = self.text[self.at + 2 : self.at + 6]
+            if _HEX4_RE.fullmatch(low_digits):
+                low = int(low_digits, 16)
+                if 0xDC00 <= low <= 0xDFFF:
+                    self.at += 6
+                    return chr(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00))
+        return chr(code)
 
     def string(self) -> str:
         quote = self.text[self.at]
@@ -91,11 +142,7 @@ class _Parser:
             escape = self.text[self.at : self.at + 1]
             self.at += 1
             if escape == "u":
-                digits = self.text[self.at : self.at + 4]
-                if not re.fullmatch(r"[0-9a-fA-F]{4}", digits):
-                    raise self.fail("a \\u escape needs four hex digits")
-                out.append(chr(int(digits, 16)))
-                self.at += 4
+                out.append(self._unicode_escape())
             elif escape in _ESCAPES:
                 out.append(_ESCAPES[escape])
             else:
@@ -127,32 +174,40 @@ class _Parser:
         c = self.peek()
         if c == ",":
             self.at += 1
-            if self.peek() == close:
+            if self.peek() in (close, ""):
                 self.note("a trailing comma")
         elif c and c != close:
             raise self.fail(f"`,` or `{close}` is expected")
 
     def object(self) -> dict[str, Any]:
+        self._enter()
         self.at += 1
         out: dict[str, Any] = {}
-        while not self.closed("}"):
-            key = self.key()
-            c = self.peek()
-            if c == "=":
-                self.note("`=` for `:`")
-            elif c != ":":
-                raise self.fail("`:` is expected after a key")
-            self.at += 1
-            out[key] = self.value()
-            self.separator("}")
+        try:
+            while not self.closed("}"):
+                key = self.key()
+                c = self.peek()
+                if c == "=":
+                    self.note("`=` for `:`")
+                elif c != ":":
+                    raise self.fail("`:` is expected after a key")
+                self.at += 1
+                out[key] = self.value()
+                self.separator("}")
+        finally:
+            self.depth -= 1
         return out
 
     def array(self) -> list[Any]:
+        self._enter()
         self.at += 1
         out: list[Any] = []
-        while not self.closed("]"):
-            out.append(self.value())
-            self.separator("]")
+        try:
+            while not self.closed("]"):
+                out.append(self.value())
+                self.separator("]")
+        finally:
+            self.depth -= 1
         return out
 
 
@@ -162,7 +217,16 @@ def loads(text: str) -> tuple[Any, tuple[str, ...]]:
     Raises ``ValueError`` when it is not JSON even with the repairs.
     """
     try:
-        return json.loads(text), ()
+        return (
+            json.loads(
+                text,
+                parse_constant=_no_constant,
+                parse_float=_finite_float,
+            ),
+            (),
+        )
+    except RecursionError:
+        raise ValueError("nesting is too deep at character 1") from None
     except ValueError:
         pass
     parser = _Parser(text)
