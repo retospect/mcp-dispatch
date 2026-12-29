@@ -42,6 +42,17 @@ class _Parameter(Param):
         return self.show(super().type_text()) or "value"
 
 
+_SKILL_REF = re.compile(r'["\']skill["\']|\bt\s*=\s*skill\b')
+
+
+def _normalize_calls(text: str, tools: tuple[str, ...]) -> str:
+    if not tools:
+        return text
+    names = "|".join(map(re.escape, tools))
+    pat = re.compile(rf'"(?:\\.|[^"\\])*"|(?<![\w./-])({names})[ \t]+(?=\{{)')
+    return pat.sub(lambda m: f"{m.group(1)} " if m.group(1) else m.group(0), text)
+
+
 class Scope(Registry):
     """Reuse the host's lazy loader and cached embeddings in a private view."""
 
@@ -70,12 +81,7 @@ class Scope(Registry):
         self.tools = {k: v for k, v in source.tools.items() if self._visible(k, "")}
         self.files = source.files._scope(self._file_allowed)
         has_skills = self.builtin_skills is not None or "skill" in source.names()
-        self.suggest_skills = (
-            has_skills
-            and {SEARCH, self.read_tool} <= self.tools.keys()
-            and self._visible(SEARCH, "skill/search")
-            and self._visible(self.read_tool, "skill/get")
-        )
+        self.suggest_skills = self._can_search_skills()
         for key, tool in self.tools.items():
             raw = tool_description(tool, write_batch=self.write_batch)
             desc = self._text(raw)
@@ -83,12 +89,39 @@ class Scope(Registry):
                 key == SEARCH
                 and not self.suggest_skills
                 and (has_skills or tool.description == SEARCH_DESCRIPTION)
-                and '"skill"' in desc
+                and _SKILL_REF.search(desc) is not None
             )
             if not desc or hide_skill:
                 desc = f"Use {key} for visible operations."
             if desc != tool.description:
                 self.tools[key] = replace(tool, description=desc)
+
+    def _can_search_skills(self) -> bool:
+        if {SEARCH, self.read_tool} - self.tools.keys():
+            return False
+        if not (
+            self._visible(SEARCH, "skill/search")
+            and self._visible(self.read_tool, "skill/get")
+        ):
+            return False
+        if self.builtin_skills is not None:
+            return True
+        if "skill" not in self._source.names():
+            return False
+        try:
+            pkg = self._source.package("skill")
+        except DispatchError:
+            return False
+        get_act = pkg.actions.get("get")
+        if get_act is None or not self._permitted(get_act):
+            return False
+        if pkg.search is not None:
+            return self._permitted(pkg.search)
+        all_s = [p.search for p in self._source.packages.values() if p.search]
+        cands = [a for a in all_s if "skill" in a.kinds] or [
+            a for a in all_s if not a.kinds
+        ]
+        return bool(cands) and any(self._permitted(a) for a in cands)
 
     def _file_allowed(self, name: str) -> bool:
         owner, _, relative = name.partition("/")
@@ -227,12 +260,10 @@ class Scope(Registry):
     def _body(self, text: str) -> bool:
         """Check the exact text served in case a file changed after registration."""
         tools = tuple(self._source.tools)
-        if tools:
-            names = "|".join(map(re.escape, tools))
-            text = re.sub(rf"(?<![\w./-])({names})[ \t]+(?=\{{)", r"\1 ", text)
+        normalized = _normalize_calls(text, tools)
         try:
-            uses, links = references(text, tools)
-            calls = list(example_calls(text, tools))
+            uses, links = references(normalized, tools)
+            calls = list(example_calls(normalized, tools))
         except ValueError:
             return False
         for _, item in calls:

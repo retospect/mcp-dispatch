@@ -28,9 +28,8 @@ log = logging.getLogger("mcp_dispatch")
 def _freeze(value: Any) -> Any:
     """Copy containers all the way down, including nested validated models."""
     if isinstance(value, BaseModel):
-        data = {key: getattr(value, key) for key in type(value).model_fields}
-        if value.model_extra:
-            data.update(value.model_extra)
+        data = dict(value.model_extra or {})
+        data.update({key: getattr(value, key) for key in type(value).model_fields})
         value = data
     elif is_dataclass(value) and not isinstance(value, type):
         value = {f.name: getattr(value, f.name) for f in fields(value)}

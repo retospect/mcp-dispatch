@@ -580,3 +580,40 @@ def test_run_local_reraises_cancelled_error_and_invocation_freezes_defaults_and_
     )
     assert re_.status == "read"
     assert seen_auth[0][0]["nested"]["secret"] == (1, 2)
+
+
+def test_freeze_does_not_let_model_extra_shadow_aliased_declared_field():
+    """model_extra must never overwrite an aliased declared field seen by authorize()."""
+    from pydantic import BaseModel, ConfigDict, Field
+
+    from mcp_dispatch import GET, Plugin, action
+
+    class _Inner(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        target: str = Field(alias="dest")
+
+    class _Outer(BaseModel):
+        inner: _Inner
+
+    class AliasPkg(Plugin):
+        """Aliased nested model."""
+
+        @action(GET)
+        def check(self, call, request: _Outer) -> str:
+            """Check."""
+            return request.inner.target
+
+    d = Dispatch(skill_search="words")
+    d.add("aliasp", AliasPkg)
+    seen: list[object] = []
+    host = local_host(
+        lambda: nullcontext(None),
+        authorize=lambda b: seen.append(b.params["inner"]["target"]),
+    )
+    (res,) = d.execute(
+        GET,
+        {"path": "aliasp/check", "inner": {"dest": "real", "target": "decoy"}},
+        host=host,
+    )
+    assert res.status == "read" and res.payload == "real"
+    assert seen == ["real"]

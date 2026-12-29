@@ -1869,7 +1869,7 @@ def test_register_snapshots_get_codes_once_and_logs_meaning_fallback(
         def get_codes(self):  # type: ignore[override]
             nonlocal calls
             calls += 1
-            return ("fp",) if calls <= 2 else ("BAD!",)
+            return ("fp",) if calls == 1 else ("BAD!",)
 
         @action(GET)
         def get(self, call: Any, *, id: str) -> str:
@@ -1878,7 +1878,7 @@ def test_register_snapshots_get_codes_once_and_logs_meaning_fallback(
 
     reg = Registry(builtin_skills=False)
     reg.register("flaky", FlakyPrefix)
-    assert calls == 2 and reg.route_get({"id": "fp1"}) == [
+    assert calls == 1 and reg.route_get({"id": "fp1"}) == [
         {"id": "fp1", "path": "flaky/get"}
     ]
 

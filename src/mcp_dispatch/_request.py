@@ -53,14 +53,22 @@ def not_finite(v: Any) -> bool:
     return isinstance(v, (list, tuple, set, frozenset)) and any(map(not_finite, v))
 
 
+def _is_typeddict(cls: type[Any]) -> bool:
+    return typing.is_typeddict(cls) or typing_extensions.is_typeddict(cls)
+
+
 def _check_cls(where: str, cls: type[Any], seen: set[Any]) -> None:
-    if issubclass(cls, (_OK, Enum, *_CONTAINERS)) or cls is Sequence or cls in seen:
+    if cls in seen:
         return
-    seen.add(cls)
-    if typing.is_typeddict(cls) or is_dataclass(cls):
+    if _is_typeddict(cls) or is_dataclass(cls):
+        seen.add(cls)
         for h in typing.get_type_hints(cls, include_extras=True).values():
             check_freezable(where, h, seen)
-    elif issubclass(cls, BaseModel):
+        return
+    if issubclass(cls, (_OK, Enum, *_CONTAINERS)) or cls is Sequence:
+        return
+    seen.add(cls)
+    if issubclass(cls, BaseModel):
         for f in cls.model_fields.values():
             check_freezable(where, f.rebuild_annotation(), seen)
     else:
@@ -70,6 +78,9 @@ def _check_cls(where: str, cls: type[Any], seen: set[Any]) -> None:
 def _unwrap(ann: Any, seen: set[Any]) -> tuple[Any, bool]:
     while True:
         if hasattr(ann, "__supertype__"):
+            if ann in seen:
+                return None, True
+            seen.add(ann)
             ann = ann.__supertype__
         elif isinstance(ann, TypeAliasType):
             if ann in seen:

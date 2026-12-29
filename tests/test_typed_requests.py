@@ -458,3 +458,28 @@ def test_check_freezable_rejects_deque_and_nested_alias_newtype_and_accepts_te_r
     for name, cls in (("badd", BadDeque), ("badan", BadAliasNewType)):
         with pytest.raises(TypeError, match="cannot be frozen"):
             reg.register(name, cls)
+
+
+class _BadTypedDict(_TypedDict):
+    vals: _te.ReadOnly[_Deque[int]]
+
+
+def test_check_freezable_validates_typeddict_fields_and_newtype_cycles():
+    """TypedDict nested fields are checked before dict container shortcut; self-referential NewType terminates."""
+    from mcp_dispatch._request import check_freezable
+
+    class BadTDPlugin(Plugin):
+        """TypedDict containing unfreezable deque."""
+
+        @action(GET)
+        def show(self, call: Any, *, meta: _BadTypedDict) -> str:
+            """Show."""
+            return str(meta)
+
+    reg = Registry(builtin_skills=False)
+    with pytest.raises(TypeError, match="cannot be frozen"):
+        reg.register("badtd", BadTDPlugin)
+
+    cyclic = _NewType("cyclic", int)
+    setattr(cyclic, "__supertype__", cyclic)
+    check_freezable("cyclic", cyclic)

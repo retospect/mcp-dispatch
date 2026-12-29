@@ -655,3 +655,91 @@ def test_alias_dispatch_error_scoped_direct_route_and_p1f_reference_filtering(tm
         GET, {"path": "skill/get", "name": "double-space-file"}, host=sc_host
     )
     assert ref_dbl.status == "refused"
+
+
+def test_scope_body_preserves_json_string_spaces_and_skill_searcher_requirement(
+    tmp_path,
+):
+    """_body keeps double spaces inside JSON string values; host-owned skill needs a searcher and scrubs t=skill."""
+    from mcp_dispatch import PackageFiles, package_file_plugin
+    from mcp_dispatch._scope import scoped
+
+    fdir = tmp_path / "spaced_files"
+    fdir.mkdir()
+    fname = "note get  {x}.txt"
+    (fdir / fname).write_text("ok", encoding="utf-8")
+    sdir = tmp_path / "spaced_skills"
+    write_skill(
+        sdir,
+        "spaced-file-guide",
+        body=f'get {{"path": "package-file/get", "id": "demo/{fname}"}}',
+    )
+
+    class Demo(Plugin):
+        """Demo with spaced filename."""
+
+        package_files = PackageFiles(fdir)
+
+        @classmethod
+        def skills_dir(cls):
+            return sdir
+
+    d = Dispatch(skill_search="words")
+    d.add("demo", Demo)
+    d.add("package-file", package_file_plugin(GET))
+    allow_exact = local_host(
+        lambda: nullcontext(None),
+        visible=lambda t, p: (
+            not p.startswith("demo/files/") or p == f"demo/files/{fname}"
+        ),
+    )
+    (ok_g,) = d.execute(
+        GET, {"path": "skill/get", "name": "spaced-file-guide"}, host=allow_exact
+    )
+    assert ok_g.status == "read"
+
+    # Host-owned skill package with ONLY skill/get (no searcher) => suggest_skills False & t=skill scrubbed.
+    class HostSkillNoSearch(Plugin):
+        """Host skill without search."""
+
+        @action(GET)
+        def get(self, call, *, name: str) -> str:
+            """Get skill."""
+            return name
+
+    d2 = Dispatch(
+        builtin_skills=False,
+        search="Find items or use t=skill for guides.",
+        skill_search="words",
+    )
+    d2.add("skill", HostSkillNoSearch)
+    view_no_search = scoped(d2.registry, lambda t, p: True)
+    assert view_no_search.suggest_skills is False
+    assert "t=skill" not in view_no_search.tools["search"].description
+
+    # Host-owned skill package WITH searcher => suggest_skills True when visible, t=skill scrubbed when hidden.
+    class HostSkillWithSearch(Plugin):
+        """Host skill with search."""
+
+        @action(GET)
+        def get(self, call, *, name: str) -> str:
+            """Get skill."""
+            return name
+
+        @searches(kinds=["skill"])
+        def find(self, call, *, q: str) -> str:
+            """Search skills."""
+            return q
+
+    d3 = Dispatch(
+        builtin_skills=False,
+        search="Find items or use t=skill for guides.",
+        skill_search="words",
+    )
+    d3.add("skill", HostSkillWithSearch)
+    view_ok = scoped(d3.registry, lambda t, p: True)
+    assert view_ok.suggest_skills is True
+    assert "t=skill" in view_ok.tools["search"].description
+    view_hidden = scoped(d3.registry, lambda t, p: p != "skill/search")
+    assert view_hidden.suggest_skills is False
+    assert "t=skill" not in view_hidden.tools["search"].description

@@ -182,17 +182,29 @@ def sorted_by_name(things: Mapping[str, Any]) -> list[Any]:
     return [things[name] for name in sorted(things)]
 
 
+def _plugin_tagged(plugin: _Plugin) -> dict[str, tuple[Callable[..., Any], Tag, Any]]:
+    found: dict[str, tuple[Callable[..., Any], Tag, Any]] = {}
+    for attr in dir(plugin):
+        static = inspect.getattr_static(plugin, attr, None)
+        if isinstance(static, property):
+            continue
+        raw = getattr(static, "__func__", static)
+        if not isinstance(getattr(raw, TAG_ATTR, None), Tag):
+            continue
+        member = getattr(plugin, attr)
+        tag = getattr(member, TAG_ATTR, None)
+        if callable(member) and isinstance(tag, Tag):
+            found[attr] = (member, tag, plugin)
+    return found
+
+
 def _tagged(
     package: str, plugin: _Plugin
 ) -> list[tuple[str, Callable[..., Any], Tag, Any]]:
     """What a plugin publishes, by name: its tagged methods, and the tagged
     functions that the modules it names define, each with where it is defined
     (the plugin, or the module). One name is one function."""
-    found: dict[str, tuple[Callable[..., Any], Tag, Any]] = {}
-    for attr, member in inspect.getmembers(plugin, callable):
-        tag = getattr(member, TAG_ATTR, None)
-        if isinstance(tag, Tag):
-            found[attr] = (member, tag, plugin)
+    found = _plugin_tagged(plugin)
     for module in plugin.modules:
         if not inspect.ismodule(module):
             raise TypeError(
