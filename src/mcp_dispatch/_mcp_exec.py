@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import threading
@@ -43,6 +44,7 @@ class _Progress:
     started: bool = False
     finished: bool = False
     saw_async: bool = False
+    scope: Any = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def expired(self) -> bool:
@@ -334,7 +336,19 @@ async def _async_auth(item: Any, host: Host, lease: Any, ab: bool) -> Any:
     return item
 
 
-async def _async_item(h: Host, it: _reg.Bound, lease: Any, ab: bool, cc: Any) -> Any:
+def _external_cancel(pr: _Progress) -> bool:
+    if pr.scope is not None and pr.scope.cancel_called:
+        return False
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        return False
+    return task is not None and task.cancelling() > 0
+
+
+async def _async_item(
+    h: Host, it: _reg.Bound, lease: Any, ab: bool, pr: _Progress
+) -> Any:
     from anyio.to_thread import run_sync
 
     w = it.tool.writes
@@ -349,7 +363,9 @@ async def _async_item(h: Host, it: _reg.Bound, lease: Any, ab: bool, cc: Any) ->
             raw.status in ok or (w and raw.status == "unknown")
         ):
             return raw, False
-    except (cc, CancelledError):
+    except (pr.cancelled_cls, CancelledError):
+        if _external_cancel(pr):
+            raise
         return _cancelled(w), True
     except Exception:
         log.exception("Host did not confirm the operation")
@@ -362,6 +378,8 @@ async def _async_cancelled(pr: _Progress) -> bool:
     try:
         await anyio.lowlevel.checkpoint_if_cancelled()
     except (pr.cancelled_cls, CancelledError):
+        if _external_cancel(pr):
+            raise
         return True
     return pr.expired()
 
@@ -390,7 +408,7 @@ async def _run_async(reg: Any, p: _Params, h: Host, pol: Any, pr: _Progress) -> 
                 pr.append(it)
             else:
                 pr.started = True
-                res, halted = await _async_item(h, it, lease, ab, pr.cancelled_cls)
+                res, halted = await _async_item(h, it, lease, ab, pr)
                 pr.append(_ex._note(res, it.repairs), cancelled=halted)
                 stop |= at and it.tool.writes and res.status != "committed"
                 halted = halted or await _async_cancelled(pr)

@@ -12,7 +12,7 @@ from typing import Any, Literal
 from mcp_dispatch._guide import PATH, References, Skill, _SkillSearch
 from mcp_dispatch._package_files import GET_PATH
 from mcp_dispatch._skill_files import example_calls, references
-from mcp_dispatch._tags import SEARCH, tool_description
+from mcp_dispatch._tags import SEARCH, SEARCH_DESCRIPTION, tool_description
 from mcp_dispatch.docs import Doc
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
 from mcp_dispatch.registry import Action, Bound, Package, Param, Registry
@@ -69,8 +69,9 @@ class Scope(Registry):
         self.write_batch = source.write_batch if write_batch is None else write_batch
         self.tools = {k: v for k, v in source.tools.items() if self._visible(k, "")}
         self.files = source.files._scope(self._file_allowed)
+        has_skills = self.builtin_skills is not None or "skill" in source.names()
         self.suggest_skills = (
-            self.builtin_skills is not None
+            has_skills
             and {SEARCH, self.read_tool} <= self.tools.keys()
             and self._visible(SEARCH, "skill/search")
             and self._visible(self.read_tool, "skill/get")
@@ -78,9 +79,13 @@ class Scope(Registry):
         for key, tool in self.tools.items():
             raw = tool_description(tool, write_batch=self.write_batch)
             desc = self._text(raw)
-            if not desc or (
-                key == SEARCH and not self.suggest_skills and '"skill"' in desc
-            ):
+            hide_skill = (
+                key == SEARCH
+                and not self.suggest_skills
+                and (has_skills or tool.description == SEARCH_DESCRIPTION)
+                and '"skill"' in desc
+            )
+            if not desc or hide_skill:
                 desc = f"Use {key} for visible operations."
             if desc != tool.description:
                 self.tools[key] = replace(tool, description=desc)

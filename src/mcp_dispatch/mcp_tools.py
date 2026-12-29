@@ -293,6 +293,7 @@ class _Mounted:
             else:
                 out: _Result | None = None
                 with anyio.move_on_after(lim_s) as sc:
+                    pr.scope = sc
                     out = await invoke()
                 if sc.cancel_called or out is None:
                     res = (

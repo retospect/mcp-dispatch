@@ -2755,3 +2755,98 @@ def test_register_rejects_options_combined_with_legacy_kwargs(dispatch):
             options=MountOptions(),
             example_path="shelf/show",
         )
+
+
+def test_host_owned_skill_package_preserves_custom_search_description():
+    """Custom search descriptions stay intact with builtin_skills=False and host-owned skills."""
+    from mcp_dispatch import searches
+
+    custom = 'Search one kind or several. `t` narrows, e.g. {"q": "tag", "t": "skill"}.'
+
+    class CustomSkill(Plugin):
+        """Host-owned skills."""
+
+        @action(GET)
+        def get(self, call: Any, *, name: str) -> str:
+            """Read a skill.
+
+            Args:
+                name: Skill name, e.g. "demo".
+            """
+            return f"skill:{name}"
+
+        @searches(("skill",))
+        def find(self, call: Any, *, q: str) -> str:
+            """Find skills.
+
+            Args:
+                q: Search text, e.g. "demo".
+            """
+            return f"found:{q}"
+
+    d = Dispatch(search=custom, builtin_skills=False, skill_search="words")
+    d.add("skill", CustomSkill)
+
+    # Visible host-owned skill package preserves custom search description and schema.
+    server = d.server_with("custom-skill")
+    search_tool = next(t for t in listed(server) if t.name == "search")
+    assert search_tool.description == custom
+    assert "skill" in search_tool.inputSchema["properties"]["t"]["description"]
+
+    # Hiding skill/search still scrubs the skill suggestion.
+    hidden = d.server_with(
+        "hidden-skill",
+        host=lambda _ctx: Host(
+            lambda t, p: p != "skill/search",
+            lambda _b: None,
+            lambda _b: Outcome("read", "ok"),
+        ),
+    )
+    hidden_search = next(t for t in listed(hidden) if t.name == "search")
+    assert "skill" not in str(hidden_search.description)
+    assert "skill" not in hidden_search.inputSchema["properties"]["t"]["description"]
+
+    # Even without a skill package, a host-authored custom description is not wiped.
+    d_only = Dispatch(search=custom, builtin_skills=False, skill_search="words")
+    only_search = next(
+        t for t in listed(d_only.server_with("only")) if t.name == "search"
+    )
+    assert only_search.description == custom
+
+
+@pytest.mark.parametrize("deadline_s", [None, 5.0])
+def test_external_asyncio_task_cancel_propagates_and_stops_later_writes(
+    dispatch, deadline_s
+):
+    """External asyncio.Task.cancel() propagates CancelledError and halts later writes."""
+    import asyncio
+
+    started: list[str] = []
+    entered_b = asyncio.Event()
+
+    async def run(bound: Bound) -> Outcome:
+        title = bound.params["title"]
+        started.append(title)
+        if title == "B":
+            entered_b.set()
+            await asyncio.sleep(10)
+        return Outcome("committed", f"saved {title}", receipt=f"R-{title}")
+
+    opts = MountOptions(write_batch="independent", deadline_s=deadline_s)
+    server = dispatch.server_with(
+        "ext-cancel",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, run),
+        options=opts,
+    )
+    calls = [{"path": "shelf/add", "title": t} for t in ("A", "B", "C")]
+
+    async def exercise() -> bool:
+        task = asyncio.create_task(server.call_tool("create", {"calls": calls}))
+        await entered_b.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return task.cancelled()
+
+    assert asyncio.run(exercise()) is True
+    assert started == ["A", "B"]
