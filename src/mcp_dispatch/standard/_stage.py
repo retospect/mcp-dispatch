@@ -173,10 +173,14 @@ def _entry_points_text(project_table: Mapping[str, object]) -> str:
 
 
 def _with_extra(requirement: str, extra: str) -> str:
-    if ";" not in requirement:
-        return f"{requirement}; extra == {extra!r}"
-    base, _, marker = requirement.partition(";")
-    return f"{base.strip()}; ({marker.strip()}) and extra == {extra!r}"
+    req = requirement.strip()
+    if ";" not in req:
+        sep = " ; " if "@" in req else "; "
+        return f"{req}{sep}extra == {extra!r}"
+    base, _, marker = req.partition(";")
+    base = base.strip()
+    sep = " ; " if "@" in base else "; "
+    return f"{base}{sep}({marker.strip()}) and extra == {extra!r}"
 
 
 def _extra_lines(project_table: Mapping[str, object]) -> list[str]:

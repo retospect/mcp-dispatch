@@ -45,7 +45,7 @@ CODING = ("Bash", *FILE_TOOLS)
 _MCP = "mcp__"
 _DECISION_TAIL = (
     r'(?: receipt="(?:\\.|[^"\\])*")?(?: error="(?:\\.|[^"\\])*")?'
-    r" retry=(?:none|fix|reread|reconcile)"
+    r" retry=(?:none|fix|reread|reconcile|replay)"
 )
 _BATCH_FIRST = re.compile(
     rf"^\[1\] (?:read|committed|refused|failed|unknown|unstarted){_DECISION_TAIL}$"

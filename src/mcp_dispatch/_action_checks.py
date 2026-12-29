@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from collections.abc import Callable, Iterator, Sequence
@@ -17,6 +18,7 @@ from mcp_dispatch.registry import (
     KIND_KEY,
     PATH_KEY,
     Action,
+    Bound,
     Package,
     Param,
     Registry,
@@ -142,24 +144,22 @@ def _scoped_action_problems(
         return []
     if visible is None:
         return [f"{where}: hidden under an allow-all scope"]
-    out: list[str] = []
-    for field_name, before, after in (
-        ("summary", orig.doc.summary, visible.doc.summary),
-        ("Returns", orig.doc.returns, visible.doc.returns),
-        ("Example", orig.doc.example, visible.doc.example),
-    ):
-        if before and not after:
-            out.append(
-                f"{where}: `{field_name}` was blanked under an allow-all scope"
-                " (check path references)"
-            )
-    for before_p, after_p in zip(orig.params, visible.params, strict=True):
-        if before_p.text and not after_p.text:
-            out.append(
-                f"{where}: description of `{before_p.name}` was blanked under an"
-                " allow-all scope (check path references)"
-            )
-    return out
+    parts = [
+        (f"`{k}`", getattr(orig.doc, attr), getattr(visible.doc, attr))
+        for k, attr in (
+            ("summary", "summary"),
+            ("Returns", "returns"),
+            ("Example", "example"),
+        )
+    ] + [
+        (f"description of `{a.name}`", a.text, b.text)
+        for a, b in zip(orig.params, visible.params, strict=True)
+    ]
+    return [
+        f"{where}: {label} was blanked under an allow-all scope (check path references)"
+        for label, before, after in parts
+        if before and not after
+    ]
 
 
 def _scoped_package_problems(
@@ -167,12 +167,11 @@ def _scoped_package_problems(
 ) -> list[str]:
     if visible is None:
         return [f"{orig.name}: hidden under an allow-all scope"]
-    out: list[str] = []
-    if orig.doc.summary and not visible.doc.summary:
-        out.append(
-            f"{orig.name}: summary was blanked under an allow-all scope"
-            " (check path references)"
-        )
+    out = (
+        [f"{orig.name}: summary was blanked under an allow-all scope"]
+        if orig.doc.summary and not visible.doc.summary
+        else []
+    )
     for name, action in sorted(orig.actions.items()):
         out.extend(_scoped_action_problems(action, visible.actions.get(name), reported))
     if orig.search is not None:
@@ -186,37 +185,27 @@ def scoped_problems(registry: Registry, reported: set[str]) -> list[str]:
     view.names()
     out: list[str] = []
     for pkg in sorted_by_name(registry.packages):
-        if not (pkg.actions or pkg.search):
-            continue
-        out.extend(_scoped_package_problems(pkg, view.packages.get(pkg.name), reported))
-    for skill in sorted(registry.skills.values(), key=lambda s: (s.package, s.name)):
-        where = f"{skill.package}: skills/{skill.file.name}"
-        if where not in reported and skill.name not in view.skills:
-            out.append(
-                f"{where}: hidden under an allow-all scope (check path or tool"
-                " references)"
+        if pkg.actions or pkg.search:
+            out.extend(
+                _scoped_package_problems(pkg, view.packages.get(pkg.name), reported)
             )
+    for s in sorted(registry.skills.values(), key=lambda s: (s.package, s.name)):
+        where = f"{s.package}: skills/{s.file.name}"
+        if where not in reported and s.name not in view.skills:
+            out.append(f"{where}: hidden under an allow-all scope")
     return out
 
 
 def check_skill_retrieval(
     dispatch: Dispatch, queries: Sequence[tuple[str, str]] | None = None
 ) -> list[str]:
-    """Verify each skill ranks #1 for its declared ``answers:`` or given queries.
-
-    Pass ``queries`` as ``(query, expected_skill_name)`` pairs to test custom
-    phrasings; omit it to test every ``answers:`` entry across all installed
-    skills. Returns one actionable line per miss, empty when all rank #1.
-    """
+    """Verify each skill ranks #1 for its declared ``answers:`` or given queries."""
     registry = dispatch.registry
     _ = registry.packages
     skills = registry.skills
+    by_name = sorted(skills.values(), key=lambda s: (s.package, s.name))
     cases = (
-        [
-            (question, skill.name)
-            for skill in sorted(skills.values(), key=lambda s: (s.package, s.name))
-            for question in skill.answers
-        ]
+        [(q, s.name) for s in by_name for q in s.answers]
         if queries is None
         else list(queries)
     )
@@ -231,8 +220,7 @@ def check_skill_retrieval(
         elif hits[0].name != expected:
             top = ", ".join(s.name for s in hits)
             out.append(
-                f"{expected}: query {query!r} ranked {hits[0].name!r} #1 instead"
-                f" (top: {top})"
+                f"{expected}: query {query!r} ranked {hits[0].name!r} #1 (top: {top})"
             )
     return out
 
@@ -252,35 +240,62 @@ def _enter_host(make_host: HostFactory) -> Iterator[Host]:
 
 def _check_deny_all(dispatch: Dispatch) -> list[str]:
     deny = Host(
-        lambda _tool, _path: False,
-        lambda _bound: None,
-        lambda _bound: Outcome("refused", error="Forbidden"),
+        lambda _t, _p: False,
+        lambda _b: None,
+        lambda _b: Outcome("refused", error="Forbidden"),
     )
     view = scoped(dispatch.registry, deny.visible)
-    out: list[str] = []
-    if view.tools or view.names() or view.skills:
-        out.append("deny-all scope exposed tools, packages, or skills")
-    results = dispatch.execute(dispatch.registry.read_tool, {PATH_KEY: "?"}, host=deny)
-    if len(results) != 1 or results[0].status != "refused":
-        out.append("deny-all host did not refuse root help call")
-        return out
-    payload = str(results[0].payload or "")
-    for name in sorted(dispatch.registry.packages):
-        if name != dispatch.registry.builtin_skills and re.search(
-            rf"\b{re.escape(name)}/", payload
-        ):
-            out.append(f"deny-all refusal leaked package {name!r}")
+    out = (
+        ["deny-all scope exposed surface"]
+        if (view.tools or view.names() or view.skills)
+        else []
+    )
+    res = dispatch.execute(dispatch.registry.read_tool, {PATH_KEY: "?"}, host=deny)
+    if len(res) != 1 or res[0].status != "refused":
+        return [*out, "deny-all host did not refuse root help call"]
+    payload = str(res[0].payload or "")
+    out.extend(
+        f"deny-all refusal leaked package {name!r}"
+        for name in sorted(dispatch.registry.packages)
+        if name != dispatch.registry.builtin_skills
+        and re.search(rf"\b{re.escape(name)}/", payload)
+    )
     return out
 
 
-def _hidden_actions(registry: Registry, view: Registry) -> list[Action]:
-    visible_paths = {a.path for p in view.packages.values() for a in p.actions.values()}
-    return [
-        action
-        for pkg in sorted_by_name(registry.packages)
-        for action in sorted_by_name(pkg.actions)
-        if action.path not in visible_paths
+def _check_hidden_searchers(
+    dispatch: Dispatch, view: Registry, host: Host
+) -> list[str]:
+    visible = view.searchers()
+    visible_pkgs = {a.package for a in visible}
+    hidden = [
+        pkg.search
+        for pkg in sorted_by_name(dispatch.registry.packages)
+        if pkg.search is not None and pkg.name not in visible_pkgs
     ]
+    if not hidden:
+        return []
+    out: list[str] = []
+    if visible:
+        search_help = view.help("search")
+        out.extend(
+            f"search help leaked hidden searcher {a.package!r}"
+            for a in hidden
+            if f"[{a.package}]" in search_help
+        )
+    visible_kinds = {k for a in visible for k in a.kinds}
+    if any(not a.kinds for a in visible):
+        return out
+    for a in hidden:
+        exclusive = [k for k in a.kinds if k not in visible_kinds]
+        if not exclusive:
+            continue
+        res = dispatch.execute(a.tool, {KIND_KEY: exclusive[0], "q": "test"}, host=host)
+        if not res or res[0].status != "refused":
+            out.append(f"hidden searcher {a.package!r} was not refused")
+        elif a.doc.summary and a.doc.summary in str(res[0].payload or ""):
+            out.append(f"hidden searcher {a.package!r} refusal leaked docstring")
+    return out
 
 
 def _check_hidden_surface(dispatch: Dispatch, host: Host) -> list[str]:
@@ -292,16 +307,22 @@ def _check_hidden_surface(dispatch: Dispatch, host: Host) -> list[str]:
     hidden_pkgs = sorted(set(registry.packages) - set(view.packages))
     if read_tool in view.tools and hidden_pkgs:
         root_help = view.help("")
-        for pkg in hidden_pkgs:
-            if re.search(rf"(?m)^- {re.escape(pkg)}:", root_help):
-                out.append(f"root help leaked hidden package {pkg!r}")
-    for action in _hidden_actions(registry, view):
-        res = dispatch.execute(action.tool, {PATH_KEY: action.path}, host=host)
-        if not res or res[0].status != "refused":
-            out.append(f"hidden action {action.path!r} was not refused")
-        elif action.doc.summary and action.doc.summary in str(res[0].payload or ""):
-            out.append(f"hidden action {action.path!r} refusal leaked docstring")
+        out.extend(
+            f"root help leaked hidden package {pkg!r}"
+            for pkg in hidden_pkgs
+            if re.search(rf"(?m)^- {re.escape(pkg)}:", root_help)
+        )
     visible_paths = {a.path for p in view.packages.values() for a in p.actions.values()}
+    for pkg in sorted_by_name(registry.packages):
+        for action in sorted_by_name(pkg.actions):
+            if action.path in visible_paths:
+                continue
+            res = dispatch.execute(action.tool, {PATH_KEY: action.path}, host=host)
+            if not res or res[0].status != "refused":
+                out.append(f"hidden action {action.path!r} was not refused")
+            elif action.doc.summary and action.doc.summary in str(res[0].payload or ""):
+                out.append(f"hidden action {action.path!r} refusal leaked docstring")
+    out.extend(_check_hidden_searchers(dispatch, view, host))
     if "skill/get" in visible_paths:
         for name in sorted(set(registry.skills) - set(view.skills)):
             res = dispatch.execute(
@@ -336,14 +357,25 @@ def _check_harmless_read(
     dispatch: Dispatch, make_host: HostFactory, sample: tuple[str, dict[str, Any]]
 ) -> list[str]:
     rtool, rargs = sample
+    entered = False
     with _enter_host(make_host) as host:
-        res = dispatch.execute(rtool, rargs, host=host)
-    if len(res) != 1 or res[0].status in ("failed", "unknown"):
+
+        def spy_run(bound: Bound) -> Outcome:
+            nonlocal entered
+            entered = True
+            return host.run(bound)
+
+        res = dispatch.execute(
+            rtool, rargs, host=Host(host.visible, host.authorize, spy_run)
+        )
+    path = rargs.get(PATH_KEY)
+    if not entered:
+        return [f"harmless read {path!r} never reached host.run"]
+    if len(res) != 1 or res[0].status != "read":
         status = res[0].status if res else "empty"
         err = res[0].error if res else None
         return [
-            f"harmless read {rargs.get(PATH_KEY)!r} did not complete in host.run"
-            f" ({status}/{err})"
+            f"harmless read {path!r} did not complete as read in host.run ({status}/{err})"
         ]
     return []
 
@@ -381,8 +413,7 @@ def _check_execution(dispatch: Dispatch, make_host: HostFactory) -> list[str]:
                 or batch[1].status != "refused"
             ):
                 out.append(
-                    f"write batch preflight on {wtool} did not hold writes on"
-                    " invalid batch item"
+                    f"write batch preflight on {wtool} did not hold writes on invalid batch item"
                 )
     return out
 
@@ -397,10 +428,15 @@ def assert_host_contract(dispatch: Dispatch, make_host: HostFactory) -> None:
     _ = dispatch.registry.packages
     problems: list[str] = _check_deny_all(dispatch)
     with _enter_host(make_host) as host:
-        if not isinstance(host, Host) or not all(
-            callable(fn) for fn in (host.visible, host.authorize, host.run)
-        ):
+        if not isinstance(host, Host):
             raise AssertionError("make_host must supply a Host with callable hooks")
+        hooks = (host.visible, host.authorize, host.run)
+        if not all(callable(fn) for fn in hooks):
+            raise AssertionError("make_host must supply a Host with callable hooks")
+        if any(inspect.iscoroutinefunction(fn) for fn in hooks):
+            raise AssertionError(
+                "assert_host_contract requires synchronous Host callbacks"
+            )
         problems.extend(_check_hidden_surface(dispatch, host))
     problems.extend(_check_execution(dispatch, make_host))
     if problems:
