@@ -77,6 +77,7 @@ def test_built_wheel_installs_non_editably_with_verified_rules_and_package_files
     import hashlib
     import os
     import sys
+    import sysconfig
     import zipfile
 
     dist = tmp_path / "dist"
@@ -136,14 +137,25 @@ def test_built_wheel_installs_non_editably_with_verified_rules_and_package_files
         capture_output=True,
         text=True,
     )
-    # Install only pydantic (runtime dep) from offline cache so the installed wheel's
-    # CLI entry point runs completely isolated from the checkout.
-    subprocess.run(
-        ["uv", "pip", "install", "--offline", "--python", str(python), "pydantic"],
-        check=True,
-        capture_output=True,
-        text=True,
+    # Expose runtime deps (pydantic) from the test runner's site-packages after venv's
+    # own site-packages so the installed wheel's CLI and package stay strictly isolated
+    # from the checkout without requiring PyPI simple-index metadata offline.
+    venv_site = Path(
+        subprocess.run(
+            [
+                str(python),
+                "-c",
+                "import sysconfig; print(sysconfig.get_path('purelib'))",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
     )
+    dep_paths = dict.fromkeys(
+        p for p in (sysconfig.get_path("purelib"), sysconfig.get_path("platlib")) if p
+    )
+    (venv_site / "_deps.pth").write_text("\n".join(dep_paths) + "\n", encoding="utf-8")
 
     env = {
         k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")
