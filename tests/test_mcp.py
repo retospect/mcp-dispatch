@@ -2729,7 +2729,10 @@ def test_async_visible_works_with_lazy_skill_and_file_discovery_during_async_run
         return True
 
     async def run(b: Bound) -> Outcome:
-        return Outcome("read", b.invoke(None))
+        try:
+            return Outcome("read", b.invoke(None))
+        except DispatchError as exc:
+            return Outcome("refused", exc.render(), error=exc.code)
 
     server = d.server_with(
         "async-skill", host=lambda _ctx: Host(vis, lambda _b: None, run)
@@ -2850,3 +2853,347 @@ def test_external_asyncio_task_cancel_propagates_and_stops_later_writes(
 
     assert asyncio.run(exercise()) is True
     assert started == ["A", "B"]
+
+
+def test_external_cancel_stops_sync_host_and_absorbed_async_host_writes(dispatch):
+    """External asyncio.Task.cancel() stops later writes on sync hosts and absorbed async hosts."""
+    import asyncio
+
+    # 1. Sync host (no deadline): external task.cancel() stops B and C from starting.
+    sync_started: list[str] = []
+    entered_a = threading.Event()
+    release_a = threading.Event()
+
+    def sync_run(bound: Bound) -> Outcome:
+        t = bound.params["title"]
+        sync_started.append(t)
+        if t == "A":
+            entered_a.set()
+            release_a.wait(timeout=1.0)
+        return Outcome("committed", f"saved {t}", receipt=f"R-{t}")
+
+    sync_server = dispatch.server_with(
+        "ext-sync-cancel",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, sync_run),
+        options=MountOptions(write_batch="independent"),
+    )
+    calls = [{"path": "shelf/add", "title": t} for t in ("A", "B", "C")]
+
+    async def cancel_sync() -> bool:
+        task = asyncio.create_task(sync_server.call_tool("create", {"calls": calls}))
+        while not entered_a.is_set():
+            await asyncio.sleep(0.005)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release_a.set()
+        await asyncio.sleep(0.03)
+        return task.cancelled()
+
+    assert asyncio.run(cancel_sync()) is True
+    assert sync_started == ["A"]
+
+    # 2. Async host where A absorbs CancelledError and returns a receipt: B and C never start.
+    async_started: list[str] = []
+    in_a = asyncio.Event()
+
+    async def absorb_run(bound: Bound) -> Outcome:
+        t = bound.params["title"]
+        async_started.append(t)
+        if t == "A":
+            in_a.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                return Outcome("committed", "saved A", receipt="R-A")
+        return Outcome("committed", f"saved {t}", receipt=f"R-{t}")
+
+    async_server = dispatch.server_with(
+        "ext-absorb-cancel",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, absorb_run),
+        options=MountOptions(write_batch="independent"),
+    )
+
+    async def cancel_absorbed() -> bool:
+        task = asyncio.create_task(async_server.call_tool("create", {"calls": calls}))
+        await in_a.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return task.cancelled()
+
+    assert asyncio.run(cancel_absorbed()) is True
+    assert async_started == ["A"]
+
+
+def test_depth_200_payload_triggers_per_item_fallback_preserving_healthy_siblings(
+    dispatch,
+):
+    """Depth > 128 payloads fall back per item so JSONRPCResponse succeeds and healthy siblings stay intact."""
+    from mcp.types import JSONRPCResponse
+
+    deep: Any = "leaf"
+    for _ in range(210):
+        deep = [deep]
+
+    def run(bound: Bound) -> Outcome:
+        if bound.params["title"] == "Deep":
+            return Outcome("committed", deep, receipt="R-DEEP")
+        return Outcome("committed", "healthy saved", receipt="R-OK")
+
+    server = dispatch.server_with(
+        "depth-fallback",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, run),
+    )
+    (reply,) = results(
+        server,
+        (
+            "create",
+            {
+                "calls": [
+                    {"path": "shelf/add", "title": "Good"},
+                    {"path": "shelf/add", "title": "Deep"},
+                ]
+            },
+        ),
+    )
+    env = JSONRPCResponse(
+        jsonrpc="2.0",
+        id=1,
+        result=reply.model_dump(by_alias=True, exclude_none=True),
+    )
+    assert env.model_dump_json()
+    first, second = reply.structuredContent["items"]
+    assert (first["status"], first["receipt"], first["payload"]) == (
+        "committed",
+        "R-OK",
+        "healthy saved",
+    )
+    assert (second["status"], second["receipt"], second["payload"]) == (
+        "committed",
+        "R-DEEP",
+        "[payload unavailable as JSON]",
+    )
+
+
+def test_lease_rejects_late_worker_after_close():
+    """A late queued worker entering _Lease.run_worker after close() is rejected before running."""
+    from concurrent.futures import CancelledError
+
+    from mcp_dispatch.mcp_tools import _Lease
+
+    ran: list[str] = []
+
+    async def exercise() -> None:
+        lim = anyio.CapacityLimiter(1)
+        lease = _Lease(lim)
+        await lease.acquire()
+        lease.close()
+        assert lim.borrowed_tokens == 0
+        with pytest.raises(CancelledError):
+            lease.run_worker(lambda: ran.append("bad"))
+        assert lim.borrowed_tokens == 0
+
+    anyio.run(exercise)
+    assert ran == []
+
+
+def test_wrap_call_mutating_result_cannot_corrupt_saved_receipt_fallback(dispatch):
+    """Mutating a returned CallToolResult inside wrap_call cannot corrupt the saved receipt fallback."""
+
+    async def mutating_wrap(name: str, args: Any, ctx: Any, call_next: Any) -> Any:
+        res = await call_next()
+        res.content.clear()
+        res.structuredContent.clear()
+        raise RuntimeError("post-commit wrapper failure")
+
+    server = dispatch.server_with(
+        "mutate-wrap",
+        host=lambda _ctx: Host(
+            lambda _t, _p: True,
+            lambda _b: None,
+            lambda _b: Outcome("committed", "saved", receipt="R-SAFE"),
+        ),
+        options=MountOptions(wrap_call=mutating_wrap),
+    )
+    (reply,) = results(server, ("create", {"path": "shelf/add", "title": "A"}))
+    assert not reply.isError
+    assert reply.structuredContent["items"][0]["receipt"] == "R-SAFE"
+    assert reply.content and "saved" in reply.content[0].text
+
+
+def test_expected_count_handles_mixed_bare_ids_and_explicit_list_id_actions(dispatch):
+    """_expected_count expands bare-id batches structurally without miscounting explicit id lists."""
+    from mcp.types import CallToolRequestParams
+
+    from mcp_dispatch.mcp_tools import _expected_count
+
+    mixed = CallToolRequestParams(
+        name="get", arguments={"calls": [{"id": ["u1", "u2"]}, {"path": "?"}]}
+    )
+    explicit = CallToolRequestParams(
+        name="get", arguments={"path": "shelf/show", "id": ["u1", "u2"]}
+    )
+    assert _expected_count(dispatch.registry, mixed) == 3
+    assert _expected_count(dispatch.registry, explicit) == 1
+
+
+def test_positional_only_on_deadline_outcomes_parameter_receives_partial(dispatch):
+    """Positional-only 4th `outcomes` parameter on on_deadline receives partial outcomes cleanly."""
+    seen: list[list[Outcome]] = []
+
+    def pos_only(name: str, args: Any, ctx: Any, outcomes: list[Outcome], /) -> Outcome:
+        seen.append(list(outcomes))
+        return Outcome(
+            "unknown", "pos-only-handoff", error="DeadlineExceeded", retry="reconcile"
+        )
+
+    async def run(bound: Bound) -> Outcome:
+        if bound.params["title"] == "B":
+            await anyio.sleep(0.2)
+        return Outcome(
+            "committed",
+            f"saved {bound.params['title']}",
+            receipt=f"R-{bound.params['title']}",
+        )
+
+    server = dispatch.server_with(
+        "pos-only-dl",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, run),
+        options=MountOptions(deadline_s=0.04, on_deadline=pos_only),
+    )
+    calls = [{"path": "shelf/add", "title": t} for t in ("A", "B", "C")]
+    (reply,) = results(server, ("create", {"calls": calls}))
+    assert len(seen) == 1 and seen[0][0].receipt == "R-A"
+    assert reply.structuredContent["items"][0]["receipt"] == "R-A"
+    assert reply.structuredContent["items"][1]["payload"] == "pos-only-handoff"
+
+
+def test_async_visible_works_with_package_file_get_and_find_package_files(tmp_path):
+    """Async visible() pre-warms package files so async run() handles package-file/get cleanly."""
+    from mcp_dispatch import PackageFiles, package_file_plugin
+
+    files_dir = tmp_path / "files"
+    files_dir.mkdir()
+    (files_dir / "notes.md").write_text(
+        "# Notes\nImportant content.\n", encoding="utf-8"
+    )
+
+    class WithFiles(Plugin):
+        """Plugin with package files."""
+
+        package_files = PackageFiles(files_dir)
+
+        @action(GET)
+        def show(self, call: Any) -> str:
+            """Show demo."""
+            return "ok"
+
+    d = Dispatch(skill_search="words")
+    d.add("demo", WithFiles)
+    d.add("package-file", package_file_plugin(GET))
+
+    async def vis(_t: str, _p: str) -> bool:
+        await anyio.sleep(0)
+        return True
+
+    async def run(b: Bound) -> Outcome:
+        try:
+            return Outcome("read", b.invoke(None))
+        except DispatchError as exc:
+            return Outcome("refused", exc.render(), error=exc.code)
+
+    server = d.server_with(
+        "async-files", host=lambda _ctx: Host(vis, lambda _b: None, run)
+    )
+    listed_f, got, missing, guide = results(
+        server,
+        ("get", {"path": "package-file/get"}),
+        ("get", {"path": "package-file/get", "id": "demo/notes.md"}),
+        ("get", {"path": "package-file/get", "id": "demo/missing.md"}),
+        ("get", {"path": "skill/get", "name": "find-package-files"}),
+    )
+    assert not listed_f.isError and "demo/notes.md" in listed_f.content[0].text
+    assert not got.isError and "Important content." in got.content[0].text
+    assert (
+        missing.isError and missing.structuredContent["items"][0]["error"] == "NotFound"
+    )
+    assert not guide.isError and "package-file/get" in guide.content[0].text
+
+
+def test_wrap_call_retry_loop_blocking_deadline_and_no_duplicate_repair_note(dispatch):
+    """Retrying wrap_call resets progress, expired loop-blocking run triggers deadline, repairs note once."""
+    import time
+
+    # 1. N3: Retrying wrap_call does not duplicate items in progress.
+    attempts = 0
+
+    async def retry_wrap(name: str, args: Any, ctx: Any, call_next: Any) -> Any:
+        nonlocal attempts
+        attempts += 1
+        first = await call_next()
+        if attempts == 1:
+            return await call_next()
+        return first
+
+    s_retry = dispatch.server_with(
+        "retry-wrap",
+        host=lambda _ctx: Host(
+            lambda _t, _p: True, lambda _b: None, lambda _b: Outcome("read", "ok")
+        ),
+        options=MountOptions(wrap_call=retry_wrap),
+    )
+    (r_retry,) = results(s_retry, ("get", {"path": "shelf/show", "book": "b1"}))
+    assert len(r_retry.structuredContent["items"]) == 1
+
+    # 2. N5: Loop-blocking async run that overruns deadline_s still triggers on_deadline.
+    dl_called: list[str] = []
+
+    async def blocking_async_run(bound: Bound) -> Outcome:
+        time.sleep(0.05)
+        return Outcome(
+            "committed",
+            f"saved {bound.params['title']}",
+            receipt=f"R-{bound.params['title']}",
+        )
+
+    def on_dl(n: str, a: Any, c: Any, partial: list[Outcome]) -> Outcome:
+        dl_called.append(n)
+        return Outcome(
+            "unknown", "loop-overrun", error="DeadlineExceeded", retry="reconcile"
+        )
+
+    s_block = dispatch.server_with(
+        "loop-block",
+        host=lambda _ctx: Host(
+            lambda _t, _p: True, lambda _b: None, blocking_async_run
+        ),
+        options=MountOptions(deadline_s=0.03, on_deadline=on_dl),
+    )
+    calls = [{"path": "shelf/add", "title": t} for t in ("A", "B", "C")]
+    (r_block,) = results(s_block, ("create", {"calls": calls}))
+    assert dl_called == ["create"]
+    assert r_block.structuredContent["items"][0]["receipt"] == "R-A"
+    assert r_block.structuredContent["items"][1]["payload"] == "loop-overrun"
+    assert r_block.structuredContent["items"][2]["status"] == "unstarted"
+
+    # 3. N7: Post-commit repair note is never prepended twice on wrap_call timeout.
+    async def post_slow_wrap(name: str, args: Any, ctx: Any, call_next: Any) -> Any:
+        res = await call_next()
+        await anyio.sleep(0.1)
+        return res
+
+    s_rep = dispatch.server_with(
+        "repair-once",
+        host=lambda _ctx: Host(
+            lambda _t, _p: True,
+            lambda _b: None,
+            lambda _b: Outcome("committed", "ok", receipt="R-1"),
+        ),
+        options=MountOptions(deadline_s=0.05, wrap_call=post_slow_wrap),
+    )
+    (r_rep,) = results(
+        s_rep, ("create", {"calls": "[{path: 'shelf/add', title: 'A'}]"})
+    )
+    payload = r_rep.structuredContent["items"][0]["payload"]
+    assert payload.count("note: JSON sent as text was repaired:") == 1
