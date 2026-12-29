@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, fields, is_dataclass, replace
@@ -17,7 +19,9 @@ from pydantic import BaseModel
 from mcp_dispatch import _binding
 from mcp_dispatch._reflection import Action
 from mcp_dispatch._tags import Tool
-from mcp_dispatch.errors import BAD_INPUT, DispatchError
+from mcp_dispatch.errors import BAD_INPUT, UNAVAILABLE, DispatchError
+
+log = logging.getLogger("mcp_dispatch")
 
 
 def _freeze(value: Any) -> Any:
@@ -59,7 +63,13 @@ class Operation:
                     for p in self.action.params
                 }
             )
-        return MappingProxyType({k: _freeze(v) for k, v in self.values.items()})
+        return MappingProxyType(
+            {
+                p.name: _freeze(self.values.get(p.name, p.default))
+                for p in self.action.params
+                if p.name in self.values or not p.required
+            }
+        )
 
     def invoke(self, call: Any) -> object:
         positional = _binding.handed(self.action, call)
@@ -87,17 +97,34 @@ def text(action: Action, result: object) -> str:
     return result
 
 
+def _one_search(one: Operation, call: Any) -> tuple[str | None, DispatchError | None]:
+    if one.beside is not None and isinstance(one.values, dict):
+        return one.beside(**one.values) or None, None
+    try:
+        res = one.invoke(call)
+        return res if isinstance(res, str) else json.dumps(
+            res, ensure_ascii=False
+        ), None
+    except DispatchError as exc:
+        return None, exc
+    except Exception:
+        log.exception("Search provider %s failed", one.action.package)
+        msg = f"{one.action.package} search is unavailable; results are incomplete"
+        return None, DispatchError(UNAVAILABLE, msg)
+
+
 def together(operations: tuple[Operation, ...], call: Any) -> str:
-    """Score optional guides at execution, after all providers were approved."""
-    answers = []
+    """Score optional guides at execution, isolating per-provider failures."""
+    answers, errors = [], []
     for one in operations:
-        if one.beside is not None and isinstance(one.values, dict):
-            said = one.beside(**one.values)
-            if not said:
-                continue
-        else:
-            said = text(one.action, one.invoke(call))
-        answers.append((one.action.package, said))
-    if len(answers) == 1:
-        return answers[0][1]
-    return "\n\n".join(f"[{package}]\n{said}" for package, said in answers)
+        said, exc = _one_search(one, call)
+        if exc is not None:
+            errors.append((one.action.package, exc))
+        elif said is not None:
+            answers.append((one.action.package, said))
+    if not answers and errors:
+        raise errors[0][1]
+    combined = [*answers, *((pkg, err.render()) for pkg, err in errors)]
+    if len(combined) == 1:
+        return combined[0][1]
+    return "\n\n".join(f"[{pkg}]\n{said}" for pkg, said in combined)

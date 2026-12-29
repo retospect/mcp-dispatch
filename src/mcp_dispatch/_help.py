@@ -3,28 +3,29 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import groupby
 from typing import Protocol
 
+from mcp_dispatch import _reflection as _ref
 from mcp_dispatch import calltext, tables
 from mcp_dispatch._guide import Skill
-from mcp_dispatch._reflection import (
-    CALLS_KEY,
-    KIND_KEY,
-    MAX_CALLS,
-    SEARCH_PATH,
-    Action,
-    PackageView,
-    Param,
-    sorted_by_name,
-)
+from mcp_dispatch._reflection import Action, PackageView, Param, sorted_by_name
 from mcp_dispatch._tags import SEARCH, Tool
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError
+
+CALLS_KEY, KIND_KEY, MAX_CALLS, SEARCH_PATH = (
+    _ref.CALLS_KEY,
+    _ref.KIND_KEY,
+    _ref.MAX_CALLS,
+    _ref.SEARCH_PATH,
+)
 
 
 class _Index(Protocol):
     tools: dict[str, Tool]
+    availability: Callable[[], Mapping[str, str]] | None
+    help_limit: int | None
 
     @property
     def host_tools(self) -> list[Tool]: ...
@@ -54,9 +55,13 @@ class Page:
         if self.width is None:
             self.lines.extend(lines)
         else:
-            for block in lines:
-                for line in block.split("\n"):
-                    self.lines.extend(tables.wrap_line(line, self.width))
+            w = self.width
+            self.lines.extend(
+                wrapped
+                for block in lines
+                for line in block.split("\n")
+                for wrapped in tables.wrap_line(line, w)
+            )
 
     def gap(self) -> None:
         if self.width is not None and self.lines and self.lines[-1]:
@@ -200,9 +205,24 @@ def _does(tool: Tool) -> str:
     return "cannot be undone" if tool.destructive else "writes"
 
 
+def _help_parts(path: str) -> list[str]:
+    clean = path.strip()
+    if not clean:
+        return []
+    if clean.startswith("/") or "//" in clean or clean == f"{SEARCH_PATH}/":
+        raise DispatchError(BAD_INPUT, f"malformed help path {path!r}")
+    return clean.removesuffix("/").split("/")
+
+
+def _cap(text: str, limit: int | None) -> str:
+    if limit is None or len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)] + "…" if limit >= 1 else ""
+
+
 def render(registry: _Index, path: str, width: int | None) -> str:
     page = Page(width)
-    parts = [part for part in path.strip().split("/") if part]
+    parts = _help_parts(path)
     if not parts:
         _help_root(registry, page)
     elif parts[0] == SEARCH_PATH and len(parts) <= 2:
@@ -215,29 +235,30 @@ def render(registry: _Index, path: str, width: int | None) -> str:
             page.prose(f"{action.path} (tool: {action.tool}): {action.doc.summary}")
             registry._action_lines(page, action)
         elif len(parts) == 3:
-            for p in action.params:
-                if p.name == parts[2]:
-                    parameter(page, f"{action.path}/{p.name}", p)
-                    break
-            else:
-                raise DispatchError(
-                    NOT_FOUND,
-                    f"{action.path} has no argument {parts[2]!r}",
-                    hint=action.signature(),
-                )
+            found = next((p for p in action.params if p.name == parts[2]), None)
+            if found is None:
+                msg = f"{action.path} has no argument {parts[2]!r}"
+                raise DispatchError(NOT_FOUND, msg, hint=action.signature())
+            parameter(page, f"{action.path}/{found.name}", found)
         else:
-            raise DispatchError(
-                BAD_INPUT,
-                f"help goes as deep as <package>/<action>/<argument>?, not {path!r}",
-            )
-    return "\n".join(page.lines)
+            msg = f"help goes as deep as <package>/<action>/<argument>?, not {path!r}"
+            raise DispatchError(BAD_INPUT, msg)
+    return _cap("\n".join(page.lines), registry.help_limit)
+
+
+def _package_summary(pkg: PackageView, reasons: Mapping[str, str]) -> str:
+    reason = reasons.get(pkg.name, "").strip()
+    if not reason:
+        return pkg.doc.summary
+    return f"{pkg.doc.summary} (unavailable: {reason})".strip()
 
 
 def _help_root(registry: _Index, page: Page) -> None:
     shown = registry.shown()
+    reasons = registry.availability() if registry.availability is not None else {}
     page.prose("Packages installed here:" if shown else "No package is installed here.")
     if shown:
-        rows = [(p.name, p.doc.summary) for p in shown]
+        rows = [(p.name, _package_summary(p, reasons)) for p in shown]
         page.table(
             ("package", "what it is"),
             rows,
@@ -258,8 +279,9 @@ def _help_root(registry: _Index, page: Page) -> None:
         + ", ".join(f"`{t.name}` ({_does(t)})" for t in registry.host_tools)
         + f". Each action goes through one of them.{search_hint}",
         f'Several calls at once: {{"{CALLS_KEY}": [{{...}}, {{...}}]}} holds up to'
-        f" {MAX_CALLS} calls for one tool. Each runs on its own and all are"
-        " answered together.",
+        f" {MAX_CALLS} calls for one tool. Reads run on their own; writes are"
+        " checked first and stop at the first failure while keeping earlier"
+        " receipts.",
         'next: "<package>/?" lists a package\'s actions; "<package>/<action>?"'
         " shows its arguments. A path ending in ? runs nothing.",
     )

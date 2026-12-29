@@ -329,7 +329,9 @@ def test_the_test_the_plugin_guide_suggests_for_an_action_runs_as_it_is_written(
     assert names["Shelf"] is built.plugin
     found = names["found"]
     assert isinstance(found, Bound)
-    assert found.action.package == built.package and found.params == {"title": "Dune"}
+    assert found.action.package == built.package
+    assert found.params == {"title": "Dune", "author": None, "state": "used"}
+    assert found.supplied == {"title"}
     *_, last = ast.parse(calls).body
     assert isinstance(last, ast.Assert)
 

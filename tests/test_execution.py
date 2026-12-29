@@ -361,3 +361,31 @@ def test_an_async_or_false_policy_cannot_accidentally_authorize_a_write(dispatch
         host = Host(lambda *_: True, check, lambda _: pytest.fail("write started"))
         (result,) = dispatch.execute(CREATE, write(1), host=host)
         assert result.status == "refused"
+
+
+def test_independent_write_batch_and_local_host_policies_and_outcome_content(
+    dispatch,
+):
+    """Independent write batches continue past failures; local_host enforces writable and policies."""
+    from mcp_dispatch._execution import execute
+
+    calls = {"calls": [write(1), write(2), write(3)]}
+
+    def run_item(bound):
+        if bound.params["data"]["key"] == (2,):
+            return Outcome("failed", error="Boom")
+        return Outcome("committed", "ok", receipt="R", content=("img",))
+
+    host = Host(lambda *_: True, lambda _: None, run_item)
+    rows = execute(
+        dispatch.registry, CREATE, calls, host=host, write_batch="independent"
+    )
+    assert [r.status for r in rows] == ["committed", "failed", "committed"]
+    assert rows[0].content == ("img",)
+
+    with pytest.raises(ValueError, match="invalid write_batch"):
+        execute(dispatch.registry, CREATE, write(1), host=host, write_batch="bad")
+
+    ro = local_host(lambda: nullcontext(None), writable=False)
+    (refused_write,) = dispatch.execute(CREATE, write(1), host=ro)
+    assert refused_write.status == "refused" and refused_write.error == "Forbidden"

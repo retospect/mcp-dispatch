@@ -42,20 +42,24 @@ _FORM = (
     " key is an argument of that action. End the path with `?` for help, which"
     ' runs nothing: "?" lists what is installed, "<package>/?" the actions of a'
     ' package, "<package>/<action>?" the arguments of one. Several calls at once:'
-    ' {"calls": [{...}, {...}]}; each runs on its own and all are answered'
-    " together."
+    ' {"calls": [{...}, {...}]};'
+)
+_READ = _FORM + " each runs on its own and all are answered together."
+_WRITE = (
+    _FORM + " every call is checked before any write starts, and a failed write stops"
+    " later writes while keeping earlier receipts."
 )
 
 #: what a client is told about each standard tool unless the host says it
 #: in its own words
 STANDARD_DESCRIPTIONS = {
-    GET: "Read: look something up, list, ask for help. Changes nothing." + _FORM,
-    CREATE: "Write something new, or a new version of something." + _FORM,
+    GET: "Read: look something up, list, ask for help. Changes nothing." + _READ,
+    CREATE: "Write something new, or a new version of something." + _WRITE,
     DESTROY: "Remove something for good. This cannot be undone: do it only when"
-    " the person asked for it." + _FORM,
+    " the person asked for it." + _WRITE,
     SHARE: "Give a person access to something, change that access or take it away."
     " What they have read cannot be taken back: do it only when the person asked"
-    " for it." + _FORM,
+    " for it." + _WRITE,
 }
 
 SEARCH_DESCRIPTION = (

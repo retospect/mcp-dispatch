@@ -396,7 +396,7 @@ def test_a_call_that_does_not_hold_what_a_function_names_is_refused(caplog):
     assert refused.value.render() == (
         "[error:Unavailable] lab/go was written for another server: it needs"
         " `badge`, which a call here does not have\n"
-        "hint: no call repairs it, and you cannot: tell the person that the"
+        "next: no call repairs it, and you cannot: tell the person that the"
         " operator of this server has to look at its log"
     )
     # a host that hands nothing lacks the first name already

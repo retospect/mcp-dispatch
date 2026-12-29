@@ -276,3 +276,128 @@ def test_a_denied_skill_list_cannot_appear_in_a_lookup_or_search_hint(tmp_path):
     (empty,) = dispatch.execute(SEARCH, {"q": "unrelated", "t": "skill"}, host=policy)
     assert unknown.status == "refused" and "skill/list" not in str(unknown.payload)
     assert empty.status == "read" and empty.payload == "No skill matches."
+
+
+def test_scope_preserves_package_file_paths_and_prose_while_enforcing_file_visibility(
+    tmp_path,
+):
+    """Non-action slash paths stay visible, while hidden package files are withheld."""
+    from mcp_dispatch import PackageFiles, package_file_plugin
+
+    files = tmp_path / "files"
+    (files / "templates").mkdir(parents=True)
+    (files / "templates" / "calendar.json").write_text('{"ok": true}', encoding="utf-8")
+    body = 'Read it: get {"path": "package-file/get", "id": "almanac/templates/calendar.json"}'
+    write_skill(tmp_path, "use-template", body=body)
+
+    class Almanac(Plugin):
+        """Almanac package."""
+
+        package_files = PackageFiles(files, indexed=("templates/",))
+
+        @classmethod
+        def skills_dir(cls):
+            return tmp_path
+
+        @action(GET)
+        def show(self, call):
+            """Show almanac/templates/calendar.json and read/write status."""
+            return "ok"
+
+    class Read(Plugin):
+        """Read helper."""
+
+        @action(GET)
+        def ping(self, call):
+            """Ping."""
+            return "pong"
+
+    dispatch = Dispatch(skill_search="words")
+    dispatch.add("almanac", Almanac)
+    dispatch.add("read", Read)
+    dispatch.add("package-file", package_file_plugin(dispatch.registry.read_tool))
+
+    allow_all = local_host(lambda: nullcontext(None))
+    (listing,) = dispatch.execute(GET, {"path": "skill/list"}, host=allow_all)
+    assert "use-template" in str(listing.payload)
+    (doc,) = dispatch.execute(GET, {"path": "almanac/show?"}, host=allow_all)
+    assert "almanac/templates/calendar.json" in str(doc.payload)
+    assert "read/write" in str(doc.payload)
+    (guide,) = dispatch.execute(
+        GET, {"path": "skill/get", "name": "use-template"}, host=allow_all
+    )
+    assert guide.status == "read" and "calendar.json" in str(guide.payload)
+
+    hide_file = local_host(
+        lambda: nullcontext(None),
+        visible=lambda t, p: p != "almanac/files/templates/calendar.json",
+    )
+    (denied,) = dispatch.execute(
+        GET, {"path": "skill/get", "name": "use-template"}, host=hide_file
+    )
+    assert denied.status == "refused" and denied.error == "NotFound"
+
+
+def test_skill_name_colliding_with_action_requires_skills_namespace_visibility(
+    tmp_path,
+):
+    """Allowing an action does not accidentally expose a same-named skill."""
+    write_skill(tmp_path, "show", body="Guide for show.")
+
+    class Notes(Plugin):
+        """Notes."""
+
+        @classmethod
+        def skills_dir(cls):
+            return tmp_path
+
+        @action(GET)
+        def show(self, call):
+            """Show a note."""
+            return "note"
+
+    dispatch = Dispatch(skill_search="words")
+    dispatch.add("notes", Notes)
+    allow_action_only = local_host(
+        lambda: nullcontext(None),
+        visible=lambda t, p: p in ("", "notes/show", "skill/list", "skill/get"),
+    )
+    (listing,) = dispatch.execute(GET, {"path": "skill/list"}, host=allow_action_only)
+    assert "show (" not in str(listing.payload)
+
+    allow_both = local_host(
+        lambda: nullcontext(None),
+        visible=lambda t, p: (
+            p in ("", "notes/show", "notes/skills/show", "skill/list", "skill/get")
+        ),
+    )
+    (listing2,) = dispatch.execute(GET, {"path": "skill/list"}, host=allow_both)
+    assert "show (notes)" in str(listing2.payload)
+
+
+def test_scope_hides_skill_referencing_wildcard_kind_when_wildcard_searcher_is_hidden(
+    tmp_path,
+):
+    """A guide searching an undeclared kind is hidden if the wildcard searcher is denied."""
+    write_skill(tmp_path, "find-any", body='search {"q": "hello", "t": "custom"}')
+
+    class Wild(Plugin):
+        """Wildcard searcher."""
+
+        @classmethod
+        def skills_dir(cls):
+            return tmp_path
+
+        @searches()
+        def find(self, call, *, q: str):
+            """Search anything."""
+            return q
+
+    dispatch = Dispatch(skill_search="words")
+    dispatch.add("wild", Wild)
+    hide_wild = local_host(
+        lambda: nullcontext(None),
+        visible=lambda t, p: p != "wild/search",
+    )
+    (listing,) = dispatch.execute(GET, {"path": "skill/list"}, host=hide_wild)
+    assert "find-any" not in str(listing.payload)

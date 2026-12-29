@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 import json
-import math
 import typing
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -128,6 +127,22 @@ class _Plugin(Protocol):
     modules: Sequence[ModuleType]
 
 
+_BOUNDS = {
+    "minimum": "at least",
+    "maximum": "at most",
+    "exclusiveMinimum": "more than",
+    "exclusiveMaximum": "less than",
+}
+_TYPED_KEYS = (
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minItems",
+    "maxItems",
+    "multipleOf",
+)
+
+
 def _type_text(schema: Mapping[str, Any], typed: bool) -> str:
     """A parameter's type in a few words, from its JSON schema."""
     if "enum" in schema:
@@ -135,50 +150,19 @@ def _type_text(schema: Mapping[str, Any], typed: bool) -> str:
     if "const" in schema:
         return json.dumps(schema["const"])
     if "anyOf" in schema:
-        options = [
+        opts = [
             _type_text(s, typed)
             for s in schema["anyOf"]
             if typed or s.get("type") != "null"
         ]
-        return " or ".join(dict.fromkeys(options))
+        return " or ".join(dict.fromkeys(opts))
     kind = schema.get("type", "any")
     if kind == "array":
         kind = f"list of {_type_text(schema.get('items', {}), typed)}"
-    bounds = [
-        f"{word} {schema[key]}"
-        for key, word in (
-            ("minimum", "at least"),
-            ("maximum", "at most"),
-            ("exclusiveMinimum", "more than"),
-            ("exclusiveMaximum", "less than"),
-        )
-        if key in schema
-    ]
+    bounds = [f"{w} {schema[k]}" for k, w in _BOUNDS.items() if k in schema]
     if typed:
-        bounds.extend(
-            f"{key} {schema[key]}"
-            for key in (
-                "minLength",
-                "maxLength",
-                "pattern",
-                "minItems",
-                "maxItems",
-                "multipleOf",
-            )
-            if key in schema
-        )
+        bounds.extend(f"{k} {schema[k]}" for k in _TYPED_KEYS if k in schema)
     return f"{kind}, {', '.join(bounds)}" if bounds else str(kind)
-
-
-def _not_finite(value: Any) -> bool:
-    """Whether a default holds inf or nan, which JSON cannot say."""
-    if isinstance(value, float):
-        return not math.isfinite(value)
-    if isinstance(value, Mapping):
-        return any(map(_not_finite, value.values()))
-    return isinstance(value, (list, tuple, set, frozenset)) and any(
-        map(_not_finite, value)
-    )
 
 
 def _json_default(where: str, p: inspect.Parameter, adapter: TypeAdapter[Any]) -> Any:
@@ -187,7 +171,7 @@ def _json_default(where: str, p: inspect.Parameter, adapter: TypeAdapter[Any]) -
     if p.default is _REQUIRED:
         return _REQUIRED
     try:
-        if _not_finite(p.default):
+        if _request.not_finite(p.default):
             raise ValueError("inf and nan are not JSON")
         shown = adapter.dump_python(p.default, mode="json", warnings=False)
         json.dumps(shown, allow_nan=False)
@@ -256,6 +240,7 @@ def _parameter(
             " written as a JSON schema; an argument is one JSON key of the"
             " call: a str, int, float, bool, a list or dict of those, a Literal"
         ) from exc
+    _request.check_freezable(f"{where}.{p.name}", hints[p.name])
     default = _json_default(where, p, adapter)
     return Param(p.name, adapter, default, doc.args.get(p.name, ""))
 
@@ -316,34 +301,13 @@ def _reflect(
     declared = list(inspect.signature(fn).parameters.values())
     hints = typing.get_type_hints(fn, include_extras=True)
     doc = parse(fn.__doc__)
+    base = (package, name, tag.tool, tag.kinds, fn)
     model = _request.model_for(where, declared, hints)
     if model is not None:
         params = _fields(where, model, doc)
-        return TypedAction(
-            package,
-            name,
-            tag.tool,
-            tag.kinds,
-            fn,
-            params,
-            doc,
-            search=tag.search,
-            owner=owner,
-            model=model,
-        )
+        return TypedAction(*base, params, doc, tag.search, owner=owner, model=model)
     hands, params = _parameters(where, declared, hints, doc)
-    return Action(
-        package,
-        name,
-        tag.tool,
-        tag.kinds,
-        fn,
-        params,
-        doc,
-        search=tag.search,
-        hands=hands,
-        owner=owner,
-    )
+    return Action(*base, params, doc, tag.search, hands, owner)
 
 
 class _Host(Protocol):

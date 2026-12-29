@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import date
+from enum import Enum
+from pathlib import Path
 from types import ModuleType
 from typing import Any, ClassVar, Literal, Self
 
@@ -303,3 +306,63 @@ def test_typed_authorization_freezes_nested_normalized_fields() -> None:
         bound.params["changes"][0]["ids"] = ()
     assert bound.params["changes"][0]["ids"] == (1,)
     assert bound.invoke(None) == "[1]"
+
+
+class _DemoColor(Enum):
+    RED = "red"
+
+
+class _DemoModel(BaseModel):
+    items: list[str] = Field(description="Items")
+    color: _DemoColor = Field(_DemoColor.RED, description="Color")
+    when: date = Field(date(2026, 1, 2), description="Date")
+
+
+class _BadPathModel(BaseModel):
+    target: Path = Field(description="Target path")
+
+
+def test_typed_request_lenient_json_enum_defaults_and_unfreezable_rejection():
+    """TypedAction supports lenient JSON strings, Enum/date defaults, and rejects Path at register."""
+
+    class Demo(Plugin):
+        """Demo."""
+
+        @action(CREATE)
+        def typed(self, call: Any, request: _DemoModel) -> str:
+            """Typed."""
+            return f"{request.items}:{request.color.value}:{request.when}"
+
+    class BadTyped(Plugin):
+        """Bad typed."""
+
+        @action(GET)
+        def read(self, call: Any, request: _BadPathModel) -> str:
+            """Read."""
+            return str(request.target)
+
+    class BadKw(Plugin):
+        """Bad kw."""
+
+        @action(GET)
+        def read(self, call: Any, *, target: Path) -> str:
+            """Read."""
+            return str(target)
+
+    reg = Registry(builtin_skills=False)
+    reg.register("demo", Demo)
+    bound = reg.resolve(CREATE, {"path": "demo/typed", "items": "['a', 'b']"})
+    assert isinstance(bound, Bound)
+    assert bound.params == {
+        "items": ("a", "b"),
+        "color": "red",
+        "when": date(2026, 1, 2),
+    }
+    assert 'when="2026-01-02"' in bound.action.signature()
+    assert bound.supplied == {"items"}
+    assert bound.repairs == ("`items` (single quotes)",)
+    assert bound.run(None) == "['a', 'b']:red:2026-01-02"
+
+    for name, cls in (("bad1", BadTyped), ("bad2", BadKw)):
+        with pytest.raises(TypeError, match="cannot be frozen"):
+            reg.register(name, cls)

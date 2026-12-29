@@ -12,7 +12,7 @@ UNAVAILABLE = "Unavailable"
 class DispatchError(Exception):
     """A refusal the caller (an assistant) should see as text.
 
-    Rendered as ``[error:<code>] <message>`` plus an optional ``hint:`` line.
+    Rendered as ``[error:<code>] <message>`` plus an optional ``next:`` line.
     An action may raise it, or an error of its host's that reads the same.
     """
 
@@ -22,12 +22,16 @@ class DispatchError(Exception):
         self.message = message
         self.hint = hint
 
-    def render(self) -> str:
-        """Format the refusal and its optional hint for the caller."""
+    def format(self, *, hint_label: str = "next") -> str:
+        """Format the refusal and its optional follow-up line with ``hint_label``."""
         text = f"[error:{self.code}] {self.message}"
         if self.hint:
-            text += f"\nhint: {self.hint}"
+            text += f"\n{hint_label}: {self.hint}"
         return text
+
+    def render(self) -> str:
+        """Format the refusal and its optional follow-up line for the caller."""
+        return self.format()
 
 
 class PluginError(RuntimeError):

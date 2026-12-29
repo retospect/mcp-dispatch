@@ -434,7 +434,7 @@ def test_skill_get_for_a_name_that_is_not_there_names_the_list(registry):
     assert err.hint == 'get {"path": "skill/list"} lists them'
     assert err.render() == (
         "[error:NotFound] no skill is called 'sell-a-book'\n"
-        'hint: get {"path": "skill/list"} lists them'
+        'next: get {"path": "skill/list"} lists them'
     )
     # the skills are read, never written
     err = refused(registry, "create", {"path": "skill/get", "name": "lend-a-book"})
@@ -564,7 +564,7 @@ def test_without_a_skill_the_skill_package_is_not_shown_and_not_searched():
     err = refused(registry, "search", {"q": "lend a book", "t": "film"})
     assert err.render() == (
         "[error:NotFound] nothing installed here finds the kind 'film'\n"
-        "hint: kinds: book"
+        "next: kinds: book"
     )
 
 
@@ -584,7 +584,7 @@ def test_a_plugin_that_finds_the_kind_skill_answers_alone_where_no_skill_is_inst
     err = refused(registry, "search", {"q": "lend", "t": "skill", "limit": 2})
     assert err.render() == (
         "[error:BadInput] search: unknown argument `limit`\n"
-        'hint: search(q); the path "search?" explains them'
+        'next: search(q); the path "search?" explains them'
     )
     # two plugins that find the kind answer, each under its name
     registry.register("manuals", Guides)
@@ -613,7 +613,8 @@ def test_a_search_for_the_kind_skill_is_answered_where_no_skill_is_installed():
         found = registry.resolve("search", {"q": "lend a book", "t": kind})
         assert isinstance(found, Bound) and found.others == ()
         assert found.action.package == "skill"
-        assert found.params == {"q": "lend a book", "t": kind}
+        assert found.params == {"q": "lend a book", "t": kind, "limit": 5}
+        assert found.supplied == {"q", "t"}
         assert run(found) == none
     # whatever else is installed: the kind `skill` is the skill package's, also
     # where another package takes any kind

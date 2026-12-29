@@ -29,11 +29,9 @@ from mcp_dispatch import lenient as lenient
 from mcp_dispatch import tables as tables
 from mcp_dispatch._batch import Batch as Batch
 from mcp_dispatch._batch import current_get as current_get
-from mcp_dispatch._batch import failed as failed
 from mcp_dispatch._batch import get_scope as get_scope
-from mcp_dispatch._batch import label as label
+from mcp_dispatch._batch import parse_batch as parse_batch
 from mcp_dispatch._batch import repaired as repaired
-from mcp_dispatch._batch import report as report
 from mcp_dispatch._binding import Help as Help
 from mcp_dispatch._guide import Skill, _SkillSearch
 from mcp_dispatch._package_files import KIND, FileDirectory, PackageFiles
@@ -282,7 +280,7 @@ class Registry:
         )
         _registration.resources(self.files, name, plugin_cls, directory)
         if plugin.get_codes or plugin.get_schemes:
-            if "get" not in actions or actions["get"].tool != "get":
+            if "get" not in actions or actions["get"].tool != self.read_tool:
                 raise ValueError("Declare a get action to register get prefixes")
             self._routes.add(name, plugin.get_codes, plugin.get_schemes)
         self._packages[name] = package
@@ -381,6 +379,8 @@ class Registry:
     # ---------------------------------------------------------------- the call
 
     resolve_alias: Callable[[str], str | None] | None = None
+    availability: Callable[[], Mapping[str, str]] | None = None
+    help_limit: int | None = None
 
     def register_get(
         self, kind: str, *, codes: Sequence[str] = (), schemes: Sequence[str] = ()
@@ -399,15 +399,19 @@ class Registry:
         """Return ordered scalar get calls. A host may supply alias ownership."""
         if "path" not in item and "id" in item:
             self._load_all()
-        return self._routes.route(item, resolve or self.resolve_alias)
+        return self._routes.route(
+            item, resolve or self.resolve_alias, read_tool=self.read_tool
+        )
 
     def batch(self, arguments: Mapping[str, Any], tool: str = "") -> Batch | None:
         """Expand explicit batches and mixed get reads in request order."""
-        return _batch.batch(self.route_get, arguments, tool)
+        return _batch.batch(self.route_get, arguments, tool, read_tool=self.read_tool)
 
     def resolve(self, tool: str, arguments: Mapping[str, Any]) -> Help | Bound:
         """What a call on ``tool`` asks for: help, or a checked call to run."""
-        args = _batch.canonical(self.route_get, tool, arguments)
+        args = _batch.canonical(
+            self.route_get, tool, arguments, read_tool=self.read_tool
+        )
         target = _binding.route(self, tool, args)
         if target is None:
             return _binding.resolve_search(self, args)

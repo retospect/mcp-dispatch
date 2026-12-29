@@ -30,7 +30,7 @@ from mcp_dispatch import (
 )
 from mcp_dispatch import registry as registry_module
 from mcp_dispatch.docs import Doc, parse
-from mcp_dispatch.registry import MAX_CALLS, label, repaired, report
+from mcp_dispatch.registry import MAX_CALLS, repaired
 from mcp_dispatch.skills import example_calls
 from tests.helpers import Point
 
@@ -926,72 +926,6 @@ def test_a_call_inside_a_list_cannot_hold_a_list(registry):
     assert err.code == "BadInput" and '"calls"' in err.message
 
 
-def test_the_answers_of_several_calls_are_reported_together():
-    assert label({"path": " flipper/look "}) == "flipper/look"
-    assert label({"thing": "coin"}) == label({"path": 5}) == "(no path)"
-    # the search tool takes no path: its calls are called the search
-    assert label({"q": "coin"}, "search") == "search"
-    assert label({"q": "coin"}, "get") == "(no path)"
-    assert report([("a/b", "one"), ("a/c", "two\nlines")]) == (
-        "2 calls, each on its own: 2 ok.\n\n[1] a/b\none\n\n[2] a/c\ntwo\nlines"
-    )
-    # one call is one call
-    assert report([("a/b", "one")]) == "1 call: 1 ok.\n\n[1] a/b\none"
-    mixed = report(
-        [
-            ("a/b", "one"),
-            ("a/c", "[error:BadInput] no\nhint: x"),
-            ("(no path)", "[error:BadInput] y"),
-        ]
-    )
-    assert mixed.startswith(
-        "3 calls, each on its own: 1 ok, 2 failed (2, 3)."
-        " A failed call did not stop or undo the others.\n\n[1] a/b\none\n\n"
-        "[2] a/c\n[error:BadInput] no\nhint: x\n\n[3] (no path)\n"
-    )
-
-
-def test_a_refused_call_whose_json_was_repaired_is_counted_as_failed():
-    repairs = ("`tags` (single quotes)",)
-    note = (
-        "note: JSON sent as text was repaired: `tags` (single quotes). Check that"
-        " the call below did what you meant.\n"
-    )
-    done = repaired(repairs, "added")
-    failed = repaired(repairs, "[error:Conflict] it is there already\nhint: x")
-    assert failed == f"{note}[error:Conflict] it is there already\nhint: x"
-    assert report([("a/b", done), ("a/c", failed), ("a/d", "fine")]) == (
-        "3 calls, each on its own: 2 ok, 1 failed (2). A failed call did not stop"
-        " or undo the others.\n\n"
-        f"[1] a/b\n{note}added\n\n"
-        f"[2] a/c\n{note}[error:Conflict] it is there already\nhint: x\n\n"
-        "[3] a/d\nfine"
-    )
-    # an answer that only tells of an error further down is no failure
-    assert report([("a/b", "It said:\n[error:Conflict] no")]).startswith(
-        "1 call: 1 ok.\n\n"
-    )
-
-
-def test_one_failed_call_is_not_told_of_the_others():
-    refusal = "[error:Conflict] it is there already\nhint: x"
-    assert report([("a/b", refusal)]) == (
-        f"1 call: 0 ok, 1 failed (1).\n\n[1] a/b\n{refusal}"
-    )
-    failed = repaired(("`tags` (single quotes)",), refusal)
-    assert report([("a/b", failed)]) == (
-        f"1 call: 0 ok, 1 failed (1).\n\n[1] a/b\n{failed}"
-    )
-    # of two, whether one fails or both
-    others = " A failed call did not stop or undo the others.\n\n"
-    assert report([("a/b", refusal), ("a/c", "fine")]).startswith(
-        f"2 calls, each on its own: 1 ok, 1 failed (1).{others}[1] a/b\n"
-    )
-    assert report([("a/b", refusal), ("a/c", failed)]).startswith(
-        f"2 calls, each on its own: 0 ok, 2 failed (1, 2).{others}[1] a/b\n"
-    )
-
-
 # --- the one search -----------------------------------------------------------
 
 
@@ -1056,7 +990,7 @@ def test_several_kinds_in_one_t_are_refused_with_the_calls_to_send(shelves):
     err = refused(shelves, "search", {"t": "coin, Stamp", "q": "silver"})
     assert err.render() == (
         "[error:BadInput] `t` names one kind, not several\n"
-        "hint: nothing was done; send one call for each kind: search"
+        "next: nothing was done; send one call for each kind: search"
         ' {"calls": [{"q": "silver", "t": "coin"}, {"q": "silver", "t": "Stamp"}]}'
     )
     assert CALLS == []
@@ -1085,7 +1019,7 @@ def test_a_t_that_means_every_kind_is_refused_with_the_search_without_it(
     err = refused(shelves, "search", {"t": every, "q": "silver"})
     assert err.render() == (
         "[error:BadInput] `t` names one kind; without it every kind is searched\n"
-        'hint: nothing was done; send search {"q": "silver"}'
+        'next: nothing was done; send search {"q": "silver"}'
     )
     assert CALLS == []
     assert isinstance(shelves.resolve("search", {"q": "silver"}), Bound)
@@ -1173,7 +1107,7 @@ def test_a_kind_nobody_finds(registry):
     err = refused(registry, "search", {"t": "stamp", "q": "x"})
     assert err.render() == (
         "[error:NotFound] nothing installed here finds the kind 'stamp'\n"
-        "hint: kinds: coin"
+        "next: kinds: coin"
     )
 
 
@@ -1689,3 +1623,161 @@ def test_mixed_get_routes_schemes_aliases_and_handles_before_policy():
         r.register_get("other", codes=["nt"])
     with pytest.raises(DispatchError):
         r.route_get({"id": ["not-known"]})
+
+
+def test_unified_get_scopes_routes_and_supports_custom_read_tool():
+    """Hidden packages are never routing oracles and custom read tools work end-to-end."""
+    from contextlib import nullcontext
+
+    from mcp_dispatch import Dispatch, Outcome, Tool
+    from mcp_dispatch._execution import local_host
+    from mcp_dispatch.registry import current_get
+
+    class Visible(Plugin):
+        """Visible notes."""
+
+        get_codes = ("nt",)
+        get_schemes = ("ref",)
+
+        @action("read")
+        def get(self, call: Any, *, id: str) -> str:
+            """Read a visible note."""
+            scope = current_get()
+            assert scope is not None and id in scope.foci
+            return f"ok:{id}"
+
+    class Hidden(Plugin):
+        """Hidden secrets."""
+
+        get_codes = ("sec",)
+
+        @action("read")
+        def get(self, call: Any, *, id: str) -> str:
+            """Read a hidden secret."""
+            return f"secret:{id}"
+
+    tools = [Tool("read", "Read things.", writes=False)]
+    app = Dispatch(tools, builtin_skills=False)
+    app.add("note", Visible)
+    app.add("secret", Hidden)
+    app.registry.resolve_alias = lambda handle: (
+        "secret" if handle == "alias-s" else None
+    )
+
+    host = local_host(
+        lambda: nullcontext(None),
+        visible=lambda t, p: not p.startswith("secret/"),
+    )
+    res = app.execute("read", {"id": ["nt1", "ref:abc"]}, host=host)
+    assert [(o.status, o.payload) for o in res] == [
+        ("read", "ok:nt1"),
+        ("read", "ok:ref:abc"),
+    ]
+    # Hidden prefix and hidden alias return the exact same error as an unknown id.
+    (r_prefix,) = app.execute("read", {"id": "sec99"}, host=host)
+    (r_alias,) = app.execute("read", {"id": "alias-s"}, host=host)
+    (r_unknown,) = app.execute("read", {"id": "nope99"}, host=host)
+    assert r_prefix.payload == r_alias.payload == r_unknown.payload
+    assert 'next: read {"path":"?"}' in str(r_prefix.payload)
+    assert isinstance(r_prefix, Outcome)
+
+
+def test_qualified_get_with_id_list_gives_canonical_calls_hint():
+    """Passing a list to a scalar qualified get action hints the canonical calls batch."""
+
+    class Books(Plugin):
+        """Books."""
+
+        @action(GET)
+        def get(self, call: Any, *, id: str) -> str:
+            """Get one book."""
+            return id
+
+        @action(GET)
+        def many(self, call: Any, *, id: list[str]) -> str:
+            """Get many books."""
+            return ",".join(id)
+
+    reg = Registry(builtin_skills=False)
+    reg.register("book", Books)
+    CALLS.clear()
+    err = refused(reg, GET, {"path": "book/get", "id": ["b1", "b2"]})
+    assert err.code == "BadInput"
+    assert (
+        'next: send one call per id: get {"calls": [{"path": "book/get", "id": "b1"},'
+        ' {"path": "book/get", "id": "b2"}]}'
+    ) in err.render()
+    # Actions that declare list[str] continue to accept lists directly.
+    bound = reg.resolve(GET, {"path": "book/many", "id": ["b1", "b2"]})
+    assert isinstance(bound, Bound) and bound.run(None) == "b1,b2"
+
+
+def test_non_searchable_installed_package_hint_and_availability_and_help_limit():
+    """Search on a non-searchable package points to its help; availability and help_limit apply."""
+    from mcp_dispatch._tags import STANDARD_DESCRIPTIONS
+
+    class Calc(Plugin):
+        """Calculator."""
+
+        @action(GET)
+        def eval(self, call: Any, *, expr: str) -> str:
+            """Evaluate."""
+            return expr
+
+    reg = Registry(builtin_skills=False)
+    reg.register("calc", Calc)
+    CALLS.clear()
+    err = refused(reg, "search", {"q": "2+2", "t": "calc"})
+    assert err.code == "NotFound" and err.message == "calc has no search of its own"
+    assert 'get {"path": "calc/?"} lists its calls (read actions: calc/eval)' in str(
+        err.hint
+    )
+
+    reg.availability = lambda: {"calc": "maintenance"}
+    root_help = reg.help("")
+    assert "- calc: Calculator. (unavailable: maintenance)" in root_help
+    assert "writes are checked first and stop at the first failure" in root_help
+    assert (
+        "every call is checked before any write starts" in STANDARD_DESCRIPTIONS[CREATE]
+    )
+    assert "each runs on its own" in STANDARD_DESCRIPTIONS[GET]
+
+    reg.help_limit = 30
+    capped = reg.help("")
+    assert len(capped) == 30 and capped.endswith("…")
+
+    for bad in ("///calc///?", "/calc/?", "calc//eval?", "search/?"):
+        err = refused(reg, GET, {"path": bad})
+        assert err.code == "BadInput", bad
+
+
+def test_dispatch_error_format_and_multi_searcher_isolation():
+    """DispatchError.format supports custom labels and together() isolates provider errors."""
+    err = DispatchError("NotFound", "missing", hint="try again")
+    assert err.render() == "[error:NotFound] missing\nnext: try again"
+    assert err.format(hint_label="hint") == "[error:NotFound] missing\nhint: try again"
+
+    class Good(Plugin):
+        """Good searcher returning structured data."""
+
+        @searches()
+        def find(self, call: Any, *, q: str) -> dict[str, str]:
+            """Find."""
+            return {"q": q}
+
+    class Bad(Plugin):
+        """Failing searcher."""
+
+        @searches()
+        def find(self, call: Any, *, q: str) -> str:
+            """Find."""
+            raise RuntimeError("boom")
+
+    reg = Registry(builtin_skills=False)
+    reg.register("good", Good)
+    reg.register("bad", Bad)
+    bound = reg.resolve("search", {"q": "hello"})
+    assert isinstance(bound, Bound)
+    out = bound.run(None)
+    assert '[good]\n{"q": "hello"}' in out
+    assert "[bad]\n[error:Unavailable] bad search is unavailable" in out

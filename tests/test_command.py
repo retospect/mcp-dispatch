@@ -27,7 +27,7 @@ from mcp_dispatch import (
 )
 
 FORM = (
-    "hint: a call is written <tool> [<path>] [<key>=<value> ...], e.g. create"
+    "next: a call is written <tool> [<path>] [<key>=<value> ...], e.g. create"
     " shelf/add title=Dune, or with its JSON as an example shows it: create"
     """ '{"path": "shelf/add", "title": "Dune"}'"""
 )
@@ -569,3 +569,31 @@ def test_a_payload_that_cannot_be_rendered_never_reverses_a_write(registry):
         )
         == "text"
     )
+
+
+def test_render_budget_truncated_flag_single_read_notice_and_legacy_run_refusal(
+    registry,
+):
+    """render exposes truncated flags, custom budget, single-read notices, and run DispatchError."""
+    from mcp_dispatch import _render
+
+    short = Outcome("read", "ok")
+    shown_ok = _render.render([short], budget=200)
+    assert shown_ok.items[0]["truncated"] is False
+
+    big = Outcome("read", "x" * 300)
+    shown_big = _render.render([big], budget=120)
+    assert shown_big.items[0]["truncated"] is True
+    assert shown_big.text.startswith("[Incomplete read. Request a smaller result.]\n")
+    assert shown_big.text.endswith("…") and len(shown_big.text.encode()) <= 120
+
+    with pytest.raises(ValueError, match="non-negative"):
+        _render.render([short], budget=-1)
+
+    def refusing_run(bound):
+        raise DispatchError("NotFound", "gone", hint="check list")
+
+    text, ok = command.outcome(
+        registry, "get", {"path": "shelf/show", "book": "B"}, refusing_run
+    )
+    assert not ok and "[error:NotFound] gone\nnext: check list" in text

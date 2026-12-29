@@ -72,7 +72,10 @@ def _request(run: Run | None, host: Host | None) -> Host:
         return local_host(lambda: nullcontext(None))
 
     def invoke(bound: Bound) -> Outcome:
-        payload = run(bound)
+        try:
+            payload = run(bound)
+        except DispatchError as exc:
+            return Outcome("refused", exc.render(), error=exc.code, retry="fix")
         if bound.tool.writes:
             return Outcome("unknown", payload, retry="reconcile")
         return Outcome("read", payload)

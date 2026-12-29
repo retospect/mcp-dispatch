@@ -35,7 +35,14 @@ def _decision(index: int, result: Outcome) -> str:
     return " ".join(fields)
 
 
-def _shorten(text: str, limit: int, *, read_index: int | None) -> str:
+def _shorten(
+    text: str,
+    limit: int,
+    *,
+    read_index: int | None,
+    many: bool = True,
+    budget: int | None = None,
+) -> str:
     data = text.encode("utf-8", "replace")
     if len(data) <= limit:
         return data.decode()
@@ -43,48 +50,54 @@ def _shorten(text: str, limit: int, *, read_index: int | None) -> str:
         return ""
     prefix = ""
     if read_index is not None:
-        hint = (
-            "Request this read separately."
-            if len(data) <= _DISPLAY_BYTES
-            else "Request a smaller result."
-        )
-        notice = f"[Incomplete read {read_index}. {hint}]\n"
+        cap = _DISPLAY_BYTES if budget is None else budget
+        more = many and len(data) <= cap
+        hint = "Request this read separately." if more else "Request a smaller result."
+        notice = f"[Incomplete read{f' {read_index}' if many else ''}. {hint}]\n"
         if len(notice.encode()) + 3 <= limit:
             prefix = notice
-    available = limit - len(prefix.encode()) - 3
-    return prefix + data[:available].decode("utf-8", "ignore") + "…"
+    return (
+        prefix
+        + data[: limit - len(prefix.encode()) - 3].decode("utf-8", "ignore")
+        + "…"
+    )
 
 
-def render(results: list[Outcome]) -> Display:
+def render(results: list[Outcome], *, budget: int | None = None) -> Display:
     """Reserve every decision and receipt before sharing space among payloads."""
+    cap = _DISPLAY_BYTES if budget is None else budget
+    if cap < 0:
+        raise ValueError(f"budget must be non-negative, got {cap!r}")
     many = len(results) > 1
     decisions = [
         _decision(i, result) if many or result.status != "read" else ""
         for i, result in enumerate(results, 1)
     ]
     reserved = sum(len(d.encode()) + bool(d) for d in decisions)
-    left = max(0, _DISPLAY_BYTES - reserved - 2 * (len(results) - 1))
+    left = max(0, cap - reserved - 2 * (len(results) - 1))
     payloads = [_payload(result.payload) for result in results]
-    sizes = [len(text.encode("utf-8", "replace")) for text, _ in payloads]
-    # Give short replies just what they need before sharing the rest. The
-    # order of calls must not cut off a reply when the whole batch fits.
+    raw_sizes = [len(text.encode("utf-8", "replace")) for text, _ in payloads]
+    sizes = list(raw_sizes)
+    # Give short replies just what they need before sharing the rest.
     for i, index in enumerate(sorted(range(len(sizes)), key=sizes.__getitem__)):
         sizes[index] = min(sizes[index], left // (len(sizes) - i))
         left -= sizes[index]
     items, parts = [], []
     for i, (decision, result) in enumerate(zip(decisions, results, strict=True)):
         text, payload = payloads[i]
-        read_index = i + 1 if many and result.status == "read" else None
-        shown = _shorten(text, sizes[i], read_index=read_index)
+        read_index = i + 1 if result.status == "read" else None
+        shown = _shorten(text, sizes[i], read_index=read_index, many=many, budget=cap)
+        truncated = raw_sizes[i] > sizes[i]
         fields = (decision, shown) if many else (shown, decision)
         parts.append("\n".join(filter(None, fields)))
         items.append(
             {
                 "status": result.status,
-                "payload": payload if text == shown else shown,
+                "payload": payload if not truncated else shown,
                 "error": result.error,
                 "receipt": result.receipt,
                 "retry": result.retry,
+                "truncated": truncated,
             }
         )
     success = all(r.status in ("read", "committed") for r in results)

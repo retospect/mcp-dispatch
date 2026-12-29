@@ -8,12 +8,13 @@ from contextlib import AbstractContextManager
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from inspect import iscoroutine
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
+from mcp_dispatch import registry as _reg
 from mcp_dispatch._scope import scoped
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError
-from mcp_dispatch.registry import Bound, Help, Registry, get_scope, repaired
+from mcp_dispatch.registry import Bound, Help, Registry
 
 log = logging.getLogger("mcp_dispatch")
 
@@ -27,6 +28,7 @@ class Outcome:
     error: str | None = None
     receipt: str | None = None
     retry: str = "none"
+    content: tuple[Any, ...] = ()
 
     def __post_init__(self) -> None:
         allowed = {
@@ -73,33 +75,47 @@ def _uncertain(write: bool) -> Outcome:
     return Outcome("failed", error.render(), error=error.code)
 
 
-def local_host(make: Callable[[], AbstractContextManager[Any]]) -> Host:
-    """Confirm immediate local effects only after the context exits successfully.
+def _run_local(
+    make: Callable[[], AbstractContextManager[Any]], bound: Bound, writable: bool
+) -> Outcome:
+    if not writable and bound.tool.writes:
+        return _refused(DispatchError("Forbidden", f"{bound.action.path} is read-only"))
+    state = "enter"
+    try:
+        with make() as call:
+            state = "invoke"
+            result = bound.invoke(call)
+            state = "exit"
+    except DispatchError as exc:
+        return _refused(exc) if state != "exit" else _uncertain(bound.tool.writes)
+    except Exception:
+        log.exception("Local call failed during %s", state)
+        return _uncertain(state != "enter" and bound.tool.writes)
+    if state != "exit":
+        return _uncertain(bound.tool.writes)
+    if bound.tool.writes:
+        return Outcome("committed", result, receipt=f"local-{uuid4().hex}")
+    return Outcome("read", result)
 
-    Local identifiers are unique to this run and cannot be used for replay.
-    """
 
-    def run(bound: Bound) -> Outcome:
-        state = "enter"
-        try:
-            with make() as call:
-                state = "invoke"
-                result = bound.invoke(call)
-                state = "exit"
-        except DispatchError as exc:
-            if state != "exit":
-                return _refused(exc)
-            return _uncertain(bound.tool.writes)
-        except Exception:
-            log.exception("Local call failed during %s", state)
-            return _uncertain(state != "enter" and bound.tool.writes)
-        if state != "exit":  # An exception was suppressed by the context manager.
-            return _uncertain(bound.tool.writes)
-        if bound.tool.writes:
-            return Outcome("committed", result, receipt=f"local-{uuid4().hex}")
-        return Outcome("read", result)
+def local_host(
+    make: Callable[[], AbstractContextManager[Any]],
+    *,
+    visible: Callable[[str, str], bool] | None = None,
+    authorize: Callable[[Bound], None] | None = None,
+    writable: bool = True,
+) -> Host:
+    """Confirm immediate local effects only after the context exits successfully."""
 
-    return Host(lambda tool, path: True, lambda bound: None, run)
+    def check(bound: Bound) -> None:
+        if not writable and bound.tool.writes:
+            raise DispatchError("Forbidden", f"{bound.action.path} is read-only")
+        if authorize is not None:
+            authorize(bound)
+
+    return Host(
+        visible or (lambda t, p: True), check, lambda b: _run_local(make, b, writable)
+    )
 
 
 def _prepare(registry: Registry, tool: str, item: Mapping[str, Any]) -> Bound | Outcome:
@@ -154,12 +170,16 @@ def _run(host: Host, bound: Bound) -> Outcome:
 
 def _note(outcome: Outcome, repairs: tuple[str, ...]) -> Outcome:
     if repairs and isinstance(outcome.payload, str):
-        return replace(outcome, payload=repaired(repairs, outcome.payload))
+        return replace(outcome, payload=_reg.repaired(repairs, outcome.payload))
     return outcome
 
 
-def _execute(plan: list[Bound | Outcome], host: Host) -> list[Outcome]:
-    stop = any(isinstance(p, Outcome) and p.status == "refused" for p in plan)
+def _execute(
+    plan: list[Bound | Outcome], host: Host, atomic: bool = True
+) -> list[Outcome]:
+    stop = atomic and any(
+        isinstance(p, Outcome) and p.status == "refused" for p in plan
+    )
     results = []
     for item in plan:
         if isinstance(item, Outcome):
@@ -168,40 +188,50 @@ def _execute(plan: list[Bound | Outcome], host: Host) -> list[Outcome]:
             result = Outcome("unstarted")
         else:
             result = _note(_run(host, item), item.repairs)
-            if item.tool.writes and result.status != "committed":
+            if atomic and item.tool.writes and result.status != "committed":
                 stop = True
         results.append(result)
     return results
 
 
 def execute(
-    registry: Registry, tool: str, arguments: Mapping[str, Any], *, host: Host
+    registry: Registry,
+    tool: str,
+    arguments: Mapping[str, Any],
+    *,
+    host: Host,
+    write_batch: Literal["atomic", "independent"] = "atomic",
 ) -> list[Outcome]:
     """Own the whole input, prepare every position, then perform permitted work."""
+    if write_batch not in ("atomic", "independent"):
+        raise ValueError(f"invalid write_batch {write_batch!r}")
     if not isinstance(arguments, Mapping):
         return [_refused(DispatchError(BAD_INPUT, "send one JSON object"))]
     count = 1
     try:
         snapshot = deepcopy(dict(arguments))
-        batch = registry.batch(snapshot, tool)
+        if _reg.CALLS_KEY in snapshot:
+            count = len(_reg.parse_batch(snapshot, tool).calls)
+        view = scoped(registry, host.visible)
+        batch = view.batch(snapshot, tool)
         items = batch.calls if batch else [snapshot]
         count = len(items)
-        view = scoped(registry, host.visible)
     except DispatchError as exc:
         return [_refused(exc)] * count
     except Exception:
         log.exception("Cannot prepare the request")
-        failure = _refused(DispatchError("Unavailable", "cannot prepare this request"))
-        return [failure] * count
+        return [
+            _refused(DispatchError("Unavailable", "cannot prepare this request"))
+        ] * count
     prepared = [_prepare(view, tool, item) for item in items]
     plan = [_authorize(item, host) for item in prepared]
     foci = [
         str(p.params["id"])
         for p in plan
-        if tool == "get" and isinstance(p, Bound) and "id" in p.params
+        if tool == view.read_tool and isinstance(p, Bound) and "id" in p.params
     ]
-    with get_scope(foci):
-        results = _execute(plan, host)
+    with _reg.get_scope(foci):
+        results = _execute(plan, host, write_batch == "atomic")
     if batch:
         results[0] = _note(results[0], batch.repairs)
     return results

@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from functools import cache
 from typing import Any
 
+from mcp_dispatch import calltext
 from mcp_dispatch._guide import PATH, References, Skill, _SkillSearch
 from mcp_dispatch._package_files import GET_PATH
 from mcp_dispatch._skill_files import references
@@ -57,6 +58,9 @@ class Scope(Registry):
         self.read_tool = source.read_tool
         self.builtin_skills = source.builtin_skills
         self.doc_limit = source.doc_limit
+        self.resolve_alias = source.resolve_alias
+        self.availability = source.availability
+        self.help_limit = source.help_limit
         self.tools = {k: v for k, v in source.tools.items() if self._visible(k, "")}
         self.files = source.files._scope(self._file_allowed)
         self.suggest_skills = (
@@ -100,7 +104,7 @@ class Scope(Registry):
         except DispatchError:
             return False
         target = owner.search if name == SEARCH else owner.actions.get(name)
-        return target is not None and self._permitted(target)
+        return target is None or self._permitted(target)
 
     def _text(self, text: str) -> str:
         # A partial example can suggest a different operation. Omit the field.
@@ -168,7 +172,8 @@ class Scope(Registry):
         self._seen.add(package.name)
         if view.actions or view.search:
             self._packages[package.name] = view
-            if "get" in view.actions:
+            get_action = view.actions.get("get")
+            if get_action is not None and get_action.tool == self.read_tool:
                 routes = self._source._routes
                 self._routes.add(
                     package.name,
@@ -176,10 +181,16 @@ class Scope(Registry):
                     [k for k, v in routes.schemes.items() if v == package.name],
                 )
 
-    def _show_guide(self, skill: Skill) -> bool:
-        if self.read_tool not in self.tools:
-            return False
+    def _guide_visible(self, skill: Skill) -> bool:
         if not self._visible(self.read_tool, f"{skill.package}/{skill.name}"):
+            return False
+        owner = self._source._packages.get(skill.package)
+        if owner is not None and skill.name in owner.actions:
+            return self._visible(self.read_tool, f"{skill.package}/skills/{skill.name}")
+        return True
+
+    def _show_guide(self, skill: Skill) -> bool:
+        if self.read_tool not in self.tools or not self._guide_visible(skill):
             return False
         if not self._visible(self.read_tool, "skill/get"):
             return False
@@ -193,32 +204,54 @@ class Scope(Registry):
         """Check the exact text served in case a file changed after registration."""
         try:
             uses, links = references(text, tuple(self._source.tools))
+            calls = list(calltext.find(text, tuple(self._source.tools)))
         except ValueError:
             return False
+        for c in calls:
+            t = c.arguments.get("id") if c.arguments.get("path") == GET_PATH else None
+            if isinstance(t, str) and "/" in t and not self._file_allowed(t):
+                return False
         return self._usable(uses, links)
 
     def _usable(self, uses: tuple[str, ...], links: References) -> bool:
         if SEARCH in uses and SEARCH not in self.tools:
             return False
-        if not all(self._text(path) == path for path in uses):
+        if not all(self._text(p) == p for p in uses) or not all(
+            self._reference(*p) for p in links.paths
+        ):
             return False
-        if not all(self._reference(*path) for path in links.paths):
+        if not all(self._searchable(k) for k in links.kinds):
             return False
-        if not all(self._searchable(kind) for kind in links.kinds):
-            return False
-        for name in links.guides:
-            guide = self._source.skills.get(name)
-            if guide and not self._visible(self.read_tool, f"{guide.package}/{name}"):
-                return False
-        return True
+        return all(
+            self._guide_visible(g)
+            for n in links.guides
+            if (g := self._source.skills.get(n))
+        )
 
     def _searchable(self, kind: str) -> bool:
-        named = [
-            p.search
-            for p in self._source.packages.values()
-            if p.search and kind in p.search.kinds
+        all_s = [p.search for p in self._source.packages.values() if p.search]
+        cands = [a for a in all_s if kind in a.kinds] or [
+            a for a in all_s if not a.kinds
         ]
-        return not named or any(self._permitted(action) for action in named)
+        return not cands or any(self._permitted(a) for a in cands)
+
+    def route_get(
+        self,
+        item: Mapping[str, Any],
+        *,
+        resolve: Callable[[str], str | None] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Route unqualified ids only to packages whose get action is visible."""
+        fb = resolve or self.resolve_alias
+
+        def scoped_resolve(handle: str) -> str | None:
+            k = fb(handle) if fb is not None else None
+            p = self._packages.get(k) if k is not None else None
+            return k if p is not None and "get" in p.actions else None
+
+        if "path" not in item and "id" in item:
+            self._load_all()
+        return self._routes.route(item, scoped_resolve, read_tool=self.read_tool)
 
     def _load_all(self) -> None:
         if self._complete:

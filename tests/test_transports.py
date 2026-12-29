@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import asdict
 from types import SimpleNamespace
 from typing import Any
 
@@ -158,7 +157,7 @@ def test_direct_cli_and_mcp_keep_identical_outcomes_permissions_and_effects(
         remote.dispatch.server("notes", host=lambda ctx: remote.request()),
         (CREATE, request),
     )
-    assert reply.structuredContent == {"items": [asdict(item) for item in expected]}
+    assert reply.structuredContent == {"items": render(expected).items}
     assert reply.content[0].text == captured.out.rstrip("\n") == render(expected).text
     assert code == int(reply.isError) == int(mode != "deletion")
     assert terminal.observations() == remote.observations() == direct.observations()

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from mcp_dispatch import calltext
 from mcp_dispatch._package_files import GET_PATH, KIND, FileDirectory
@@ -54,9 +54,14 @@ class _Query(BaseModel):
     package: str | None = Field(
         None, description="Restrict to one package.", examples=["almanac"]
     )
-    limit: int = Field(
-        5, strict=True, gt=0, description="Maximum number of files.", examples=[5]
-    )
+    limit: int = Field(5, gt=0, description="Maximum number of files.", examples=[5])
+
+    @field_validator("limit", mode="before")
+    @classmethod
+    def _reject_bool(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Input should be a valid integer")
+        return value
 
 
 _SEARCH_DOC = """Find passages in indexed package files.
@@ -77,28 +82,18 @@ def _get(files: FileDirectory, name: str | None, read: str) -> str:
     except UnicodeDecodeError:
         raise DispatchError(BAD_INPUT, "Choose a UTF-8 text file.") from None
     except ValueError:
-        raise DispatchError(
-            BAD_INPUT, "Use a package or its exact listed package/filename."
-        ) from None
+        msg = "Use a package or its exact listed package/filename."
+        raise DispatchError(BAD_INPUT, msg) from None
     except FileNotFoundError:
         names = ()
     except OSError:
-        raise DispatchError(
-            UNAVAILABLE, "Cannot read this package file. Check the installation."
-        ) from None
+        msg = "Cannot read this package file. Check the installation."
+        raise DispatchError(UNAVAILABLE, msg) from None
     if not names and name is not None:
-        raise DispatchError(
-            NOT_FOUND,
-            "No such package file.",
-            hint=calltext.render(read, {"path": GET_PATH}),
-        )
-    return (
-        "\n".join(
-            f"{key} [{'indexed' if files._indexed(key) else 'directory'}]"
-            for key in names
-        )
-        or "No package files are available."
-    )
+        hint = calltext.render(read, {"path": GET_PATH})
+        raise DispatchError(NOT_FOUND, "No such package file.", hint=hint)
+    lines = [f"{k} [{'indexed' if files._indexed(k) else 'directory'}]" for k in names]
+    return "\n".join(lines) or "No package files are available."
 
 
 def _matches(
@@ -119,7 +114,7 @@ def _matches(
         if hashlib.sha256(data).hexdigest() != hit.sha256:
             continue
         next_call = calltext.render(read, {"path": GET_PATH, "id": hit.name})
-        lines[hit.name] = f"package-file {hit.name}\n{hit.excerpt}\n{next_call}"
+        lines[hit.name] = f"package-file {hit.name}\n{hit.excerpt}\nnext: {next_call}"
         if len(lines) == limit:
             break
     text = "\n\n".join(lines.values()) or "No matching package files."
@@ -146,9 +141,8 @@ def _provider(read: str, find: _Find) -> Callable[..., str]:
             return _matches(files, rows, names, limit, read)
         except Exception:
             if request.t is not None:
-                raise DispatchError(
-                    UNAVAILABLE, "Package file search is unavailable."
-                ) from None
+                msg = "Package file search is unavailable."
+                raise DispatchError(UNAVAILABLE, msg) from None
             return "Package file search is unavailable. Results are incomplete."
 
     search.__doc__ = _SEARCH_DOC
@@ -156,8 +150,7 @@ def _provider(read: str, find: _Find) -> Callable[..., str]:
 
 
 def _steps(registry: Registry) -> str:
-    read = registry.read_tool
-    names = registry.files.names()
+    read, names = registry.read_tool, registry.files.names()
     if not names:
         return calltext.render(read, {"path": GET_PATH})
     owner = names[0].partition("/")[0]
@@ -171,15 +164,17 @@ def _steps(registry: Registry) -> str:
             steps.append(calltext.render(read, {"path": GET_PATH, "id": name}))
             break
     if registry.package(KIND).search is not None:
-        selected = next((name for name in names if registry.files._indexed(name)), None)
-        if selected:
-            steps.append("Search by topic, or narrow it to one package.")
-            steps.append(calltext.render("search", {"q": "solstice"}))
-            steps.append(
-                calltext.render(
-                    "search",
-                    {"q": "solstice", "t": KIND, "package": selected.partition("/")[0]},
-                )
+        sel = next((n for n in names if registry.files._indexed(n)), None)
+        if sel:
+            pkg = sel.partition("/")[0]
+            steps.extend(
+                [
+                    "Search by topic, or narrow it to one package.",
+                    calltext.render("search", {"q": "<words>"}),
+                    calltext.render(
+                        "search", {"q": "<words>", "t": KIND, "package": pkg}
+                    ),
+                ]
             )
     return "\n".join(steps)
 

@@ -10,24 +10,17 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ValidationError
 
+from mcp_dispatch import _reflection as _ref
 from mcp_dispatch import calltext, lenient
 from mcp_dispatch._guide import Skill, _SkillSearch
 from mcp_dispatch._help import several_kinds
-from mcp_dispatch._reflection import (
-    CALL,
-    CALLS_KEY,
-    KIND_KEY,
-    NO_REPAIR,
-    PATH_KEY,
-    SEARCH_PATH,
-    Action,
-    PackageView,
-    Param,
-    TypedAction,
-    sorted_by_name,
-)
+from mcp_dispatch._reflection import Action, PackageView, Param, TypedAction
 from mcp_dispatch._tags import SEARCH, Tool
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, UNAVAILABLE, DispatchError
+
+CALL, CALLS_KEY, KIND_KEY = _ref.CALL, _ref.CALLS_KEY, _ref.KIND_KEY
+NO_REPAIR, PATH_KEY, SEARCH_PATH = _ref.NO_REPAIR, _ref.PATH_KEY, _ref.SEARCH_PATH
+sorted_by_name = _ref.sorted_by_name
 
 log = logging.getLogger("mcp_dispatch")
 
@@ -43,6 +36,7 @@ class Help:
 
 class _Catalogue(Protocol):
     tools: dict[str, Tool]
+    read_tool: str
 
     def help(self, path: str) -> str: ...
 
@@ -62,37 +56,32 @@ def route(
 ) -> Help | Action | None:
     """Take the path out of args and return the target, or None for a search."""
     if CALLS_KEY in args:
-        raise DispatchError(
-            BAD_INPUT,
-            f'a call inside "{CALLS_KEY}" is one call: it cannot hold'
-            f' "{CALLS_KEY}" itself',
-        )
+        msg = f'a call inside "{CALLS_KEY}" is one call: it cannot hold "{CALLS_KEY}" itself'
+        raise DispatchError(BAD_INPUT, msg)
     if tool not in registry.tools:
         raise ValueError(f"this host has no tool {tool!r}")
     path = args.pop(PATH_KEY, None)
     if tool == SEARCH:
         return _on_search(registry, path, args)
+    list_hint = 'the path "?" lists what is installed'
     if not isinstance(path, str) or not path.strip():
         raise DispatchError(
-            BAD_INPUT,
-            'a call needs a "path": "<package>/<action>"',
-            hint='the path "?" lists what is installed',
+            BAD_INPUT, 'a call needs a "path": "<package>/<action>"', hint=list_hint
         )
     path = path.strip()
     if path.endswith("?"):
         return Help(registry.help(path[:-1]))
     if path == SEARCH_PATH and SEARCH in registry.tools:
+        msg = f"the search is a tool of its own, `{SEARCH}`, not a path of `{tool}`"
         raise DispatchError(
             BAD_INPUT,
-            f"the search is a tool of its own, `{SEARCH}`, not a path of `{tool}`",
+            msg,
             hint="nothing was done; send " + calltext.render(SEARCH, args),
         )
     parts = path.split("/")
     if len(parts) != 2 or not all(parts):
         raise DispatchError(
-            BAD_INPUT,
-            f'a path is "<package>/<action>", not {path!r}',
-            hint='the path "?" lists what is installed',
+            BAD_INPUT, f'a path is "<package>/<action>", not {path!r}', hint=list_hint
         )
     action = registry.action(parts[0], parts[1])
     _through(tool, action.path, action.tool)
@@ -112,102 +101,132 @@ def _on_search(registry: _Catalogue, path: Any, args: dict[str, Any]) -> Help | 
     action = found.actions.get(name) if found is not None else None
     if action is not None:
         _through(SEARCH, action.path, action.tool)
-    send = args or {"q": "<words>"}
-    raise DispatchError(
-        BAD_INPUT,
-        f"the `{SEARCH}` tool takes no path",
-        hint="nothing was done; send " + calltext.render(SEARCH, send),
-    )
+    hint = "nothing was done; send " + calltext.render(SEARCH, args or {"q": "<words>"})
+    raise DispatchError(BAD_INPUT, f"the `{SEARCH}` tool takes no path", hint=hint)
 
 
 def _through(tool: str, path: str, right: str) -> None:
     if tool != right:
+        msg = f"{path} goes through the `{right}` tool, not `{tool}`"
         raise DispatchError(
-            BAD_INPUT,
-            f"{path} goes through the `{right}` tool, not `{tool}`",
-            hint=f"nothing was done; send the same call with `{right}`",
+            BAD_INPUT, msg, hint=f"nothing was done; send the same call with `{right}`"
         )
 
 
 def _single_kind(kind: Any, args: Mapping[str, Any], searchers: list[Action]) -> str:
     if not isinstance(kind, str) or not kind.strip():
+        hint = "for several kinds send several calls: " + several_kinds(searchers)
         raise DispatchError(
-            BAD_INPUT,
-            f'`{KIND_KEY}` is one kind, e.g. "note"',
-            hint="for several kinds send several calls: " + several_kinds(searchers),
+            BAD_INPUT, f'`{KIND_KEY}` is one kind, e.g. "note"', hint=hint
         )
     key = kind.strip().lower()
     rest = {k: v for k, v in args.items() if k != KIND_KEY}
     if key in ("*", "all", "any"):
-        # every kind is the search without `t`: said with the
-        # caller's own arguments, so that the retry asks the same
+        msg = f"`{KIND_KEY}` names one kind; without it every kind is searched"
         raise DispatchError(
             BAD_INPUT,
-            f"`{KIND_KEY}` names one kind; without it every kind is searched",
+            msg,
             hint="nothing was done; send " + calltext.render(SEARCH, rest),
         )
     if "," in key:
         several = [
             {**rest, KIND_KEY: one.strip()} for one in kind.split(",") if one.strip()
         ]
+        hint = "nothing was done; send one call for each kind: " + calltext.render(
+            SEARCH, {CALLS_KEY: several}
+        )
         raise DispatchError(
-            BAD_INPUT,
-            f"`{KIND_KEY}` names one kind, not several",
-            hint="nothing was done; send one call for each kind: "
-            + calltext.render(SEARCH, {CALLS_KEY: several}),
+            BAD_INPUT, f"`{KIND_KEY}` names one kind, not several", hint=hint
         )
     return key
+
+
+def _no_search_hint(reg: _Catalogue, pkg: PackageView) -> str:
+    reads = [
+        a.path for a in sorted_by_name(pkg.actions) if not reg.tools[a.tool].writes
+    ]
+    call = calltext.render(reg.read_tool, {PATH_KEY: f"{pkg.name}/?"})
+    base = f"{call} lists its calls"
+    return f"{base} (read actions: {', '.join(reads)})" if reads else base
 
 
 def for_kind(
     registry: _Catalogue, kind: Any, args: Mapping[str, Any], searchers: list[Action]
 ) -> list[Action]:
     key = _single_kind(kind, args, searchers)
-    # a kind that a package names is that package's, also the skills'
-    # where no plugin ships one: the answer is then that there are none
     named = [
         p.search
         for p in sorted_by_name(registry.packages)
-        if p.search is not None and key in p.search.kinds
+        if p.search and key in p.search.kinds
     ]
     if len(named) > 1 and not registry.skills:
-        # a plugin finds this kind itself: the built-in package has
-        # nothing to add where no skill file is installed
         named = [a for a in named if a.package != registry.builtin_skills]
     chosen = named or [a for a in searchers if not a.kinds]
     if not chosen:
+        if (pkg := registry.packages.get(key)) is not None and pkg.search is None:
+            hint = _no_search_hint(registry, pkg)
+            raise DispatchError(NOT_FOUND, f"{key} has no search of its own", hint=hint)
         kinds = [k for a in searchers for k in a.kinds]
-        raise DispatchError(
-            NOT_FOUND,
-            f"nothing installed here finds the kind {kind!r}",
-            hint="kinds: " + ", ".join(kinds) if kinds else None,
-        )
+        found_hint = "kinds: " + ", ".join(kinds) if kinds else None
+        msg = f"nothing installed here finds the kind {kind!r}"
+        raise DispatchError(NOT_FOUND, msg, hint=found_hint)
     return chosen
 
 
-def _request(action: TypedAction, args: Mapping[str, Any]) -> BaseModel:
+def _repair_args(
+    args: Mapping[str, Any], exc: ValidationError
+) -> tuple[dict[str, Any], list[str]] | None:
+    updated, repairs, changed = dict(args), [], False
+    for name in {str(e["loc"][0]) for e in exc.errors(include_url=False) if e["loc"]}:
+        val = updated.get(name)
+        if isinstance(val, str) and val.lstrip()[:1] in ("[", "{"):
+            try:
+                updated[name], note = lenient.loads(val)
+            except ValueError:
+                continue
+            changed = True
+            if note:
+                repairs.append(f"`{name}` ({', '.join(note)})")
+    return (updated, repairs) if changed else None
+
+
+def _id_list_hint(action: Action, args: Mapping[str, Any]) -> str:
+    ids = args.get("id")
+    if not action.search and isinstance(ids, list) and 0 < len(ids) <= 20:
+        rest = {k: v for k, v in args.items() if k != "id"}
+        calls = [{PATH_KEY: action.path, "id": one, **rest} for one in ids]
+        rendered = calltext.render(action.tool, {CALLS_KEY: calls})
+        return f"send one call per id: {rendered}"
+    return f'{action.signature()}; the path "{action.path}?" explains them'
+
+
+def _request(
+    action: TypedAction, args: Mapping[str, Any]
+) -> tuple[BaseModel, tuple[str, ...]]:
     """Keep unknown-key rejection independent of the model's extra policy."""
     known = {p.name for p in action.params}
     problems = [f"unknown argument `{name}`" for name in args if name not in known]
     if not problems:
         try:
-            return action.model.model_validate(args)
+            return action.model.model_validate(args), ()
         except ValidationError as exc:
-            for error in exc.errors(include_url=False):
-                name = ".".join(str(item) for item in error["loc"]) or "request"
-                problems.append(f"`{name}`: {error['msg']}")
-    raise DispatchError(
-        BAD_INPUT,
-        f"{action.path}: " + "; ".join(problems),
-        hint=f'{action.signature()}; the path "{action.path}?" explains them',
-    )
+            if (rep := _repair_args(args, exc)) is not None:
+                try:
+                    return action.model.model_validate(rep[0]), tuple(rep[1])
+                except ValidationError as second:
+                    exc = second
+            for err in exc.errors(include_url=False):
+                loc = ".".join(map(str, err["loc"])) or "request"
+                problems.append(f"`{loc}`: {err['msg']}")
+    msg = f"{action.path}: " + "; ".join(problems)
+    raise DispatchError(BAD_INPUT, msg, hint=_id_list_hint(action, args))
 
 
 def arguments(
     action: Action, args: Mapping[str, Any]
 ) -> tuple[dict[str, Any] | BaseModel, tuple[str, ...]]:
     if isinstance(action, TypedAction):
-        return _request(action, args), ()
+        return _request(action, args)
     known = {p.name: p for p in action.params}
     problems = [f"unknown argument `{name}`" for name in args if name not in known]
     out: dict[str, Any] = {}
@@ -228,7 +247,7 @@ def arguments(
         raise DispatchError(
             BAD_INPUT,
             f"{action.path}: " + "; ".join(problems),
-            hint=f'{action.signature()}; the path "{action.path}?" explains them',
+            hint=_id_list_hint(action, args),
         )
     return out, tuple(repairs)
 

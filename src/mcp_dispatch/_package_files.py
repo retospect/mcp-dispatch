@@ -93,7 +93,11 @@ class FileDirectory:
         self._sources[package] = _Source(root, files, selected)
 
     def names(self, package: str | None = None, prefix: str = "") -> tuple[str, ...]:
-        """List permitted names, matching a literal prefix relative to package."""
+        """List permitted names.
+
+        When ``package`` is given, ``prefix`` matches relative to ``package/``.
+        When ``package`` is None, ``prefix`` matches the full ``<package>/<path>`` name.
+        """
         if package is not None:
             _owner(package)
         if prefix != "":

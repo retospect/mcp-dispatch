@@ -6,7 +6,7 @@ import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from dataclasses import asdict, replace
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -350,7 +350,7 @@ def test_direct_terminal_and_mcp_agree(root, tool, request_args, capsys, monkeyp
     code = cli.main(["call", tool, json.dumps(request_args)])
     captured = capsys.readouterr()
     (reply,) = results(d.server("files", host=lambda ctx: host()), (tool, request_args))
-    assert reply.structuredContent == {"items": [asdict(item) for item in expected]}
+    assert reply.structuredContent == {"items": render(expected).items}
     assert (
         reply.content[0].text
         == captured.out.removesuffix("\n")
@@ -548,3 +548,19 @@ def test_transport_clipping_is_visible_and_leaves_the_source_intact(root):
     assert render([out]).text.endswith("…")
     assert len(render([out]).text.encode()) <= 24000
     assert d.registry.files.read_text("almanac/large.txt") == original
+
+
+def test_package_file_cli_limit_coercion_next_prefix_and_guide_placeholder(root):
+    """CLI string limit coerces cleanly, search hits use next:, and guide avoids solstice."""
+    from mcp_dispatch import command
+
+    d = assemble(root, lambda *a, **kw: [hit()])
+    args = command.arguments(["q=solstice", "t=package-file", "limit=3"])
+    text, ok = command.outcome(d.registry, "search", args, host=host())
+    assert ok and 'next: get {"path": "package-file/get", "id":' in text
+
+    (guide,) = d.execute(
+        "get", {"path": "skill/get", "name": "find-package-files"}, host=host()
+    )
+    assert guide.status == "read"
+    assert '"solstice"' not in str(guide.payload) and '"<words>"' in str(guide.payload)

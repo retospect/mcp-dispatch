@@ -2,12 +2,84 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import inspect
 import json
-from typing import Any
+import math
+import typing
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import is_dataclass
+from decimal import Decimal
+from enum import Enum
+from types import NoneType, UnionType
+from typing import Annotated, Any, Literal, TypeAliasType, Union, get_args, get_origin
+from uuid import UUID
 
 from pydantic import BaseModel, TypeAdapter
 from pydantic.fields import FieldInfo
+
+_OK = (
+    NoneType,
+    bool,
+    int,
+    float,
+    str,
+    bytes,
+    Decimal,
+    UUID,
+    dt.date,
+    dt.time,
+    dt.timedelta,
+)
+_SEQ = (dict, list, tuple, set, frozenset, Mapping, Sequence, Iterable)
+
+
+def not_finite(v: Any) -> bool:
+    """Whether a default holds inf or nan, which JSON cannot say."""
+    if isinstance(v, float):
+        return not math.isfinite(v)
+    if isinstance(v, Mapping):
+        return any(map(not_finite, v.values()))
+    return isinstance(v, (list, tuple, set, frozenset)) and any(map(not_finite, v))
+
+
+def _check_cls(where: str, cls: type[Any], seen: set[type[Any]]) -> None:
+    if issubclass(cls, (_OK, Enum)) or cls in _SEQ or cls in seen:
+        return
+    seen.add(cls)
+    if typing.is_typeddict(cls) or is_dataclass(cls):
+        for h in typing.get_type_hints(cls, include_extras=True).values():
+            check_freezable(where, h, seen)
+    elif issubclass(cls, BaseModel):
+        for f in cls.model_fields.values():
+            check_freezable(where, f.rebuild_annotation(), seen)
+    else:
+        raise TypeError(f"{where}: {cls!r} cannot be frozen; use a JSON value type")
+
+
+def check_freezable(where: str, ann: Any, seen: set[type[Any]] | None = None) -> None:
+    """Reject types that pass JSON schema generation but fail policy freezing."""
+    seen = set() if seen is None else seen
+    if ann in (Any, object, None, Ellipsis):
+        return
+    if isinstance(ann, TypeAliasType):
+        return check_freezable(where, ann.__value__, seen)
+    if hasattr(ann, "__supertype__"):
+        return check_freezable(where, ann.__supertype__, seen)
+    orig = get_origin(ann)
+    if orig is Literal:
+        return
+    if orig is Annotated:
+        return check_freezable(where, get_args(ann)[0], seen)
+    if orig in (Union, UnionType) or (
+        isinstance(orig, type) and issubclass(orig, _SEQ)
+    ):
+        for arg in get_args(ann):
+            check_freezable(where, arg, seen)
+    elif isinstance(ann, type):
+        _check_cls(where, ann, seen)
+    elif orig is not None:
+        raise TypeError(f"{where}: {ann!r} cannot be frozen for policy checks")
 
 
 def _model(hint: object) -> bool:
@@ -49,16 +121,21 @@ def describe(where: str, info: FieldInfo) -> tuple[TypeAdapter[Any], Any, str]:
     if info.default_factory is not None:
         raise TypeError(f"{where}: use a JSON default instead of a default factory")
     default = inspect.Parameter.empty
+    annotation = info.rebuild_annotation()
     try:
-        adapter: TypeAdapter[Any] = TypeAdapter(info.rebuild_annotation())
+        adapter: TypeAdapter[Any] = TypeAdapter(annotation)
         adapter.json_schema()
         if not info.is_required():
-            default = json.loads(json.dumps(info.default, allow_nan=False))
+            if not_finite(info.default):
+                raise ValueError("inf and nan are not JSON")
+            default = adapter.dump_python(info.default, mode="json", warnings=False)
+            json.dumps(default, allow_nan=False)
         examples = [json.dumps(v, allow_nan=False) for v in info.examples or ()]
     except (TypeError, ValueError, RuntimeError) as exc:
         raise TypeError(
             f"{where}: use a field with a JSON schema, JSON default and JSON examples"
         ) from exc
+    check_freezable(where, annotation)
     text = (info.description or "").strip()
     if text and examples:
         text += " e.g. " + ", ".join(examples)
