@@ -773,3 +773,26 @@ def test_dispatch_defaults_to_words_when_fastembed_is_unavailable(stock, monkeyp
         assert semantic.registry.index.by == "meaning"
     finally:
         reset_meaning()
+
+
+def test_configure_meaning_invalidates_cached_index_vectors_across_dimensions(stock):
+    """Switching embedder dimensions via configure_meaning/reset_meaning invalidates cached vectors."""
+    from mcp_dispatch import Dispatch
+    from mcp_dispatch.skills import configure_meaning, reset_meaning
+
+    configure_meaning(embedder=lambda texts: [[1.0] for _ in texts])
+    try:
+        host = Dispatch(skill_search="meaning")
+        host.add("stock", stock)
+        assert [s.name for s in host.best_skills("delivery")] == ["keep-stock"]
+
+        # Switch to a 2-D embedder; cached 1-D vectors must be invalidated cleanly.
+        configure_meaning(embedder=lambda texts: [[1.0, 0.0] for _ in texts])
+        assert [s.name for s in host.best_skills("delivery")] == ["keep-stock"]
+
+        # Switching again to a 3-D embedder after reset also recomputes vectors cleanly.
+        reset_meaning()
+        configure_meaning(embedder=lambda texts: [[0.0, 1.0, 0.0] for _ in texts])
+        assert [s.name for s in host.best_skills("delivery")] == ["keep-stock"]
+    finally:
+        reset_meaning()

@@ -43,10 +43,10 @@ type _Embed = Embedder
 def _cache_dir() -> Path:
     if _runtime.cache_dir is not None:
         return _runtime.cache_dir
-    if configured := os.environ.get("FASTEMBED_CACHE_PATH"):
-        return Path(configured)
-    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(base) / "mcp-dispatch" / "fastembed"
+    if cfg := os.environ.get("FASTEMBED_CACHE_PATH"):
+        return Path(cfg)
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return base / "mcp-dispatch" / "fastembed"
 
 
 def _load() -> _Embed:
@@ -62,9 +62,16 @@ class _Runtime:
         self.embed: _Embed | None = None
         self.cache_dir: Path | None = None
         self.retry_at = 0.0
+        self.generation = 0
 
 
 _runtime = _Runtime()
+
+
+def generation() -> tuple[int, int]:
+    """Identify the active embedder configuration for cache invalidation."""
+    with _runtime.lock:
+        return id(_runtime), _runtime.generation
 
 
 def available() -> bool:
@@ -87,17 +94,17 @@ def configure_meaning(
     with _runtime.lock:
         if cache_dir is not None:
             _runtime.cache_dir = Path(cache_dir)
-            if embedder is None:
-                _runtime.embed = None
+            _runtime.embed = None if embedder is None else _runtime.embed
         if embedder is not None:
             _runtime.embed = embedder
-        _runtime.retry_at = 0.0
+        _runtime.retry_at, _runtime.generation = 0.0, _runtime.generation + 1
 
 
 def reset_meaning() -> None:
     """Restore default skill-meaning embedder, cache directory and retry state."""
     with _runtime.lock:
-        _runtime.embed, _runtime.cache_dir, _runtime.retry_at = None, None, 0.0
+        _runtime.embed = _runtime.cache_dir = None
+        _runtime.retry_at, _runtime.generation = 0.0, _runtime.generation + 1
 
 
 def embedded(texts: list[str], q: str) -> tuple[list[list[float]], list[float]] | None:
@@ -106,14 +113,10 @@ def embedded(texts: list[str], q: str) -> tuple[list[list[float]], list[float]] 
         if monotonic() < _runtime.retry_at:
             return None
         try:
-            if _runtime.embed is None:
-                _runtime.embed = _load()
+            _runtime.embed = _runtime.embed or _load()
             vectors = _runtime.embed(texts) if texts else []
             (query,) = _runtime.embed([_QUERY + q])
         except Exception:
-            # A missing file or an unusable ONNX session can first show
-            # up during inference. Other registries share the retry wait.
-            _runtime.embed = None
-            _runtime.retry_at = monotonic() + _RETRY_SECONDS
+            _runtime.embed, _runtime.retry_at = None, monotonic() + _RETRY_SECONDS
             return None
     return vectors, query

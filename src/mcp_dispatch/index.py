@@ -1,25 +1,4 @@
-"""The index: one search over things of any kind, and its store in memory.
-
-A thing is ``(package, kind, ref)``. It has pieces, several texts for one
-thing, each matched on its own: the score of a thing is that of its closest
-piece. The interface is three calls, ``put``, ``remove`` and ``search``, and
-there are to be two stores behind it (docs/services.md, part 5): this one,
-and one in Postgres, a package of its own, which is not built.
-
-The store in memory is for what a package ships in its wheel and everyone
-may read; the how-to guides are its first kind (skills.py). It has no "who
-may read", so nothing a person wrote belongs in it. It belongs to one
-process and is built again in each: a piece is embedded at the first search
-that needs it, and nothing is written beside it.
-
-There is no stub here to say what a thing is called (part 4), so its pieces
-say it: piece 0 is its title and piece 1, where there is one, the line a hit
-shows. The rest are its other texts.
-
-A plugin is to reach a store through a handle that binds its package and
-takes the call (part 1, not built). Until then the store is the registry's,
-``Registry.index``, and takes the package by name and no call.
-"""
+"""In-memory semantic and word search index for package guides and items."""
 
 from __future__ import annotations
 
@@ -35,42 +14,10 @@ from mcp_dispatch import _skill_meaning as meaning
 _WORD_RE = re.compile(r"[a-z0-9]+")
 # words that say nothing about which thing is meant
 _STOP = frozenset(
-    {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "can",
-        "do",
-        "does",
-        "for",
-        "from",
-        "how",
-        "i",
-        "in",
-        "is",
-        "it",
-        "my",
-        "of",
-        "on",
-        "or",
-        "the",
-        "this",
-        "to",
-        "what",
-        "when",
-        "where",
-        "which",
-        "who",
-        "why",
-        "with",
-        "you",
-        "your",
-    }
+    _WORD_RE.findall(
+        "a an and are as at be by can do does for from how i in is it my of on or"
+        " the this to what when where which who why with you your"
+    )
 )
 
 type Key = tuple[str, str, str]  # package, kind, ref
@@ -95,9 +42,7 @@ class Hit:
 
 
 class Hits(list[Hit]):
-    """The hits of one search, best first. ``by`` says how they were found:
-    by "meaning", or by "words" where the store is set up for words or its
-    model cannot be used now."""
+    """Ranked search hits tagged with ``by`` ("meaning" or "words")."""
 
     def __init__(
         self, hits: Iterable[Hit] = (), by: Literal["meaning", "words"] = "meaning"
@@ -122,22 +67,20 @@ class _Thing:
 
 
 class MemoryIndex:
-    """The store in memory. ``by`` is how it matches: by "meaning", with the
-    model of ``_skill_meaning.py``, which is loaded at the first search that
-    needs it, or by "words", which loads nothing."""
+    """In-memory index matching by "meaning" (lazy model) or "words"."""
 
     def __init__(self, by: Literal["meaning", "words"] = "meaning") -> None:
         if by not in ("meaning", "words"):
             raise ValueError(f'by must be "meaning" or "words", got {by!r}')
         self.by = by
         self._things: dict[Key, _Thing] = {}
+        self._generation: tuple[int, int] | None = None
         # calls come in on several threads. A search holds it while the model
         # works, so a piece is embedded once
         self._lock = threading.RLock()
 
     def put(self, package: str, kind: str, ref: str, text: str, piece: int = 0) -> None:
-        """Index one text of a thing. A later text for the same piece
-        replaces the earlier one."""
+        """Index one text piece of a thing, replacing any earlier text."""
         with self._lock:
             thing = self._things.setdefault((package, kind, ref), _Thing())
             if thing.texts.get(piece) != text:
@@ -156,95 +99,83 @@ class MemoryIndex:
         kind: str | None = None,
         limit: int | None = 10,
     ) -> Hits:
-        """The things that match ``q``, best first, of one package or one
-        kind where that is named; ``limit`` None for all of them.
-
-        By meaning a thing matches when its closest piece is closer than the
-        bar below which a match is noise (``ASKED_SIMILARITY``, measured on
-        guides). By words it matches when it shares a word that says
-        something: a word in its ref or title counts three, in its line one,
-        in the best matching of its other pieces two. Things that match alike
-        come by their words, then by their refs.
-        """
+        """Return matching items best-first by meaning (or word fallback)."""
         with self._lock:
             things = self._chosen(package, kind)
             if not things or not q.strip():
                 return Hits(by=self.by)
             asked = words(q)
-            counted = {key: _word_score(asked, key[2], t) for key, t in things.items()}
+            counted = {k: _word_score(asked, k[2], t) for k, t in things.items()}
             close = None if self.by == "words" else self._closest(q, things)
             if close is None:
                 found = {
-                    key: (_best_by_words(asked, things[key]), float(count))
-                    for key, count in counted.items()
-                    if count
+                    k: (_best_by_words(asked, things[k]), float(c))
+                    for k, c in counted.items()
+                    if c
                 }
             else:
                 found = {
-                    key: pair
-                    for key, pair in close.items()
-                    if pair[1] > meaning.ASKED_SIMILARITY
+                    k: p for k, p in close.items() if p[1] > meaning.ASKED_SIMILARITY
                 }
             ranked = sorted(
                 found, key=lambda k: (-found[k][1], -counted[k], k[2], k[0], k[1])
             )
-            return Hits(
-                (
-                    Hit(*key, *found[key], things[key].title, things[key].line)
-                    for key in ranked[:limit]
-                ),
-                by="words" if close is None else "meaning",
+            hits = (
+                Hit(*k, *found[k], things[k].title, things[k].line)
+                for k in ranked[:limit]
             )
+            return Hits(hits, by="words" if close is None else "meaning")
 
     def closest(
         self, q: str, package: str | None = None, kind: str | None = None
     ) -> dict[Key, tuple[int, float]] | None:
-        """Every thing with its closest piece and how close that is to ``q``,
-        with no bar applied: what a bar is measured with. None while the
-        model cannot be used."""
+        """Every thing with its closest piece and similarity to ``q``, or None."""
         with self._lock:
             things = self._chosen(package, kind)
             return self._closest(q, things) if things else {}
 
     def _chosen(self, package: str | None, kind: str | None) -> dict[Key, _Thing]:
         return {
-            key: thing
-            for key, thing in self._things.items()
-            if package in (None, key[0]) and kind in (None, key[1])
+            k: t
+            for k, t in self._things.items()
+            if package in (None, k[0]) and kind in (None, k[1])
         }
 
     def _closest(
         self, q: str, things: dict[Key, _Thing]
     ) -> dict[Key, tuple[int, float]] | None:
+        cur = meaning.generation()
+        if self._generation != cur:
+            for thing in self._things.values():
+                thing.vectors.clear()
+            self._generation = cur
         pending = [
-            (thing, piece)
-            for thing in things.values()
-            for piece in sorted(thing.texts)
-            if piece not in thing.vectors
+            (t, p)
+            for t in things.values()
+            for p in sorted(t.texts)
+            if p not in t.vectors
         ]
-        embedded = meaning.embedded([t.texts[piece] for t, piece in pending], q)
-        if embedded is None:
+        emb = meaning.embedded([t.texts[p] for t, p in pending], q)
+        if emb is None:
             return None
-        vectors, query = embedded
+        vectors, query = emb
         for (thing, piece), vector in zip(pending, vectors, strict=True):
             thing.vectors[piece] = vector
         return {
-            key: max(
-                (
-                    (piece, sumprod(query, thing.vectors[piece]))
-                    for piece in sorted(thing.vectors)
-                ),
-                key=lambda pair: pair[1],
+            k: max(
+                ((p, sumprod(query, t.vectors[p])) for p in sorted(t.vectors)),
+                key=lambda x: x[1],
             )
-            for key, thing in things.items()
+            for k, t in things.items()
         }
 
 
 def _word_score(asked: set[str], ref: str, thing: _Thing) -> int:
     rest = (text for piece, text in thing.texts.items() if piece > 1)
+    best = max((len(asked & words(text)) for text in rest), default=0)
     return (
         3 * len(asked & words(f"{ref} {thing.title}"))
-        + 2 * max((len(asked & words(text)) for text in rest), default=0)
+        + 2 * best
         + len(asked & words(thing.line))
     )
 
