@@ -124,3 +124,28 @@ def test_modified_source_blocks_measurement_and_digest_changes(tmp_path):
     assert _stage.fingerprint(files) == _stage.fingerprint(
         dict(reversed(list(files.items())))
     )
+
+
+def test_source_stage_writes_dist_info_for_importlib_metadata(tmp_path):
+    """Source mode installs editable .dist-info so entry_points and distribution resolve."""
+    from importlib import metadata
+
+    project = tmp_path / "project"
+    project.mkdir()
+    site = tmp_path / "site"
+    site.mkdir()
+    table = {
+        "name": "precis-oracle",
+        "version": "0.2.0",
+        "description": "Oracle plugin",
+        "requires-python": ">=3.12",
+        "scripts": {"oracle-cli": "precis_oracle.cli:main"},
+        "entry-points": {"mcp_dispatch.plugins": {"oracle": "precis_oracle:Oracle"}},
+    }
+    _stage._write_dist_info(table, project, site)
+    (dist,) = metadata.distributions(name="precis-oracle", path=[str(site)])
+    assert dist.version == "0.2.0"
+    assert dist.metadata["Summary"] == "Oracle plugin"
+    eps = {(ep.group, ep.name): ep.value for ep in dist.entry_points}
+    assert eps[("console_scripts", "oracle-cli")] == "precis_oracle.cli:main"
+    assert eps[("mcp_dispatch.plugins", "oracle")] == "precis_oracle:Oracle"

@@ -101,7 +101,9 @@ def test_topics_are_available_before_a_project_exists(installed, capsys):
             assert "--uploaded-prior-to P2D" in out
             assert "SHA-256" in out and "verified local file" in out
         if name == "spec":
-            assert "me8889541" in out and "slice.full" in out
+            assert "slice.full" in out
+            for handle in ("me8889541", "me8889696", "me8890776"):
+                assert handle not in out
 
 
 def test_rule_shows_the_verified_wording_and_identifiers(installed, capsys):
@@ -269,3 +271,54 @@ def test_local_example_supplies_the_fixture_at_invocation_and_keeps_payload_text
     bound.tool.writes = True
     assert host.run(bound).receipt.startswith("local-")
     assert bound.invoke.call_args_list[0].args[0] is not bound.invoke.call_args.args[0]
+
+
+def test_editable_checkout_guide_package_and_rule_work_without_record(
+    tmp_path, monkeypatch, capsys
+):
+    """Live editable checkouts generate canonical rules when RECORD is absent."""
+    assert cli.main(["guide", "package"]) == 0
+    out, err = capsys.readouterr()
+    assert not err and "size.function" in out and "size.file" in out
+    assert cli.main(["guide", "rule", "size.file"]) == 0
+    rule_out, rule_err = capsys.readouterr()
+    assert (
+        not rule_err
+        and "mcp-dispatch/size.file" in rule_out
+        and "limit = 400" in rule_out
+    )
+    isolated = tmp_path / "other" / "mcp_dispatch"
+    isolated.mkdir(parents=True)
+    monkeypatch.setattr(_guides, "__file__", str(isolated / "_guides.py"))
+    assert cli.main(["guide", "package"]) == 2
+    assert "RECORD" in capsys.readouterr().err
+    for payload, expected in (
+        (None, False),
+        ("{bad", False),
+        ('{"dir_info":{"editable":true}}', True),
+        ('{"dir_info":{"editable":false}}', False),
+    ):
+        dist = Mock()
+        dist.read_text.return_value = payload
+        assert _guides._is_editable(dist) is expected
+
+
+def test_plugin_and_host_guides_cover_mcp_design_best_practices():
+    """Shipped guides document narrow surface, 24 KB budget, TOON, deadlines and visibility."""
+    plugin_doc = cli.guide("plugin")
+    host_doc = cli.guide("host")
+    for text in (plugin_doc, host_doc):
+        assert "24 KB" in text
+        assert "mcp_dispatch.toon" in text
+        assert "drop the old spelling cleanly" in text
+        assert "assert_host_contract" in text
+        assert "check_skill_retrieval" in text
+    assert "background" in plugin_doc.lower() and "paginate" in plugin_doc.lower()
+    for shape in (
+        '""',
+        '"<pkg>/<action>"',
+        '"<pkg>/<skill>"',
+        '"<pkg>/search"',
+        '"<pkg>/"',
+    ):
+        assert shape in host_doc

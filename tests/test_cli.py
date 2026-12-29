@@ -712,8 +712,12 @@ def test_the_host_of_a_project_is_named_in_its_pyproject(project, capsys):
 def test_the_host_of_a_project_without_a_plugin_is_told_so_with_its_own_group(
     project, capsys
 ):
-    assert cli.main(["check", "--host", "labhost:bare", "--group", "x.y"]) == 1
+    """A bare host names its own group, and --group cannot be combined with a host."""
+    assert cli.main(["check", "--host", "labhost:bare"]) == 1
     assert lines(capsys) == [NOTHING.format(group="lab.plugins")]
+    assert cli.main(["check", "--host", "labhost:bare", "--group", "x.y"]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "--group cannot be used with a host" in err
 
 
 HOSTS = [
@@ -864,3 +868,82 @@ for command in ("check", "help"):
 assert cli.main(["guide"]) == 0
 """
     subprocess.run([sys.executable, "-c", script], cwd=project, check=True)
+
+
+def test_request_host_flag_governs_help_and_call_and_rejects_call_flag(project, capsys):
+    """CLI --request-host supplies a scoped Host for help and call and refuses --call."""
+    (project / "scopedhost.py").write_text(
+        "from mcp_dispatch import Host, Outcome\n"
+        "def make() -> Host:\n"
+        "    return Host(\n"
+        '        visible=lambda t, p: p != "stock/set",\n'
+        "        authorize=lambda b: None,\n"
+        '        run=lambda b: Outcome("read", f"ok:{b.action.path}"),\n'
+        "    )\n",
+        encoding="utf-8",
+    )
+    importlib.invalidate_caches()
+    try:
+        assert (
+            cli.main(
+                [
+                    "help",
+                    "--exact",
+                    "--host",
+                    "labhost:make",
+                    "--request-host",
+                    "scopedhost:make",
+                    "stock/",
+                ]
+            )
+            == 0
+        )
+        out = capsys.readouterr().out
+        assert "stock/show" in out and "stock/set" not in out
+        assert (
+            cli.main(
+                [
+                    "call",
+                    "--host",
+                    "labhost:make",
+                    "--request-host",
+                    "scopedhost:make",
+                    "get",
+                    "stock/show",
+                    "item=gloves",
+                ]
+            )
+            == 0
+        )
+        assert "ok:stock/show" in capsys.readouterr().out
+        assert (
+            cli.main(
+                [
+                    "call",
+                    "--host",
+                    "labhost:make",
+                    "--request-host",
+                    "scopedhost:make",
+                    "--call",
+                    "labhost:make",
+                    "get",
+                    "stock/show",
+                    "item=gloves",
+                ]
+            )
+            == 1
+        )
+        assert "Use request_host alone" in capsys.readouterr().err
+    finally:
+        sys.modules.pop("scopedhost", None)
+
+
+def test_check_package_refuses_removed_settings(tmp_path, capsys):
+    """Stale [tool.mcp-dispatch] keys like contract fail check package immediately."""
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\n[tool.mcp-dispatch]\ncontract = "old.json"\n',
+        encoding="utf-8",
+    )
+    assert cli.main(["check", "package", "--root", str(tmp_path)]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "`contract`" in err

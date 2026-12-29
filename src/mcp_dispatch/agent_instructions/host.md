@@ -70,6 +70,8 @@ The initial message, the tools' descriptions and their schemas are read in every
 - What depends on who is calling (their own notes, the one or two skills that fit their role) cannot be in the initial message: a server has one. Put it in the answer of an action, and name that action in the initial message as the first call. Such an action can pick skills with `self.registry.best_skills("<what this caller does>", limit=2)`.
 - If one call has to come first, say so in the search's description as well: `Dispatch(search="Search the books, after the start call has begun the conversation. ...")`, with the start call written out as your first message writes it. A tool called `search` is an obvious first call. On a host whose first message named its start call, conversations that began with one plain request began with the search in a third of the cases, and in none once the search's description said what comes before it.
 - Every part here is a text an assistant acts on. Change one at a time and try the change with a real assistant before you ship it: `mcp_dispatch.trials.run_session` runs one that has your server's tools and nothing else, and reads what it called from the transcript.
+- Keep the exposed MCP surface narrow and single-path: offer one clear path and argument name per operation, and when retiring or renaming an input, drop the old spelling cleanly rather than carrying deprecated aliases or custom migration shims across restarts (assistants read the current schema and help on restart).
+- Keep replies within the 24 KB display budget shared across batch items: encourage plugins to paginate with explicit `limit`/`cursor` and `next: <tool> {json}` follow-ups, use `mcp_dispatch.toon.dump` for tabular results, and hand off long-running work to a background job with a status handle instead of blocking interactive calls.
 
 ## Scope each request to its caller
 
@@ -101,7 +103,21 @@ def scoped(account, storage):
     return Host(account.visible, account.authorize, run)
 ```
 
-`visible(tool, path)` controls discovery, including help. An empty path asks about the tool. `authorize(bound)` checks the normalized `bound.params` and explicitly supplied names in `bound.supplied` before any write starts. Raise `DispatchError` on refusal. Recheck mutable permissions in the transaction. The first argument of the action, `call`, is the object passed to `bound.invoke`.
+`visible(tool, path)` controls discovery, including help. Every visibility check receives one of five path shapes:
+
+| `tool` | `path` | What it governs |
+|---|---|---|
+| `<tool>` | `""` | Whether the caller sees `<tool>` in tool discovery and can invoke it at all |
+| `<action.tool>` | `"<pkg>/<action>"` | Whether the caller can discover, read help for, or call that action |
+| `<read_tool>` | `"<pkg>/<skill>"` | Whether the caller can list, search, or read that skill |
+| `"search"` | `"<pkg>/search"` | Whether `<pkg>` participates in `search` and appears in `search?` |
+| `<read_tool>` | `"<pkg>/"` | Whether an unavailable/failed `<pkg>`'s error status may be disclosed |
+
+When `package-file` is mounted, file access also checks `<read_tool>` on `"package-file/get"` and `"<owner>/files/<relative-name>"`.
+
+`authorize(bound)` checks the normalized `bound.params` and explicitly supplied names in `bound.supplied` before any write starts. Raise `DispatchError` on refusal (with recovery calls written in `hint` so dispatch emits a consistent `next:` follow-up). Recheck mutable permissions in the transaction. The first argument of the action, `call`, is the object passed to `bound.invoke`.
+
+Verify your host implementation in tests with `mcp_dispatch.check.assert_host_contract(dispatch, make_host)` (checks visibility non-leakage across help/errors/skills, read partial failure, write batch preflight and outcome invariants) and `mcp_dispatch.check.check_skill_retrieval(dispatch)` (checks that every skill ranks #1 for its declared `answers:`).
 
 ## Serve or mount the tools
 

@@ -11,6 +11,7 @@ from typing import Any, Literal
 from unittest.mock import ANY
 
 import pytest
+from pydantic import BaseModel, Field
 
 from mcp_dispatch import (
     CREATE,
@@ -28,11 +29,14 @@ from mcp_dispatch import check as check_module
 from mcp_dispatch.check import (
     MAX_DOC,
     MAX_SUMMARY,
+    assert_host_contract,
+    check_skill_retrieval,
     help_paths,
     integrity,
     nothing_found,
     plugins,
     problems,
+    run_examples,
     run_problems,
     shown_calls,
     summary,
@@ -935,10 +939,13 @@ def walked() -> Dispatch:
 
 
 def test_the_check_asks_for_every_page_of_help_from_the_top_down():
+    """Help walk covers root, search, search parameters, packages, actions and args."""
     registry = walked().registry
     assert help_paths(registry) == [
         "",
         "search",
+        "search/q",
+        "search/t",
         "skill/",
         "skill/get",
         "skill/get/name",
@@ -1261,3 +1268,291 @@ def test_without_a_call_the_check_of_a_package_runs_nothing(stock, store):
         "Toy", (Plugin,), {"__doc__": "A toy.", "go": action(GET)(look(GOOD))}
     )
     assert integrity({"toy": plugin}, call=lambda: None) == []
+
+
+class _MissingExample(BaseModel):
+    item: str = Field(description="Item name.")
+    flag: bool = Field(default=False, description="Toggle.")
+    mode: Literal["a", "b"] = Field(default="a", description="Choice.")
+
+
+class _WithExample(BaseModel):
+    item: str = Field(description="Item name.", examples=["gloves"])
+    note: str = Field(default="", description='Note, e.g. "urgent".')
+    flag: bool = Field(default=False, description="Toggle.")
+
+
+def test_typed_request_fields_require_examples_unless_fixed_or_boolean():
+    """TypedAction models must supply Field examples or e.g. for open fields."""
+
+    def bad(self: Any, call: Any, request: _MissingExample) -> str:
+        """Inspect item.
+
+        Returns:
+            The item.
+
+        Example:
+            get {"path": "toy/bad", "item": "gloves"}
+        """
+        return request.item
+
+    def good(self: Any, call: Any, request: _WithExample) -> str:
+        """Inspect item.
+
+        Returns:
+            The item.
+
+        Example:
+            get {"path": "toy/good", "item": "gloves"}
+        """
+        return request.item
+
+    found = problems(toy(bad=action(GET)(bad)))
+    assert len(found) == 1 and "field `item`" in found[0] and "example" in found[0]
+    assert problems(toy(good=action(GET)(good))) == []
+
+
+def test_problems_scoped_pass_catches_hidden_skills_and_blanked_docs(
+    tmp_path, monkeypatch
+):
+    """The allow-all scoped pass surfaces skills or docs silently dropped by Scope."""
+    from mcp_dispatch import PackageFiles, package_file_plugin
+
+    files_dir = tmp_path / "files" / "templates"
+    files_dir.mkdir(parents=True)
+    (files_dir / "calendar.json").write_text("{}", encoding="utf-8")
+    write_skill(
+        tmp_path / "skills",
+        "use-cal",
+        body='get {"path": "package-file/get", "id": "almanac/templates/calendar.json"}',
+    )
+
+    class Almanac(Plugin):
+        """Seasonal defaults."""
+
+        package_files = PackageFiles(tmp_path / "files")
+
+        @classmethod
+        def skills_dir(cls) -> Path:
+            return tmp_path / "skills"
+
+        @action(GET)
+        def today(self, call: Any) -> str:
+            """Read almanac/templates/calendar.json for today.
+
+            Returns:
+                Today's summary.
+
+            Example:
+                get {"path": "almanac/today"}
+            """
+            return "ok"
+
+    dispatch = Dispatch(skill_search="words")
+    dispatch.add("almanac", Almanac)
+    dispatch.add("package-file", package_file_plugin(GET))
+    found = problems(dispatch)
+    # Regardless of whether Scope fixes package-file paths later, test the scoped pass directly
+    # with an explicit redaction monkeypatch if Scope itself allows package-file paths.
+    if not found:
+        from mcp_dispatch import _scope
+
+        orig = _scope.Scope._text
+        monkeypatch.setattr(
+            _scope.Scope,
+            "_text",
+            lambda self, text: "" if "calendar.json" in text else orig(self, text),
+        )
+        found = problems(dispatch)
+    assert any("allow-all scope" in line for line in found)
+
+
+def test_run_examples_reports_refusals_when_allow_refusals_is_false(tmp_path):
+    """Strict example execution flags DispatchError and custom refusals."""
+    write_skill(
+        tmp_path / "skills",
+        "look-twice",
+        body='get {"path": "toy/go", "thing": "<the thing>"}\n'
+        'get {"path": "toy/go", "thing": "door"}\n',
+    )
+    dispatch = bench_toy(tmp_path / "skills")
+    make = lambda: Bench("ada")  # noqa: E731
+    assert run_examples(dispatch, make, refusals=(Closed,), allow_refusals=True) == []
+    strict = run_examples(dispatch, make, refusals=(Closed,), allow_refusals=False)
+    assert len(strict) == 2
+    assert any("was refused (NotFound)" in line for line in strict)
+    assert any("was refused (Closed)" in line for line in strict)
+    # A clean plugin with concrete examples passes strict execution (ignoring built-in skill/get)
+    clean = bench_toy()
+    assert run_examples(clean, make, allow_refusals=False) == []
+
+
+def test_check_skill_retrieval_verifies_answers_and_custom_queries(tmp_path):
+    """Skill retrieval check ensures each skill ranks #1 for its own answers."""
+    write_skill(
+        tmp_path / "skills",
+        "lend-book",
+        title="Lend a book",
+        summary="record who borrowed a book from the shelf",
+        answers=["how do I lend a book?", "record a borrowed book"],
+        body=EXAMPLE,
+    )
+    write_skill(
+        tmp_path / "skills",
+        "return-book",
+        title="Return a book",
+        summary="check a returned book back onto the shelf",
+        answers=["how do I return a book?"],
+        body=EXAMPLE,
+    )
+    dispatch = Dispatch(skill_search="words")
+    plugin = shipping(
+        type("Toy", (Plugin,), {"__doc__": "A toy.", "go": action(GET)(look(GOOD))}),
+        tmp_path / "skills",
+    )
+    dispatch.add("toy", plugin)
+    assert check_skill_retrieval(dispatch) == []
+    assert check_skill_retrieval(dispatch, [("lend a book", "lend-book")]) == []
+    misses = check_skill_retrieval(
+        dispatch,
+        [
+            ("return a book", "lend-book"),
+            ("lend a book", "nonexistent"),
+            ("zzzzunmatched", "lend-book"),
+        ],
+    )
+    assert len(misses) == 3
+    assert "ranked 'return-book' #1" in misses[0]
+    assert "not installed" in misses[1]
+    assert "matched no skill" in misses[2]
+
+
+def test_assert_host_contract_passes_valid_host_and_catches_violations(stock):
+    """Consumer contract harness verifies visibility, batch preflight and outcomes."""
+    from mcp_dispatch import Host, Outcome
+
+    dispatch = Dispatch(skill_search="words")
+    dispatch.add("stock", stock)
+    dispatch.add(
+        "secret",
+        type(
+            "Secret",
+            (Plugin,),
+            {
+                "__doc__": "Hidden.",
+                "go": action(GET)(look(GOOD.replace("toy/", "secret/"))),
+            },
+        ),
+    )
+    written: list[str] = []
+
+    def make_host() -> Host:
+        def visible(tool: str, path: str) -> bool:
+            return not path.startswith("secret/")
+
+        def run(bound: Any) -> Outcome:
+            if bound.tool.writes:
+                written.append(bound.action.path)
+                return Outcome("committed", "ok", receipt="r1")
+            return Outcome("read", "ok")
+
+        return Host(visible, lambda _: None, run)
+
+    assert_host_contract(dispatch, make_host)
+    assert written == []  # preflight held the write when the batch had an invalid item
+
+    @contextmanager
+    def cm_host() -> Iterator[Host]:
+        yield make_host()
+
+    assert_host_contract(dispatch, cm_host)
+
+    with pytest.raises(AssertionError, match="Host"):
+        assert_host_contract(dispatch, lambda: object())  # type: ignore[return-value]
+
+
+def test_assert_host_contract_reports_leakage_and_outcome_violations(
+    stock, tmp_path, monkeypatch
+):
+    """Contract harness fails with clear diagnostics on broken host outcomes or leakage."""
+    from mcp_dispatch import Host, Outcome, _action_checks
+
+    assert (
+        _action_checks._valid_outcome("x", Outcome("committed", "ok", receipt="r1"))
+        == []
+    )
+    assert (
+        _action_checks._valid_outcome("x", Outcome("refused", error="BadInput")) == []
+    )
+    assert _action_checks._valid_outcome("x", Outcome("unstarted")) == []
+    assert _action_checks._valid_outcome("x", Outcome("read", "ok")) == []
+
+    write_skill(
+        tmp_path / "skills",
+        "hidden-guide",
+        body='get {"path": "secret/go", "thing": "coin"}',
+    )
+    dispatch = Dispatch(skill_search="words")
+    dispatch.add("stock", stock)
+    dispatch.add(
+        "secret",
+        shipping(
+            type(
+                "Secret",
+                (Plugin,),
+                {
+                    "__doc__": "Hidden.",
+                    "go": action(GET)(look(GOOD.replace("toy/", "secret/"))),
+                },
+            ),
+            tmp_path / "skills",
+        ),
+    )
+
+    def make_scoped_host() -> Host:
+        def visible(tool: str, path: str) -> bool:
+            return not path.startswith("secret/")
+
+        def run(bound: Any) -> Outcome:
+            try:
+                out = bound.invoke(None) if bound.action.path == "skill/get" else "ok"
+            except DispatchError as exc:
+                return Outcome("refused", exc.render(), error=exc.code)
+            if bound.tool.writes:
+                return Outcome("committed", out, receipt="r1")
+            return Outcome("read", out)
+
+        return Host(visible, lambda _: None, run)
+
+    assert_host_contract(dispatch, make_scoped_host)
+
+    # Host whose execute violates read/write batch invariants fails contract
+    broken = Host(
+        visible=lambda tool, path: True,
+        authorize=lambda _: None,
+        run=lambda b: Outcome("read", "ok"),
+    )
+    monkeypatch.setattr(
+        dispatch,
+        "execute",
+        lambda tool, args, *, host: [Outcome("refused", error="E")],
+    )
+    with pytest.raises(AssertionError, match="read batch partial-failure"):
+        assert_host_contract(dispatch, lambda: broken)
+
+    # Direct check of _scoped_action_problems / _scoped_package_problems
+    pkg = dispatch.registry.package("stock")
+    assert _action_checks._scoped_package_problems(pkg, None, set())
+    act = pkg.actions["show"]
+    assert _action_checks._scoped_action_problems(act, None, set())
+    blank_act = type(act)(
+        **{
+            **act.__dict__,
+            "doc": type(act.doc)(summary="", body="", args={}, returns="", example=""),
+            "params": tuple(
+                type(p)(p.name, p.adapter, p.default, "", p.typed) for p in act.params
+            ),
+        }
+    )
+    blank_issues = _action_checks._scoped_action_problems(act, blank_act, set())
+    assert len(blank_issues) >= 3

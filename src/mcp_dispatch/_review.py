@@ -213,6 +213,49 @@ def _validate(
     return tests
 
 
+def _surface_coverage(folder: Path) -> Data | None:
+    """Report registered actions and skills not exercised by installed scenarios."""
+    path = folder / "observed"
+    if not path.is_file():
+        path = folder / "plan"
+    if not path.is_file():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    registered = record.get("registered")
+    if not isinstance(registered, Mapping):
+        return None
+    exercised = record.get("exercised") or {}
+    seen_actions = set(exercised.get("actions", ()))
+    seen_skills = set(exercised.get("skills", ()))
+    reg_actions = list(registered.get("actions", ()))
+    reg_skills = list(registered.get("skills", ()))
+    return {
+        "registered_actions": reg_actions,
+        "registered_skills": reg_skills,
+        "unexercised_actions": sorted(a for a in reg_actions if a not in seen_actions),
+        "unexercised_skills": sorted(s for s in reg_skills if s not in seen_skills),
+    }
+
+
+def _attach_surface(result: Data, surface: Data | None) -> None:
+    if surface is None:
+        return
+    result["surface"] = surface
+    advisories: list[str] = []
+    if surface["unexercised_actions"]:
+        advisories.append(
+            "Unexercised actions: " + ", ".join(surface["unexercised_actions"])
+        )
+    if surface["unexercised_skills"]:
+        advisories.append(
+            "Unexercised skills: " + ", ".join(surface["unexercised_skills"])
+        )
+    result["advisories"] = advisories
+
+
 def _measure(args: argparse.Namespace, root: Path, folder: Path) -> Data:
     from mcp_dispatch.standard import run
 
@@ -243,6 +286,7 @@ def _measure(args: argparse.Namespace, root: Path, folder: Path) -> Data:
         "catalogue": _catalogue_digest(),
     }
     result = _result(inputs, report, cases, problems, args.mode)
+    _attach_surface(result, _surface_coverage(folder) if selection else None)
     result["evidence"]["wall_seconds"] = round(monotonic() - start, 3)
     return result
 
@@ -310,8 +354,10 @@ def check(args: argparse.Namespace) -> int:
     except ImportError:
         print("Install mcp-dispatch[dev] from the project lock.", file=sys.stderr)
     except Exception as exc:
+        detail = f": {exc}" if str(exc) else ""
         print(
-            f"Cannot measure package ({type(exc).__name__}). Check the root, lock, wheel and tool installation.",
+            f"Cannot measure package ({type(exc).__name__}{detail})."
+            " Check the root, lock, wheel and tool installation.",
             file=sys.stderr,
         )
     return 2

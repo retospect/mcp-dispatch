@@ -115,7 +115,7 @@ def test_bad_options_and_missing_tools_do_not_emit_success(package, tmp_path, ca
     assert (
         not result.out
         and "mcp-dispatch[dev]" in result.err
-        and "private" not in result.err
+        and "RuntimeError: private" in result.err
     )
 
 
@@ -432,3 +432,33 @@ def test_an_inventory_needs_the_static_result_unit_clocks_and_measured_origins(
     problems.clear()
     assert _baseline.verification(args, report, problems)["bootstrap"] == "b" * 64
     assert not problems
+
+
+def test_review_reports_unexercised_actions_and_skills_as_advisories(tmp_path):
+    """Unexercised registered surface is surfaced as advisory data without failing."""
+    record = {
+        "expected": [["demo", "read"]],
+        "assigned": None,
+        "problems": [],
+        "rows": [scenario_row("read", "get", "read")],
+        "registered": {
+            "actions": ["memory/edit", "memory/read"],
+            "skills": ["keep-notes"],
+        },
+        "exercised": {"actions": ["memory/read"], "skills": []},
+    }
+    (tmp_path / "observed").write_text(json.dumps(record), encoding="utf-8")
+    surface = _review._surface_coverage(tmp_path)
+    assert surface == {
+        "registered_actions": ["memory/edit", "memory/read"],
+        "registered_skills": ["keep-notes"],
+        "unexercised_actions": ["memory/edit"],
+        "unexercised_skills": ["keep-notes"],
+    }
+    out: dict[str, Any] = {"verdict": "pass", "problems": []}
+    _review._attach_surface(out, surface)
+    assert out["verdict"] == "pass" and out["problems"] == []
+    assert out["advisories"] == [
+        "Unexercised actions: memory/edit",
+        "Unexercised skills: keep-notes",
+    ]

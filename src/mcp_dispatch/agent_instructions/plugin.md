@@ -118,10 +118,23 @@ For a short signature, use keyword-only arguments as in `add`. Pick one style fo
 - In this signature each caller argument is keyword-only, has a type hint and is one JSON key of the call. None may be called `path` or `calls`.
 - The type hints are the validation. `Literal["new", "used"]` for a fixed set of values: the help lists them and anything else is refused before your code runs. `int`, `bool`, `list[str]`, `str | None = None` work as they read.
 - Return text. Keep it compact, give the ids the assistant needs for its next call, and where one call usually follows, end with a line `next: <tool> {json}`.
-- To refuse a call, raise `DispatchError(code, message, hint=...)` as `lend` does. The hint names the call that helps, as it is sent. Codes: `NotFound`, `BadInput`, `Forbidden`, `Conflict`.
+- To refuse a call, raise `DispatchError(code, message, hint=...)` as `lend` does. Write the recovery call in `hint` as it is sent (`<tool> {json}`); dispatch renders follow-up guidance under the unified `next:` convention. Codes: `NotFound`, `BadInput`, `Forbidden`, `Conflict`.
 - Keep one operation per action. Dispatch checks all items of a write batch before starting any write. Each started write has its own transaction. An unsuccessful write stops later writes and preserves earlier receipts.
 - One plugin object serves every caller: keep nothing about a call on `self`.
-- Names are short where a short one is plain, and there is one name per thing, with no aliases: `t` for a kind, `q` for what to look for.
+- Keep the MCP surface as narrow as practical: one clear path and parameter name per operation, with no aliases (`t` for a kind, `q` for what to look for). When renaming or removing a path or argument, drop the old spelling cleanly instead of keeping legacy aliases or migration shims across restarts — assistants reload the current schema and help on restart.
+
+### Response sizing, pagination and TOON
+
+Every tool reply shares a 24 KB display budget across the items in a batch. Payloads that exceed their share are clipped with `…`, which hides data and forces retries.
+
+- Return only the fields an assistant needs for its next step, and cap list actions with an explicit `limit` (small default, clear maximum).
+- For large collections, paginate with a `limit` and `cursor` (or `offset`) argument and end the page with a `next: <tool> {json}` line for the following page instead of dumping everything into one reply.
+- For homogeneous tabular records (lists of flat dicts with identical keys), serialize with `mcp_dispatch.toon.dump(rows)` rather than repeated JSON objects so more rows fit cleanly inside the 24 KB budget.
+
+### Latency, deadlines and background continuation
+
+- Keep actions fast by default: bound query depth, scan limits and external timeouts so interactive tool calls finish promptly.
+- When an operation can take longer than an interactive turn (builds, bulk imports, long-running analyses), start the work asynchronously or submit it to a background job queue, return a compact handle and status immediately, and include a `next:` status call to check progress instead of blocking the tool call.
 
 The docstring, Google style, written for an assistant that has never seen the code:
 
@@ -251,5 +264,7 @@ def test_everything_an_assistant_reads_is_in_order():
     assert dispatch.find_plugins(), "no plugin was found: is its entry point listed?"
     assert problems(dispatch) == []
 ```
+
+To check more of the contract in tests, call `check_skill_retrieval(dispatch)` (verifies every skill ranks #1 for its declared `answers:`), `run_examples(dispatch, make_call, allow_refusals=False)` (verifies docstring examples succeed without unexpected `DispatchError` refusals), and `assert_host_contract(dispatch, make_host)` (verifies host visibility non-leakage, batch preflight and outcome invariants).
 
 Setting up a host (the tools, the first message, the server): `uv run mcp-dispatch guide host`.

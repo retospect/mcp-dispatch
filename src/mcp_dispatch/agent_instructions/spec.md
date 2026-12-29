@@ -4,7 +4,7 @@ Record the capability, the person who needs it and a concrete example of the pro
 
 ## Governing references
 
-Use the approved specification process in Precis `me8889541`, the factory process in `me8889696` and the dispatch design in `me8890776`. Record the governing question handles and approved revisions with the plan. This installed guide carries references only. If your project supplies a pinned question export, verify its hashes against the process owner's manifest. Keep proposals separate from approved requirements. If an authoritative answer is missing, record the open decision with its owner.
+Follow your project's approved specification, delivery and dispatch design processes. Record the governing requirement identifiers and approved revisions with the plan. This installed guide carries process conventions only. If your project supplies a pinned specification manifest, verify its hashes against the process owner's manifest. Keep proposals separate from approved requirements. If an authoritative answer is missing, record the open decision with its owner.
 
 ## Divide the work
 

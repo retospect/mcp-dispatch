@@ -26,16 +26,19 @@ type Row = dict[str, object]
 type Emit = Callable[[Row], None]
 
 type Select = Callable[[Dispatch, Mapping[Key, Case], Make], bool]
+type OnCall = Callable[[str, Mapping[str, Any]], None]
 
-_observer: ContextVar[tuple[Emit, Select | None] | None] = ContextVar(
+_observer: ContextVar[tuple[Emit, Select | None, OnCall | None] | None] = ContextVar(
     "scenario_observer", default=None
 )
 
 
 @contextmanager
-def observe(emit: Emit, *, select: Select | None = None) -> Iterator[None]:
+def observe(
+    emit: Emit, *, select: Select | None = None, on_call: OnCall | None = None
+) -> Iterator[None]:
     """Let the test harness retain traces from the test it is already measuring."""
-    token = _observer.set((emit, select))
+    token = _observer.set((emit, select, on_call))
     try:
         yield
     finally:
@@ -66,8 +69,60 @@ def _location(exc: Exception) -> str:
     return f"{type(exc).__name__} at {file}:{frame.tb_lineno}"
 
 
+def _is_constant_expr(expr: ast.expr) -> bool:
+    """True when an expression is composed solely of literal constants."""
+    if isinstance(expr, ast.Constant):
+        return True
+    if isinstance(expr, ast.UnaryOp):
+        return _is_constant_expr(expr.operand)
+    if isinstance(expr, ast.BinOp):
+        return _is_constant_expr(expr.left) and _is_constant_expr(expr.right)
+    if isinstance(expr, ast.BoolOp):
+        return all(_is_constant_expr(v) for v in expr.values)
+    if isinstance(expr, ast.Compare):
+        return _is_constant_expr(expr.left) and all(
+            _is_constant_expr(c) for c in expr.comparators
+        )
+    if isinstance(expr, ast.Tuple | ast.List | ast.Set):
+        return all(_is_constant_expr(e) for e in expr.elts)
+    if isinstance(expr, ast.Dict):
+        return all(
+            k is not None and _is_constant_expr(k) and _is_constant_expr(v)
+            for k, v in zip(expr.keys, expr.values, strict=True)
+        )
+    return False
+
+
+def _is_raises_ctx(node: ast.AST) -> bool:
+    if not isinstance(node, ast.With | ast.AsyncWith):
+        return False
+    for item in node.items:
+        call = item.context_expr
+        if not isinstance(call, ast.Call):
+            continue
+        fn = call.func
+        if isinstance(fn, ast.Attribute) and fn.attr in (
+            "raises",
+            "assertRaises",
+            "assertRaisesRegex",
+        ):
+            return True
+        if isinstance(fn, ast.Name) and fn.id == "raises":
+            return True
+    return False
+
+
+def _is_helper_assertion(node: ast.AST) -> bool:
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    attr = node.func.attr
+    return attr.startswith(("assert_", "check")) or (
+        attr.startswith("assert") and len(attr) > 6 and attr[6].isupper()
+    )
+
+
 def _assertions(workflow: Any, seen: set[int]) -> bool:
-    """Catch missing assertions. Reviewing what the assertions prove remains essential."""
+    """Catch missing or vacuous assertions. Reviewing proof remains essential."""
     if isinstance(workflow, partial):
         workflow = workflow.func
     if not inspect.isroutine(workflow):
@@ -78,7 +133,9 @@ def _assertions(workflow: Any, seen: set[int]) -> bool:
     source = dedent(inspect.getsource(workflow))
     nodes = list(ast.walk(ast.parse(source)))
     if any(
-        isinstance(node, ast.Assert) and not isinstance(node.test, ast.Constant)
+        (isinstance(node, ast.Assert) and not _is_constant_expr(node.test))
+        or _is_raises_ctx(node)
+        or _is_helper_assertion(node)
         for node in nodes
     ):
         return True
@@ -94,7 +151,11 @@ def _assertions(workflow: Any, seen: set[int]) -> bool:
 
 
 def _exercise(
-    dispatch: Dispatch, workflow: Case, make: Make, trace: list[Row]
+    dispatch: Dispatch,
+    workflow: Case,
+    make: Make,
+    trace: list[Row],
+    on_call: OnCall | None = None,
 ) -> tuple[str, str]:
     stage = "setup"
     failure = None
@@ -105,6 +166,8 @@ def _exercise(
         results = dispatch.execute(tool, arguments, host=host)
         if not results:
             raise RuntimeError("Dispatch returned no outcomes.")
+        if on_call is not None:
+            on_call(tool, arguments)
         trace.append({"tool": tool, "outcomes": [_decision(one) for one in results]})
         return results
 
@@ -135,11 +198,17 @@ def _exercise(
 
 
 def _run(
-    dispatch: Dispatch, key: Key, workflow: Case, make: Make, emit: Emit | None
+    dispatch: Dispatch,
+    key: Key,
+    workflow: Case,
+    make: Make,
+    emit: tuple[Emit, OnCall | None] | None,
 ) -> Row:
     trace: list[Row] = []
     started = perf_counter()
-    outcome, reason = _exercise(dispatch, workflow, make, trace)
+    outcome, reason = _exercise(
+        dispatch, workflow, make, trace, emit[1] if emit is not None else None
+    )
     duration = perf_counter() - started
     capability, case = key
     record = {"capability": capability, "case": case, "trace": trace}
@@ -156,7 +225,7 @@ def _run(
         "evidence": reference,
     }
     if emit is not None:
-        emit({**row, "trace": trace})
+        emit[0]({**row, "trace": trace})
     return row
 
 
@@ -207,11 +276,11 @@ def check_scenarios(
     if not __debug__:
         raise RuntimeError("Run installed scenarios with assertions enabled.")
     selected = _inventory(cases)
-    emit = None
+    emit: tuple[Emit, OnCall | None] | None = None
     if observer := _observer.get():
-        callback, select = observer
+        callback, select, on_call = observer
         if select is None or select(dispatch, selected, make):
-            emit = callback
+            emit = (callback, on_call)
     return tuple(
         _run(dispatch, key, work, make, emit) for key, work in selected.items()
     )
