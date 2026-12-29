@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
@@ -167,6 +169,47 @@ def _build_tools(
     return out
 
 
+class _Lease:
+    def __init__(self, lim: Any) -> None:
+        self.lim, self._lock, self._tok = lim, threading.Lock(), cast(Any, None)
+        self._n, self._done = 0, False
+
+    async def acquire(self) -> None:
+        if self.lim is not None:
+            tok = object()
+            await self.lim.acquire_on_behalf_of(tok)
+            with self._lock:
+                self._tok = tok
+
+    def run_worker(self, fn: Any, *args: Any) -> Any:
+        from anyio import from_thread
+
+        with self._lock:
+            self._n += 1
+        try:
+            return fn(*args)
+        finally:
+            with self._lock:
+                self._n -= 1
+                tok = self._tok if self._done and self._n == 0 else None
+                if tok is not None:
+                    self._tok = None
+            if tok is not None:
+                try:
+                    from_thread.run_sync(self.lim.release_on_behalf_of, tok)
+                except RuntimeError:
+                    pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._done = True
+            tok = self._tok if self._n == 0 else None
+            if tok is not None:
+                self._tok = None
+        if tok is not None:
+            self.lim.release_on_behalf_of(tok)
+
+
 @dataclass(frozen=True)
 class _Mounted:
     reg: _reg.Registry
@@ -174,53 +217,42 @@ class _Mounted:
     opts: MountOptions
     lim: Any
 
-    def _sync_work(
-        self, p: _Params, target: Any, pr: _mx._Progress, tok: Any
-    ) -> tuple[str, Any]:
-        handed = False
-        try:
-            ctx, actor = target
-            raw: Any = self.host(ctx) if actor is None else actor
-            if isawaitable(raw):
-                handed = True
-                return "await", raw
-            host = _mx._as_host(raw)
-            if actor is None and _mx._is_async_host(host):
-                handed = True
-                return "async", host
-            return "done", _mx._run_sync(self.reg, p, host, self.opts.write_batch, pr)
-        finally:
-            if not handed and self.lim is not None and tok is not None:
-                _mx._release_worker(self.lim, tok)
+    def _sync_work(self, p: _Params, target: Any, pr: _mx._Progress) -> tuple[str, Any]:
+        ctx, actor = target
+        raw: Any = self.host(ctx) if actor is None else actor
+        if isawaitable(raw):
+            return "await", raw
+        host = _mx._as_host(raw)
+        if actor is None and _mx._is_async_host(host):
+            return "async", host
+        return "done", _mx._run_sync(self.reg, p, host, self.opts.write_batch, pr)
 
-    async def _run_host(self, p: _Params, ctx: Any, pr: Any, box: list[Any]) -> Any:
+    async def _run_host(
+        self, p: _Params, ctx: Any, pr: _mx._Progress, lease: _Lease
+    ) -> Any:
         import anyio
 
         ab = self.opts.deadline_s is not None
-        pol, actor = (self.opts.write_batch, ab), None
+        pol, actor = (self.opts.write_batch, ab, lease), None
         if _mx._is_async(self.host):
             actor = _mx._as_host(await cast(Awaitable[Any], self.host(ctx)))
             if _mx._is_async_host(actor):
                 return await _mx._run_async(self.reg, p, actor, pol, pr)
-        tok, box[0] = box[0], None
         kind, val = await anyio.to_thread.run_sync(
-            self._sync_work, p, (ctx, actor), pr, tok, abandon_on_cancel=ab
+            lease.run_worker, self._sync_work, p, (ctx, actor), pr, abandon_on_cancel=ab
         )
         if kind == "done":
             return val
-        box[0] = tok
         found = _mx._as_host(await val if kind == "await" else val)
         return await _mx._run_async(self.reg, p, found, pol, pr)
 
-    async def _exec(self, p: _Params, ctx: Any, pr: Any, box: list[Any]) -> _Result:
+    async def _exec(self, p: _Params, ctx: Any, pr: _mx._Progress) -> _Result:
         from mcp import types
 
+        lease = _Lease(self.lim)
         try:
-            if self.lim is not None:
-                tok = object()
-                await self.lim.acquire_on_behalf_of(tok)
-                box[0] = tok
-            res = await self._run_host(p, ctx, pr, box)
+            await lease.acquire()
+            res = await self._run_host(p, ctx, pr, lease)
         except DispatchError as exc:
             res = [_ex._refused(exc)]
         except Exception:
@@ -228,9 +260,7 @@ class _Mounted:
             err = DispatchError("Internal", "cannot establish a request host")
             res = [Outcome("failed", err.render(), error=err.code)]
         finally:
-            if self.lim is not None and box[0] is not None:
-                tok, box[0] = box[0], None
-                self.lim.release_on_behalf_of(tok)
+            lease.close()
         if res is None:
             txt = types.TextContent(type="text", text=f"Unknown tool: {p.name}")
             return types.CallToolResult(content=[txt], isError=True)
@@ -239,31 +269,39 @@ class _Mounted:
     async def call(self, params: _Params, ctx: Any) -> _Result:
         import anyio
 
+        lim_s = self.opts.deadline_s
+        pr = _mx._Progress(
+            anyio.get_cancelled_exc_class(),
+            deadline_at=time.monotonic() + lim_s if lim_s is not None else None,
+            expected_count=_mx._expected_count(self.reg, params),
+        )
         saved: list[_Result] = []
 
         async def run() -> _Result:
-            pr, box = _mx._Progress(anyio.get_cancelled_exc_class()), [None]
-            if self.opts.deadline_s is None:
-                res = await self._exec(params, ctx, pr, box)
-            else:
-                out: _Result | None = None
-                with anyio.move_on_after(self.opts.deadline_s) as sc:
-                    out = await self._exec(params, ctx, pr, box)
-                if sc.cancel_called or out is None:
-                    w = self.reg.tools[params.name].writes
-                    res = await _mx._deadline_reply(params, ctx, pr, w, self.opts)
-                else:
-                    res = out
-            items = (res.structuredContent or {}).get("items", [])
-            if any(
-                isinstance(i, Mapping) and i.get("status") == "committed" for i in items
-            ):
+            res = await self._exec(params, ctx, pr)
+            if _mx._has_commit(res):
                 saved.append(res)
             return res
 
-        try:
+        async def invoke() -> _Result:
             w, args = self.opts.wrap_call, params.arguments or {}
-            res = await (w(params.name, args, ctx, run) if w else run())
+            return await (w(params.name, args, ctx, run) if w is not None else run())
+
+        try:
+            if lim_s is None:
+                res = await invoke()
+            else:
+                out: _Result | None = None
+                with anyio.move_on_after(lim_s) as sc:
+                    out = await invoke()
+                if sc.cancel_called or out is None:
+                    res = (
+                        saved[-1]
+                        if saved and pr.finished
+                        else await _mx._deadline_reply(params, ctx, pr, self.opts)
+                    )
+                else:
+                    res = out
         except Exception:
             if saved:
                 log.exception("wrap_call failed after commit; preserving receipts")
@@ -348,6 +386,10 @@ def register(
         raise TypeError(
             f"register() got unexpected keyword(s): {', '.join(sorted(bad))}"
         )
+    if kwargs.get("options") is not None and (
+        "example_path" in kwargs or "open_world" in kwargs
+    ):
+        raise TypeError("pass either options or example_path/open_world, not both")
     opts = cast(MountOptions | None, kwargs.get("options")) or MountOptions(
         example_path=kwargs.get("example_path"),
         open_world=bool(kwargs.get("open_world", False)),

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Awaitable, Mapping
+import threading
+import time
+from collections.abc import Awaitable, Iterable, Mapping
 from concurrent.futures import CancelledError
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -32,10 +34,47 @@ type WriteBatch = Literal["atomic", "independent"]
 @dataclass
 class _Progress:
     cancelled_cls: type[BaseException]
+    deadline_at: float | None = None
+    expected_count: int = 1
     done: list[Outcome] = field(default_factory=list)
     plan_writes: list[bool] | None = None
     repairs: tuple[str, ...] = ()
     cancelled_at: int | None = None
+    started: bool = False
+    finished: bool = False
+    saw_async: bool = False
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def expired(self) -> bool:
+        return self.deadline_at is not None and time.monotonic() >= self.deadline_at
+
+    def append(self, out: Outcome, *, cancelled: bool = False) -> None:
+        with self.lock:
+            if cancelled and self.cancelled_at is None:
+                self.cancelled_at = len(self.done)
+            self.done.append(out)
+
+    def snapshot(self, limit: float) -> tuple[tuple[Outcome, ...], int]:
+        def mk(w: bool) -> Outcome:
+            h = "reconcile before retrying" if w else "retry or narrow the request"
+            e = DispatchError(
+                "DeadlineExceeded", f"call exceeded {limit:g}s deadline", hint=h
+            )
+            st, r = ("unknown", "reconcile") if w else ("failed", "replay")
+            return Outcome(st, e.render(), error=e.code, retry=r)
+
+        with self.lock:
+            if self.plan_writes is None:
+                n = max(1, self.expected_count)
+                return tuple([mk(False)] + [Outcome("unstarted")] * (n - 1)), 0
+            cut = len(self.done) if self.cancelled_at is None else self.cancelled_at
+            out = list(self.done[:cut])
+            if len(out) < len(self.plan_writes):
+                out.append(mk(self.plan_writes[len(out)] if self.started else False))
+                out.extend([Outcome("unstarted")] * (len(self.plan_writes) - len(out)))
+            if self.repairs and out:
+                out[0] = _ex._note(out[0], self.repairs)
+            return tuple(out), cut
 
 
 def _is_async(fn: Any) -> bool:
@@ -56,21 +95,14 @@ async def _await(val: Awaitable[Any]) -> Any:
     return await val
 
 
-def _complete(val: Any) -> Any:
+def _complete(val: Any, pr: _Progress | None = None) -> Any:
     if not isawaitable(val):
         return val
+    if pr is not None:
+        pr.saw_async = True
     from anyio import from_thread
 
     return from_thread.run(_await, val)
-
-
-def _release_worker(lim: Any, tok: Any) -> None:
-    from anyio import from_thread
-
-    try:
-        from_thread.run_sync(lim.release_on_behalf_of, tok)
-    except RuntimeError:
-        pass
 
 
 def _cancelled(w: bool) -> Outcome:
@@ -78,14 +110,48 @@ def _cancelled(w: bool) -> Outcome:
     return Outcome(st, error="Cancelled", retry=r)
 
 
+def _has_commit(res: _Result) -> bool:
+    items = (res.structuredContent or {}).get("items", [])
+    return any(isinstance(i, Mapping) and i.get("status") == "committed" for i in items)
+
+
+def _expected_count(reg: _reg.Registry, p: _Params) -> int:
+    args = p.arguments
+    if not isinstance(args, Mapping):
+        return 1
+    if _reg.CALLS_KEY in args:
+        raw = args[_reg.CALLS_KEY]
+        if isinstance(raw, list) and 1 <= len(raw) <= _reg.MAX_CALLS:
+            return len(raw)
+        if isinstance(raw, str):
+            try:
+                return len(_reg.parse_batch(dict(args), p.name).calls)
+            except DispatchError:
+                return 1
+    ids = args.get("id") if p.name == reg.read_tool else None
+    return len(ids) if isinstance(ids, list) and 1 <= len(ids) <= _reg.MAX_CALLS else 1
+
+
 def _clean(v: Any) -> Any:
     if isinstance(v, str):
         return v.encode("utf-8", "replace").decode("utf-8")
     if isinstance(v, list):
         return [_clean(x) for x in v]
-    if isinstance(v, dict):
-        return {_clean(k): _clean(x) for k, x in v.items()}
-    return v
+    return {_clean(k): _clean(x) for k, x in v.items()} if isinstance(v, dict) else v
+
+
+def _clean_block(blk: Any, types: Any) -> Any | None:
+    if not isinstance(blk, types.ContentBlock):
+        log.warning("Skipping invalid content block: %r", type(blk))
+        return None
+    if isinstance(blk, types.TextContent):
+        blk = blk.model_copy(update={"text": _clean(blk.text)})
+    try:
+        blk.model_dump_json()
+        return blk
+    except Exception:
+        log.warning("Skipping unserializable content block: %r", type(blk))
+        return None
 
 
 def _content(res: Outcome, blocks: list[Any], types: Any) -> Outcome:
@@ -94,38 +160,54 @@ def _content(res: Outcome, blocks: list[Any], types: Any) -> Outcome:
         parts = []
         for b in vals:
             if isinstance(b, types.TextContent):
-                parts.append(b.text)
-            else:
-                blocks.append(b)
-                parts.append(f"[{b.type} attachment {len(blocks)}]")
+                parts.append(_clean(b.text))
+            elif (clean := _clean_block(b, types)) is not None:
+                blocks.append(clean)
+                parts.append(f"[{clean.type} attachment {len(blocks)}]")
         res = replace(res, payload="\n".join(parts))
-    for blk in getattr(res, "content", ()) or ():
-        if isinstance(blk, types.ContentBlock):
-            blocks.append(blk)
-        else:
-            log.warning("Skipping invalid outcome content block: %r", type(blk))
+    extra = getattr(res, "content", ())
+    if extra in (None, ()):
+        return res
+    if isinstance(extra, str | bytes) or not isinstance(extra, Iterable):
+        log.warning("Skipping invalid content container: %r", type(extra))
+        return res
+    blocks.extend(c for b in extra if (c := _clean_block(b, types)) is not None)
     return res
 
 
 def _response(results: list[Outcome], *, single_text: bool = False) -> _Result:
     from mcp import types
 
-    blocks: list[types.ContentBlock] = []
-    shown = render([_content(r, blocks, types) for r in results])
-    items, text = _clean(shown.items), _clean(shown.text)
-    if single_text and len(items) == 1:
-        i = items[0]
-        if i["status"] != "unknown" and i["receipt"] is None and i["retry"] == "none":
-            p = i["payload"]
-            if isinstance(p, str) and p:
-                text = p
-    out = [types.TextContent(type="text", text=text), *blocks]
-    return types.CallToolResult(
-        content=out, structuredContent={"items": items}, isError=not shown.success
-    )
+    try:
+        blocks: list[types.ContentBlock] = []
+        shown = render([_content(r, blocks, types) for r in results])
+        items, text = _clean(shown.items), _clean(shown.text)
+        if single_text and len(items) == 1:
+            i = items[0]
+            if (i["receipt"], i["retry"]) == (None, "none") and i[
+                "status"
+            ] != "unknown":
+                p = i["payload"]
+                text = p if isinstance(p, str) and p else text
+        out = [types.TextContent(type="text", text=text), *blocks]
+        sc, err = {"items": items}, not shown.success
+        reply = types.CallToolResult(content=out, structuredContent=sc, isError=err)
+        reply.model_dump_json()
+        return reply
+    except Exception:
+        log.exception("Cannot serialize MCP result; returning receipt-safe fallback")
+        m = "[payload unavailable as JSON]"
+        safe = [
+            Outcome(r.status, m, error=r.error, receipt=r.receipt, retry=r.retry)
+            for r in results
+        ]
+        shown = render(safe)
+        out = [types.TextContent(type="text", text=_clean(shown.text))]
+        sc, err = {"items": _clean(shown.items)}, not shown.success
+        return types.CallToolResult(content=out, structuredContent=sc, isError=err)
 
 
-def _worker_host(host: Host, cancelled: type[BaseException], halt: list[bool]) -> Host:
+def _worker_host(host: Host, pr: _Progress, halt: list[bool]) -> Host:
     from anyio import from_thread
 
     def auth(b: _reg.Bound) -> None:
@@ -136,42 +218,46 @@ def _worker_host(host: Host, cancelled: type[BaseException], halt: list[bool]) -
         try:
             from_thread.check_cancelled()
             return cast(Outcome, _complete(host.run(b)))
-        except (cancelled, CancelledError):
+        except (pr.cancelled_cls, CancelledError):
             halt[0] = True
             return _cancelled(b.tool.writes)
 
-    return Host(cache(lambda t, p: _complete(host.visible(t, p)) is True), auth, run)
+    return Host(
+        cache(lambda t, p: _complete(host.visible(t, p), pr) is True), auth, run
+    )
 
 
-def _prep(
-    reg: _reg.Registry, params: _Params, actor: Host, wb: WriteBatch, prog: _Progress
-) -> Any:
-    args = params.arguments or {}
+def _prep(reg: Any, p: _Params, h: Host, wb: WriteBatch, pr: _Progress) -> Any:
+    args = p.arguments or {}
     if not isinstance(args, Mapping):
         return [_ex._refused(DispatchError(BAD_INPUT, "send one JSON object"))]
-    view = scoped(reg, cache(lambda t, p: actor.visible(t, p) is True), write_batch=wb)
-    if params.name not in view.tools:
+    view = scoped(reg, cache(lambda t, p_: h.visible(t, p_) is True), write_batch=wb)
+    if p.name not in view.tools:
         return None
     count = 1
     try:
         snap = deepcopy(dict(args))
         if _reg.CALLS_KEY in snap:
-            count = len(_reg.parse_batch(snap, params.name).calls)
+            count = len(_reg.parse_batch(snap, p.name).calls)
         items, repairs = expand_batch(
-            view._route_each, snap, params.name, read_tool=view.read_tool
+            view._route_each, snap, p.name, read_tool=view.read_tool
         )
-        count, prog.repairs = len(items), repairs
+        count, pr.repairs = len(items), repairs
+        prepared = [_ex._prepare(view, p.name, i) for i in items]
+        if pr.saw_async:
+            _ = (view.actions(), view.searchers(), view.skills, view.files)
     except DispatchError as exc:
         return [_ex._refused(exc)] * count
     except Exception:
         log.exception("Cannot prepare the request")
         err = DispatchError("Unavailable", "cannot prepare this request")
         return [_ex._refused(err)] * count
-    return view, [_ex._prepare(view, params.name, i) for i in items]
+    return view, prepared
 
 
-def _setup(plan: list[Any], is_read: bool, atomic: bool, prog: _Progress) -> Any:
-    prog.plan_writes = [isinstance(p, _reg.Bound) and p.tool.writes for p in plan]
+def _setup(plan: list[Any], is_read: bool, atomic: bool, pr: _Progress) -> Any:
+    with pr.lock:
+        pr.plan_writes = [isinstance(p, _reg.Bound) and p.tool.writes for p in plan]
     foci = [
         str(p.params["id"])
         for p in plan
@@ -181,22 +267,28 @@ def _setup(plan: list[Any], is_read: bool, atomic: bool, prog: _Progress) -> Any
     return foci, atomic and ref
 
 
-def _record(pr: _Progress, it: _reg.Bound, res: Outcome, h: bool, at: bool) -> bool:
-    if h and pr.cancelled_at is None:
-        pr.cancelled_at = len(pr.done)
-    pr.done.append(_ex._note(res, it.repairs))
-    return at and it.tool.writes and res.status != "committed"
-
-
 def _finish(pr: _Progress) -> list[Outcome]:
-    if pr.repairs and pr.done:
-        pr.done[0] = _ex._note(pr.done[0], pr.repairs)
-    return list(pr.done)
+    with pr.lock:
+        if pr.repairs and pr.done:
+            pr.done[0] = _ex._note(pr.done[0], pr.repairs)
+        pr.finished = pr.cancelled_at is None
+        return list(pr.done)
+
+
+def _sync_cancelled(pr: _Progress) -> bool:
+    from anyio import from_thread
+
+    try:
+        from_thread.check_cancelled()
+    except (pr.cancelled_cls, CancelledError):
+        return True
+    return pr.expired()
 
 
 def _run_sync(reg: Any, p: _Params, h: Host, wb: WriteBatch, pr: _Progress) -> Any:
     halt = [False]
-    w = _worker_host(h, pr.cancelled_cls, halt)
+    pr.saw_async |= _is_async(h.visible)
+    w = _worker_host(h, pr, halt)
     prep = _prep(reg, p, w, wb, pr)
     if not isinstance(prep, tuple):
         return prep
@@ -205,21 +297,33 @@ def _run_sync(reg: Any, p: _Params, h: Host, wb: WriteBatch, pr: _Progress) -> A
     foci, stop = _setup(plan, p.name == view.read_tool, at, pr)
     with _reg.get_scope(foci):
         for it in plan:
+            halt[0] = halt[0] or _sync_cancelled(pr)
             if halt[0] or (stop and isinstance(it, _reg.Bound) and it.tool.writes):
-                pr.done.append(Outcome("unstarted"))
+                pr.append(Outcome("unstarted"), cancelled=halt[0])
             elif isinstance(it, Outcome):
-                pr.done.append(it)
+                pr.append(it)
             else:
-                stop |= _record(pr, it, _ex._run(w, it), halt[0], at)
+                pr.started = True
+                res = _ex._note(_ex._run(w, it), it.repairs)
+                pr.append(res, cancelled=halt[0])
+                stop |= at and it.tool.writes and res.status != "committed"
+                halt[0] = halt[0] or _sync_cancelled(pr)
     return _finish(pr)
 
 
-async def _async_auth(item: _reg.Bound | Outcome, host: Host) -> _reg.Bound | Outcome:
+async def _async_auth(item: Any, host: Host, lease: Any, ab: bool) -> Any:
+    from anyio.to_thread import run_sync
+
     if isinstance(item, Outcome):
         return item
     try:
+        auth = cast(Any, host.authorize)
         for t in (item, *item.others):
-            out = cast(Any, host.authorize)(t)
+            out: Any = (
+                await auth(t)
+                if _is_async(auth)
+                else await run_sync(lease.run_worker, auth, t, abandon_on_cancel=ab)
+            )
             if (await out if isawaitable(out) else out) is not None:
                 raise TypeError("authorize must return None or raise DispatchError.")
     except DispatchError as exc:
@@ -230,17 +334,15 @@ async def _async_auth(item: _reg.Bound | Outcome, host: Host) -> _reg.Bound | Ou
     return item
 
 
-async def _async_item(
-    h: Host, it: _reg.Bound, ab: bool, cc: Any
-) -> tuple[Outcome, bool]:
-    import anyio
+async def _async_item(h: Host, it: _reg.Bound, lease: Any, ab: bool, cc: Any) -> Any:
+    from anyio.to_thread import run_sync
 
     w = it.tool.writes
     try:
         if _is_async(h.run):
             raw: Any = await cast(Awaitable[Any], h.run(it))
         else:
-            raw = await anyio.to_thread.run_sync(h.run, it, abandon_on_cancel=ab)
+            raw = await run_sync(lease.run_worker, h.run, it, abandon_on_cancel=ab)
             raw = await raw if isawaitable(raw) else raw
         ok = ("refused", "failed", "committed" if w else "read")
         if isinstance(raw, Outcome) and (
@@ -254,83 +356,97 @@ async def _async_item(
     return _ex._uncertain(w), False
 
 
-async def _run_async(reg: Any, p: _Params, h: Host, pol: Any, pr: _Progress) -> Any:
+async def _async_cancelled(pr: _Progress) -> bool:
     import anyio
 
-    wb, ab = pol
-    w = _worker_host(h, pr.cancelled_cls, [False])
-    prep = await anyio.to_thread.run_sync(
-        _prep, reg, p, w, wb, pr, abandon_on_cancel=ab
+    try:
+        await anyio.lowlevel.checkpoint_if_cancelled()
+    except (pr.cancelled_cls, CancelledError):
+        return True
+    return pr.expired()
+
+
+async def _run_async(reg: Any, p: _Params, h: Host, pol: Any, pr: _Progress) -> Any:
+    from anyio.to_thread import run_sync
+
+    wb, ab, lease = pol
+    pr.saw_async |= _is_async(h.visible)
+    w = _worker_host(h, pr, [False])
+    prep = await run_sync(
+        lease.run_worker, _prep, reg, p, w, wb, pr, abandon_on_cancel=ab
     )
     if not isinstance(prep, tuple):
         return prep
     view, items = prep
-    plan, at = [await _async_auth(i, h) for i in items], wb == "atomic"
+    plan, at = [await _async_auth(i, h, lease, ab) for i in items], wb == "atomic"
     foci, stop = _setup(plan, p.name == view.read_tool, at, pr)
     halted = False
     with _reg.get_scope(foci):
         for it in plan:
+            halted = halted or await _async_cancelled(pr)
             if halted or (stop and isinstance(it, _reg.Bound) and it.tool.writes):
-                pr.done.append(Outcome("unstarted"))
+                pr.append(Outcome("unstarted"), cancelled=halted)
             elif isinstance(it, Outcome):
-                pr.done.append(it)
+                pr.append(it)
             else:
-                res, halted = await _async_item(h, it, ab, pr.cancelled_cls)
-                stop |= _record(pr, it, res, halted, at)
+                pr.started = True
+                res, halted = await _async_item(h, it, lease, ab, pr.cancelled_cls)
+                pr.append(_ex._note(res, it.repairs), cancelled=halted)
+                stop |= at and it.tool.writes and res.status != "committed"
+                halted = halted or await _async_cancelled(pr)
     return _finish(pr)
 
 
-def _deadline_outcomes(pr: _Progress, writes: bool, limit: float) -> list[Outcome]:
-    def mk(w: bool) -> Outcome:
-        h = "reconcile before retrying" if w else "retry or narrow the request"
-        e = DispatchError(
-            "DeadlineExceeded", f"call exceeded {limit:g}s deadline", hint=h
-        )
-        st, r = ("unknown", "reconcile") if w else ("failed", "replay")
-        return Outcome(st, e.render(), error=e.code, retry=r)
-
-    if pr.plan_writes is None:
-        return [mk(writes)]
-    cut = len(pr.done) if pr.cancelled_at is None else pr.cancelled_at
-    out = list(pr.done[:cut])
-    if len(out) < len(pr.plan_writes):
-        out.append(mk(pr.plan_writes[len(out)]))
-        out.extend([Outcome("unstarted")] * (len(pr.plan_writes) - len(out)))
-    if pr.repairs and out:
-        out[0] = _ex._note(out[0], pr.repairs)
-    return out
+def _keeps_receipts(fb: Any, partial: tuple[Outcome, ...]) -> bool:
+    try:
+        fb.model_dump_json()
+    except Exception:
+        return False
+    want = [(i, o.receipt) for i, o in enumerate(partial) if o.status == "committed"]
+    if not want:
+        return True
+    its = (fb.structuredContent or {}).get("items")
+    if not isinstance(its, list) or len(its) < len(partial):
+        return False
+    for i, r in want:
+        if not isinstance(its[i], Mapping):
+            return False
+        if (its[i].get("status"), its[i].get("receipt")) != ("committed", r):
+            return False
+    return True
 
 
-async def _deadline_reply(
-    p: _Params, ctx: Any, pr: _Progress, w: bool, opts: Any
-) -> Any:
+async def _deadline_reply(p: _Params, ctx: Any, pr: _Progress, opts: Any) -> Any:
     from mcp import types
 
-    partial, st = _deadline_outcomes(pr, w, opts.deadline_s), opts.single_text
-    commit, cb = any(o.status == "committed" for o in partial), opts.on_deadline
+    partial, cut = pr.snapshot(opts.deadline_s)
+    cb, st = opts.on_deadline, opts.single_text
     if cb is None:
-        return _response(partial, single_text=st)
+        return _response(list(partial), single_text=st)
     try:
         sig, args = inspect.signature(cb).parameters, p.arguments or {}
+        P = inspect.Parameter
+        pos = (P.POSITIONAL_ONLY, P.POSITIONAL_OR_KEYWORD)
+        req = sum(x.default is x.empty and x.kind in pos for x in sig.values())
         if "outcomes" in sig:
-            fb, saw = cb(p.name, args, ctx, outcomes=list(partial)), True
-        elif len(sig) >= 4 or any(x.kind == x.VAR_POSITIONAL for x in sig.values()):
-            fb, saw = cb(p.name, args, ctx, list(partial)), True
+            fb: Any = cb(p.name, args, ctx, outcomes=list(partial))
+        elif req >= 4 or any(x.kind == P.VAR_POSITIONAL for x in sig.values()):
+            fb = cb(p.name, args, ctx, list(partial))
         else:
-            fb, saw = cb(p.name, args, ctx), False
+            fb = cb(p.name, args, ctx)
         fb = await fb if isawaitable(fb) else fb
         if isinstance(fb, types.CallToolResult):
-            return fb if saw or not commit else _response(partial, single_text=st)
+            return (
+                fb
+                if _keeps_receipts(fb, partial)
+                else _response(list(partial), single_text=st)
+            )
         if not isinstance(fb, Outcome):
             raise TypeError("on_deadline must return a CallToolResult or Outcome.")
-        if pr.plan_writes is not None:
-            cut = len(pr.done) if pr.cancelled_at is None else pr.cancelled_at
-            if cut < len(partial):
-                partial[cut] = fb
-            return _response(partial, single_text=st)
-        return _response([fb], single_text=st)
+        out = list(partial)
+        if cut < len(out):
+            out[cut] = fb
+        return _response(out, single_text=st)
     except Exception:
-        if commit:
-            log.exception("on_deadline failed after commit; preserving receipts")
-            return _response(partial, single_text=st)
-        raise
+        log.exception("on_deadline failed; preserving deadline snapshot")
+        return _response(list(partial), single_text=st)

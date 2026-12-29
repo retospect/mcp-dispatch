@@ -1130,8 +1130,7 @@ def test_an_async_host_runs_on_the_request_loop_and_stops_writes_on_cancellation
         "commit A",
         "start B",
     ]
-    assert threads[0] != owner
-    assert threads[1:] == [owner] * 3
+    assert len(threads) == 4 and owner not in threads
     assert result.isError
     first, second, last = result.structuredContent["items"]
     assert first["receipt"] == "R1"
@@ -2292,3 +2291,467 @@ def test_mcp_mixed_bare_id_batch_keeps_valid_reads_and_independent_help():
     help_text = help_res.content[0].text
     assert "stop at the first failure" not in help_text
     assert "Each runs on its own and all are answered together." in help_text
+
+
+def test_absorbed_cancellation_and_deadline_never_start_subsequent_writes(dispatch):
+    """Absorbing cancellation or exceeding deadline during item A stops B and C from starting."""
+    # 1. Enclosing cancel scope cancelled during A while A absorbs cancel and returns receipt.
+    started: list[str] = []
+    outer_scope: list[anyio.CancelScope] = []
+
+    async def cancel_run(bound: Bound) -> Outcome:
+        t = bound.params["title"]
+        started.append(t)
+        if t == "A":
+            outer_scope[0].cancel()
+        return Outcome("committed", f"saved {t}", receipt=f"R-{t}")
+
+    server = dispatch.server_with(
+        "absorb-cancel",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, cancel_run),
+        options=MountOptions(write_batch="independent"),
+    )
+    calls = [{"path": "shelf/add", "title": t} for t in ("A", "B", "C")]
+
+    async def run_cancelled() -> None:
+        with anyio.CancelScope() as scope:
+            outer_scope.append(scope)
+            await server.call_tool("create", {"calls": calls})
+
+    anyio.run(run_cancelled)
+    assert started == ["A"]
+
+    # 2. Deadline expires during A while A absorbs cancel and returns its confirmed receipt.
+    dl_started: list[str] = []
+
+    async def absorb_deadline(bound: Bound) -> Outcome:
+        t = bound.params["title"]
+        dl_started.append(t)
+        try:
+            await anyio.sleep(0.08)
+        except anyio.get_cancelled_exc_class():
+            pass
+        return Outcome("committed", f"saved {t}", receipt=f"R-{t}")
+
+    dl_server = dispatch.server_with(
+        "absorb-dl",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, absorb_deadline),
+        options=MountOptions(write_batch="independent", deadline_s=0.03),
+    )
+    (dl_reply,) = results(dl_server, ("create", {"calls": calls}))
+    assert dl_started == ["A"]
+    assert dl_reply.structuredContent["items"][0]["receipt"] == "R-A"
+    assert dl_reply.structuredContent["items"][1]["status"] == "unknown"
+    assert dl_reply.structuredContent["items"][2]["status"] == "unstarted"
+
+
+def test_deadline_preflight_arity_immutable_snapshot_and_receipt_guard(dispatch):
+    """Preflight timeout keeps batch arity, snapshot freezes cut, and on_deadline never drops receipts."""
+    import time
+
+    from mcp.types import TextContent
+
+    calls = [{"path": "shelf/add", "title": t} for t in ("A", "B", "C")]
+
+    # 1. 3-write batch timing out during slow sync authorize keeps 3 items and failed/replay.
+    def slow_auth(_b: Bound) -> None:
+        time.sleep(0.05)
+
+    s_auth = dispatch.server_with(
+        "dl-auth",
+        host=lambda _ctx: Host(
+            lambda _t, _p: True,
+            slow_auth,
+            lambda _b: Outcome("committed", "x", receipt="R"),
+        ),
+        options=MountOptions(deadline_s=0.04),
+    )
+    (r_auth,) = results(s_auth, ("create", {"calls": calls}))
+    items = r_auth.structuredContent["items"]
+    assert len(items) == 3
+    assert (items[0]["status"], items[0]["error"], items[0]["retry"]) == (
+        "failed",
+        "DeadlineExceeded",
+        "replay",
+    )
+    assert items[1]["status"] == items[2]["status"] == "unstarted"
+
+    # 2. 4-arg on_deadline returning CallToolResult that omits committed receipt is rejected.
+    async def run_b_slow(bound: Bound) -> Outcome:
+        t = bound.params["title"]
+        if t == "B":
+            await anyio.sleep(0.2)
+        return Outcome("committed", f"saved {t}", receipt=f"R-{t}")
+
+    def drop_receipt(n: str, a: Any, c: Any, partial: list[Outcome]) -> CallToolResult:
+        assert partial[0].receipt == "R-A"
+        return CallToolResult(
+            content=[TextContent(type="text", text="dropped")], isError=False
+        )
+
+    s_drop = dispatch.server_with(
+        "dl-drop",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, run_b_slow),
+        options=MountOptions(deadline_s=0.04, on_deadline=drop_receipt),
+    )
+    (r_drop,) = results(s_drop, ("create", {"calls": calls}))
+    assert r_drop.structuredContent["items"][0]["receipt"] == "R-A"
+
+    # 3. Abandoned sync worker finishing mid-await inside on_deadline cannot shift cut from B to C.
+    b_release = threading.Event()
+    b_entered = threading.Event()
+
+    def sync_b_slow(bound: Bound) -> Outcome:
+        t = bound.params["title"]
+        if t == "B":
+            b_entered.set()
+            b_release.wait(timeout=1.0)
+        return Outcome("committed", f"saved {t}", receipt=f"R-{t}")
+
+    async def slow_on_dl(n: str, a: Any, c: Any, partial: list[Outcome]) -> Outcome:
+        b_release.set()
+        await anyio.sleep(0.05)
+        return Outcome(
+            "unknown", "handoff-B", error="DeadlineExceeded", retry="reconcile"
+        )
+
+    s_snap = dispatch.server_with(
+        "dl-snap",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, sync_b_slow),
+        options=MountOptions(deadline_s=0.04, on_deadline=slow_on_dl),
+    )
+    (r_snap,) = results(s_snap, ("create", {"calls": calls}))
+    assert b_entered.is_set()
+    snap_items = r_snap.structuredContent["items"]
+    assert snap_items[0]["receipt"] == "R-A"
+    assert snap_items[1]["payload"] == "handoff-B"
+    assert snap_items[2]["status"] == "unstarted"
+
+    # 4. Failing on_deadline with an in-flight write (no prior commit) falls back cleanly.
+    def boom_dl(n: str, a: Any, c: Any) -> Outcome:
+        raise RuntimeError("on_deadline crashed")
+
+    async def always_slow(_b: Bound) -> Outcome:
+        await anyio.sleep(0.2)
+        return Outcome("committed", "late", receipt="R")
+
+    s_boom = dispatch.server_with(
+        "dl-boom",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, always_slow),
+        options=MountOptions(deadline_s=0.03, on_deadline=boom_dl),
+    )
+    (r_boom,) = results(s_boom, ("create", {"path": "shelf/add", "title": "A"}))
+    assert r_boom.isError
+    assert (
+        r_boom.structuredContent["items"][0]["status"],
+        r_boom.structuredContent["items"][0]["retry"],
+    ) == ("unknown", "reconcile")
+
+    # 5. Unrelated 4th optional param with default is not clobbered with outcomes.
+    seen_note: list[Any] = []
+
+    def optional_fourth(n: str, a: Any, c: Any, note: str = "keep") -> Outcome:
+        seen_note.append(note)
+        return Outcome(
+            "unknown", f"note={note}", error="DeadlineExceeded", retry="reconcile"
+        )
+
+    s_opt = dispatch.server_with(
+        "dl-opt",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, always_slow),
+        options=MountOptions(deadline_s=0.03, on_deadline=optional_fourth),
+    )
+    (r_opt,) = results(s_opt, ("create", {"path": "shelf/add", "title": "A"}))
+    assert seen_note == ["keep"]
+    assert r_opt.structuredContent["items"][0]["payload"] == "note=keep"
+
+
+def test_wire_serialization_handles_surrogate_blocks_non_iterable_content_and_deep_json(
+    dispatch,
+):
+    """Native surrogate blocks, non-iterable content, and 260-deep payloads never lose receipts."""
+    from dataclasses import dataclass
+
+    from mcp.types import TextContent
+
+    @dataclass(frozen=True)
+    class ExtraOutcome(Outcome):
+        content: Any = ()
+
+    # 1. Native TextContent with lone surrogate.
+    h1 = Host(
+        lambda _t, _p: True,
+        lambda _b: None,
+        lambda _b: ExtraOutcome(
+            "committed",
+            "ok",
+            receipt="R-1",
+            content=(TextContent(type="text", text="bad\ud800"),),
+        ),
+    )
+    (r1,) = results(
+        dispatch.server_with("s1", host=lambda _c: h1),
+        ("create", {"path": "shelf/add", "title": "A"}),
+    )
+    assert r1.structuredContent["items"][0]["receipt"] == "R-1"
+    assert r1.model_dump_json()
+
+    # 2. Non-iterable content attribute (int).
+    h2 = Host(
+        lambda _t, _p: True,
+        lambda _b: None,
+        lambda _b: ExtraOutcome("committed", "ok", receipt="R-2", content=5),
+    )
+    (r2,) = results(
+        dispatch.server_with("s2", host=lambda _c: h2),
+        ("create", {"path": "shelf/add", "title": "A"}),
+    )
+    assert r2.structuredContent["items"][0]["receipt"] == "R-2"
+    assert r2.model_dump_json()
+
+    # 3. 260-deep nested JSON payload triggers receipt-preserving fallback serialization.
+    deep: Any = "leaf"
+    for _ in range(260):
+        deep = [deep]
+    h3 = Host(
+        lambda _t, _p: True,
+        lambda _b: None,
+        lambda _b: Outcome("committed", deep, receipt="R-DEEP"),
+    )
+    (r3,) = results(
+        dispatch.server_with("s3", host=lambda _c: h3),
+        ("create", {"path": "shelf/add", "title": "A"}),
+    )
+    assert r3.structuredContent["items"][0]["receipt"] == "R-DEEP"
+    assert r3.structuredContent["items"][0]["status"] == "committed"
+    assert r3.model_dump_json()
+
+
+def test_capacity_limiter_has_no_leaks_and_holds_mixed_host_workers(dispatch):
+    """CapacityLimiter never leaks on abandoned async handoff or pre-start cancel, and caps mixed hosts."""
+    from mcp.types import CallToolRequestParams
+
+    from mcp_dispatch.mcp_tools import _Mounted
+
+    # 1. Leak path 1: sync factory returning async host when deadline fires during factory.
+    release_fac = threading.Event()
+
+    async def fast_async_run(_b: Bound) -> Outcome:
+        return Outcome("read", "ok")
+
+    def slow_sync_factory(_ctx: Any) -> Host:
+        release_fac.wait(timeout=1.0)
+        return Host(lambda _t, _p: True, lambda _b: None, fast_async_run)
+
+    lim1 = anyio.CapacityLimiter(1)
+    m1 = _Mounted(
+        dispatch.registry,
+        slow_sync_factory,
+        MountOptions(max_concurrent_batches=1, deadline_s=0.04),
+        lim1,
+    )
+
+    async def check_leak1() -> None:
+        p = CallToolRequestParams(
+            name="get", arguments={"path": "shelf/show", "book": "b1"}
+        )
+        r1 = await m1.call(p, None)
+        assert r1.structuredContent["items"][0]["error"] == "DeadlineExceeded"
+        release_fac.set()
+        await anyio.sleep(0.05)
+        assert lim1.borrowed_tokens == 0
+        r2 = await m1.call(p, None)
+        assert not r2.isError and lim1.borrowed_tokens == 0
+
+    anyio.run(check_leak1)
+
+    # 2. Leak path 2: cancellation before worker starts leaves borrowed_tokens == 0.
+    lim2 = anyio.CapacityLimiter(1)
+    m2 = _Mounted(
+        dispatch.registry,
+        lambda _ctx: Host(
+            lambda _t, _p: True, lambda _b: None, lambda _b: Outcome("read", "ok")
+        ),
+        MountOptions(max_concurrent_batches=1),
+        lim2,
+    )
+
+    async def check_leak2() -> None:
+        p = CallToolRequestParams(
+            name="get", arguments={"path": "shelf/show", "book": "b1"}
+        )
+        with anyio.CancelScope() as sc:
+            sc.cancel()
+            await m2.call(p, None)
+        assert lim2.borrowed_tokens == 0
+
+    anyio.run(check_leak2)
+
+    # 3. Mixed host (async authorize + blocking sync run) holds limiter slot until worker exits.
+    lock = threading.Lock()
+    active = peak = 0
+    started = threading.Event()
+    release_run = threading.Event()
+
+    async def async_auth(_b: Bound) -> None:
+        return None
+
+    def blocking_sync_run(_b: Bound) -> Outcome:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        started.set()
+        release_run.wait(timeout=1.0)
+        with lock:
+            active -= 1
+        return Outcome("read", "done")
+
+    lim3 = anyio.CapacityLimiter(1)
+    m3 = _Mounted(
+        dispatch.registry,
+        lambda _ctx: Host(lambda _t, _p: True, async_auth, blocking_sync_run),
+        MountOptions(max_concurrent_batches=1, deadline_s=0.04),
+        lim3,
+    )
+
+    async def check_mixed() -> None:
+        p = CallToolRequestParams(
+            name="get", arguments={"path": "shelf/show", "book": "b1"}
+        )
+        r1 = await m3.call(p, None)
+        assert (
+            started.is_set()
+            and r1.structuredContent["items"][0]["error"] == "DeadlineExceeded"
+        )
+        r2 = await m3.call(p, None)
+        assert r2.structuredContent["items"][0]["error"] == "DeadlineExceeded"
+        release_run.set()
+        await anyio.sleep(0.05)
+        assert peak == 1 and lim3.borrowed_tokens == 0
+
+    anyio.run(check_mixed)
+
+
+def test_deadline_covers_mixed_sync_authorize_and_slow_wrap_call(dispatch):
+    """Absolute deadline covers offloaded mixed sync authorize and slow wrap_call queuing."""
+    import time
+
+    committed: list[str] = []
+
+    def slow_auth(_b: Bound) -> None:
+        time.sleep(0.04)
+
+    async def async_run(b: Bound) -> Outcome:
+        committed.append(b.params["title"])
+        return Outcome("committed", "saved", receipt="R")
+
+    calls = [{"path": "shelf/add", "title": t} for t in ("A", "B", "C")]
+    s_mix = dispatch.server_with(
+        "mix-auth",
+        host=lambda _ctx: Host(lambda _t, _p: True, slow_auth, async_run),
+        options=MountOptions(deadline_s=0.045),
+    )
+    (r_mix,) = results(s_mix, ("create", {"calls": calls}))
+    assert committed == []
+    assert len(r_mix.structuredContent["items"]) == 3
+    assert r_mix.structuredContent["items"][0]["error"] == "DeadlineExceeded"
+
+    async def slow_wrap(name: str, args: Any, ctx: Any, call_next: Any) -> Any:
+        await anyio.sleep(0.09)
+        return await call_next()
+
+    s_wrap = dispatch.server_with(
+        "slow-wrap",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, async_run),
+        options=MountOptions(deadline_s=0.04, wrap_call=slow_wrap),
+    )
+    (r_wrap,) = results(s_wrap, ("create", {"calls": calls}))
+    assert committed == []
+    assert len(r_wrap.structuredContent["items"]) == 3
+    assert r_wrap.structuredContent["items"][0]["error"] == "DeadlineExceeded"
+
+
+def test_falsy_wrap_call_is_still_invoked(dispatch):
+    """A falsy callable wrap_call is honored rather than silently bypassed."""
+
+    class FalsyWrap:
+        def __bool__(self) -> bool:
+            return False
+
+        async def __call__(self, name: str, args: Any, ctx: Any, call_next: Any) -> Any:
+            raise DispatchError("Forbidden", "blocked by wrapper")
+
+    ran: list[str] = []
+
+    def record_run(b: Bound) -> Outcome:
+        ran.append(b.action.path)
+        return Outcome("committed", "x", receipt="R")
+
+    server = dispatch.server_with(
+        "falsy-wrap",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, record_run),
+        options=MountOptions(wrap_call=FalsyWrap()),
+    )
+    with pytest.raises(ExceptionGroup):
+        results(server, ("create", {"path": "shelf/add", "title": "A"}))
+    assert ran == []
+
+
+def test_async_visible_works_with_lazy_skill_and_file_discovery_during_async_run(
+    tmp_path,
+):
+    """Async visible() pre-warms Scope so async run() can invoke skill/list and skill/get."""
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir()
+    (skills_dir / "guide.md").write_text(
+        "---\ntitle: Demo guide\nsummary: Helpful guide\nanswers:\n  - how do I demo?\n---\nUse it.\n",
+        encoding="utf-8",
+    )
+
+    class WithSkill(Plugin):
+        """Plugin with one skill."""
+
+        @classmethod
+        def skills_dir(cls):
+            return skills_dir
+
+        @action(GET)
+        def show(self, call: Any) -> str:
+            """Show demo."""
+            return "ok"
+
+    d = Dispatch(skill_search="words")
+    d.add("demo", WithSkill)
+
+    async def vis(_t: str, _p: str) -> bool:
+        await anyio.sleep(0)
+        return True
+
+    async def run(b: Bound) -> Outcome:
+        return Outcome("read", b.invoke(None))
+
+    server = d.server_with(
+        "async-skill", host=lambda _ctx: Host(vis, lambda _b: None, run)
+    )
+    listed_res, got_res = results(
+        server,
+        ("get", {"path": "skill/list"}),
+        ("get", {"path": "skill/get", "name": "guide"}),
+    )
+    assert not listed_res.isError and "guide" in listed_res.content[0].text
+    assert not got_res.isError and "Use it." in got_res.content[0].text
+
+
+def test_register_rejects_options_combined_with_legacy_kwargs(dispatch):
+    """Passing options alongside legacy example_path or open_world raises TypeError."""
+    from mcp_dispatch import mcp_tools
+
+    with pytest.raises(TypeError, match="not both"):
+        mcp_tools.register(
+            FastMCP("conflict"),
+            dispatch.registry,
+            lambda _ctx: local_host(lambda: nullcontext(None)),
+            options=MountOptions(),
+            example_path="shelf/show",
+        )

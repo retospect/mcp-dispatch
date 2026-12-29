@@ -796,3 +796,61 @@ def test_configure_meaning_invalidates_cached_index_vectors_across_dimensions(st
         assert [s.name for s in host.best_skills("delivery")] == ["keep-stock"]
     finally:
         reset_meaning()
+
+
+def test_memory_index_handles_concurrent_generation_change_and_failure_recovery(
+    stock, monkeypatch
+):
+    """Atomic generation snapshots survive mid-search reconfiguration and embedder failure recovery."""
+    from mcp_dispatch import Dispatch
+    from mcp_dispatch import _skill_meaning as meaning
+    from mcp_dispatch.skills import configure_meaning, reset_meaning
+
+    # 1. Reconfigure embedder dimension between generation() and embedded_snapshot().
+    configure_meaning(embedder=lambda texts: [[1.0, 0.0] for _ in texts])
+    try:
+        host = Dispatch(skill_search="meaning")
+        host.add("stock", stock)
+        assert [s.name for s in host.best_skills("delivery")] == ["keep-stock"]
+
+        orig_snap = meaning.embedded_snapshot
+        switched = False
+
+        def racy_snap(texts: list[str], q: str):
+            nonlocal switched
+            if not switched:
+                switched = True
+                configure_meaning(embedder=lambda ts: [[1.0, 0.0, 0.0] for _ in ts])
+            return orig_snap(texts, q)
+
+        monkeypatch.setattr(meaning, "embedded_snapshot", racy_snap)
+        assert [s.name for s in host.best_skills("delivery")] == ["keep-stock"]
+        assert switched
+    finally:
+        reset_meaning()
+
+    # 2. Custom embedder fails on 2nd search; retry loads a different-dimension embedder cleanly.
+    calls = 0
+
+    def flaky_2d(texts: list[str]) -> list[list[float]]:
+        nonlocal calls
+        calls += 1
+        if calls > 2:
+            raise RuntimeError("embedder crashed")
+        return [[1.0, 0.0] for _ in texts]
+
+    configure_meaning(embedder=flaky_2d)
+    monkeypatch.setattr(
+        meaning, "_load", lambda: lambda ts: [[0.0, 1.0, 0.0] for _ in ts]
+    )
+    try:
+        host2 = Dispatch(skill_search="meaning")
+        host2.add("stock", stock)
+        assert [s.name for s in host2.best_skills("delivery")] == ["keep-stock"]
+        # Triggers failure -> falls back to words and bumps generation.
+        host2.best_skills("delivery")
+        meaning._runtime.retry_at = 0.0
+        # Next search loads 3-D replacement without dimension mismatch against stale 2-D vectors.
+        assert [s.name for s in host2.best_skills("delivery")] == ["keep-stock"]
+    finally:
+        reset_meaning()
