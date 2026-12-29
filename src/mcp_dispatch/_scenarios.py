@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager as ContextManager
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from textwrap import dedent
@@ -27,7 +28,7 @@ type Row = dict[str, object]
 type Emit = Callable[[Row], None]
 
 type Select = Callable[[Dispatch, Mapping[Key, Case], Make], bool]
-type OnCall = Callable[[Bound, Outcome], None]
+type OnCall = Callable[[tuple[Bound, ...], Outcome], None]
 
 _observer: ContextVar[tuple[Emit, Select | None, OnCall | None] | None] = ContextVar(
     "scenario_observer", default=None
@@ -153,13 +154,55 @@ def _assertions(workflow: Any, seen: set[int]) -> bool:
     return False
 
 
+def _wrap_one(one: Bound, succeeded: list[Bound]) -> Bound:
+    op = one._operation
+    if op.beside is not None:
+        orig_beside = op.beside
+
+        def tracked_beside(*args: Any, **kwargs: Any) -> str:
+            out = orig_beside(*args, **kwargs)
+            succeeded.append(one)
+            return out
+
+        wrapped_op = replace(op, beside=tracked_beside)
+    else:
+        orig_fn = op.action.fn
+
+        def tracked_fn(*args: Any, **kwargs: Any) -> Any:
+            out = orig_fn(*args, **kwargs)
+            succeeded.append(one)
+            return out
+
+        wrapped_op = replace(op, action=replace(op.action, fn=tracked_fn))
+    clone = object.__new__(Bound)
+    for k, v in one.__dict__.items():
+        object.__setattr__(clone, k, v)
+    object.__setattr__(clone, "_operation", wrapped_op)
+    return clone
+
+
+def _observe_bound(bound: Bound, succeeded: list[Bound]) -> Bound:
+    if not bound.others:
+        return bound
+    first = _wrap_one(bound, succeeded)
+    rest = tuple(_wrap_one(other, succeeded) for other in bound.others)
+    object.__setattr__(first, "others", rest)
+    return first
+
+
 def _tracked_host(host: Host, on_call: OnCall | None) -> Host:
     if on_call is None:
         return host
 
     def tracked_run(bound: Bound) -> Outcome:
-        res = host.run(bound)
-        on_call(bound, res)
+        succeeded: list[Bound] = []
+        observed = _observe_bound(bound, succeeded)
+        res = host.run(observed)
+        expected = "committed" if bound.tool.writes else "read"
+        if isinstance(res, Outcome) and res.status == expected:
+            executed = tuple(succeeded) if bound.others else (bound,)
+            if executed:
+                on_call(executed, res)
         return res
 
     return Host(host.visible, host.authorize, tracked_run)

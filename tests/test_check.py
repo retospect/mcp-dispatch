@@ -1514,6 +1514,59 @@ def test_assert_host_contract_passes_valid_host_and_catches_violations(stock):
             ),
         )
 
+    class AsyncCallable:
+        async def __call__(self, _bound: Any) -> Outcome:
+            return Outcome("read", "ok")
+
+    with pytest.raises(AssertionError, match="synchronous Host callbacks"):
+        assert_host_contract(
+            dispatch,
+            lambda: Host(lambda _t, _p: True, lambda _b: None, AsyncCallable()),
+        )
+
+    # Search-only host (no read actions) still exercises host.run via its search provider
+    search_only = Dispatch(skill_search="words", builtin_skills=False)
+    search_only.add(
+        "finder",
+        type(
+            "Finder",
+            (Plugin,),
+            {"__doc__": "Search only.", "find": searches(["thing"])(find(FOUND))},
+        ),
+    )
+    assert_host_contract(
+        search_only,
+        lambda: Host(
+            lambda _t, _p: True,
+            lambda _b: None,
+            lambda b: Outcome("read", b.invoke(None)),
+        ),
+    )
+    with pytest.raises(AssertionError, match=r"did not complete as read in host\.run"):
+        assert_host_contract(
+            search_only,
+            lambda: Host(
+                lambda _t, _p: True,
+                lambda _b: None,
+                lambda _b: (_ for _ in ()).throw(RuntimeError("boom")),
+            ),
+        )
+
+    # Default Dispatch() with no installed skills must pass assert_host_contract (Fable N1)
+    guideless = Dispatch(skill_search="words")
+    guideless.add(
+        "toy",
+        type("Toy", (Plugin,), {"__doc__": "Plain.", "go": action(GET)(look(GOOD))}),
+    )
+    assert_host_contract(
+        guideless,
+        lambda: Host(
+            lambda _t, _p: True,
+            lambda _b: None,
+            lambda b: Outcome("read", b.invoke(None)),
+        ),
+    )
+
 
 def test_assert_host_contract_reports_leakage_and_raising_run(
     stock, tmp_path, monkeypatch

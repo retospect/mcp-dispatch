@@ -144,7 +144,7 @@ def test_source_stage_writes_dist_info_for_importlib_metadata(tmp_path):
             "mcp": ["mcp>=1.30,<2"],
             "meaning": ["fastembed>=0.9.1"],
             "dev": ["pytest>=9,<10; python_version >= '3.12'"],
-            "direct": ["foo @ https://example.org/foo.whl"],
+            "direct": ['foo @ https://example.org/a;b.whl ; python_version >= "3.12"'],
         },
         "scripts": {"oracle-cli": "precis_oracle.cli:main"},
         "entry-points": {"mcp_dispatch.plugins": {"oracle": "precis_oracle:Oracle"}},
@@ -159,15 +159,20 @@ def test_source_stage_writes_dist_info_for_importlib_metadata(tmp_path):
         "mcp",
         "meaning",
     ]
-    reqs = dist.requires or []
-    assert "pydantic>=2.7" in reqs
-    assert "mcp>=1.30,<2; extra == 'mcp'" in reqs
-    assert "fastembed>=0.9.1; extra == 'meaning'" in reqs
-    assert "pytest>=9,<10; (python_version >= '3.12') and extra == 'dev'" in reqs
-    assert "foo @ https://example.org/foo.whl ; extra == 'direct'" in reqs
     from packaging.requirements import Requirement
 
-    assert all(Requirement(r) for r in reqs)
+    parsed = {Requirement(r).name: Requirement(r) for r in (dist.requires or ())}
+    assert set(parsed) == {"pydantic", "mcp", "fastembed", "pytest", "foo"}
+    assert parsed["foo"].url == "https://example.org/a;b.whl"
+    assert parsed["foo"].marker is not None
+    assert parsed["foo"].marker.evaluate({"extra": "direct", "python_version": "3.12"})
+    assert not parsed["foo"].marker.evaluate({"extra": "mcp", "python_version": "3.12"})
+    assert parsed["mcp"].marker is not None and parsed["mcp"].marker.evaluate(
+        {"extra": "mcp"}
+    )
+    assert parsed["pytest"].marker is not None and parsed["pytest"].marker.evaluate(
+        {"extra": "dev", "python_version": "3.12"}
+    )
     eps = {(ep.group, ep.name): ep.value for ep in dist.entry_points}
     assert eps[("console_scripts", "oracle-cli")] == "precis_oracle.cli:main"
     assert eps[("mcp_dispatch.plugins", "oracle")] == "precis_oracle:Oracle"

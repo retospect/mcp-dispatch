@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
+from packaging.markers import Marker
+from packaging.requirements import InvalidRequirement, Requirement
+
 from . import _artifact, _catalogue
 from ._form import STATIC_TEST
 from ._measurement import STATIC_ID, Result
@@ -173,14 +176,18 @@ def _entry_points_text(project_table: Mapping[str, object]) -> str:
 
 
 def _with_extra(requirement: str, extra: str) -> str:
-    req = requirement.strip()
-    if ";" not in req:
-        sep = " ; " if "@" in req else "; "
-        return f"{req}{sep}extra == {extra!r}"
-    base, _, marker = req.partition(";")
-    base = base.strip()
-    sep = " ; " if "@" in base else "; "
-    return f"{base}{sep}({marker.strip()}) and extra == {extra!r}"
+    try:
+        parsed = Requirement(requirement)
+    except InvalidRequirement:
+        sep = " ; " if "@" in requirement else "; "
+        return f"{requirement.strip()}{sep}extra == {extra!r}"
+    extra_marker = f"extra == {extra!r}"
+    parsed.marker = (
+        Marker(extra_marker)
+        if parsed.marker is None
+        else Marker(f"({parsed.marker}) and {extra_marker}")
+    )
+    return str(parsed)
 
 
 def _extra_lines(project_table: Mapping[str, object]) -> list[str]:
