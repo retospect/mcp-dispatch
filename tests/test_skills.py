@@ -716,3 +716,60 @@ def test_skills_that_match_alike_come_in_the_order_of_their_names():
 def test_a_tool_name_that_ends_a_longer_word_or_path_is_not_an_example():
     text = 'The path shelf/get {"q": 1} and forget {"q": 2} are not calls.'
     assert list(example_calls(text)) == []
+
+
+def test_configure_meaning_sets_embedder_and_cache_dir_until_reset(
+    stock, tmp_path, monkeypatch
+):
+    """Public configure_meaning injects an embedder or cache_dir and reset restores defaults."""
+    from mcp_dispatch import Dispatch
+    from mcp_dispatch import _skill_meaning as meaning
+    from mcp_dispatch.skills import configure_meaning, reset_meaning
+
+    seen: list[list[str]] = []
+
+    def fake_embed(texts: list[str]) -> list[list[float]]:
+        seen.append(list(texts))
+        return [[1.0, 0.0] for _ in texts]
+
+    custom_dir = tmp_path / "custom-cache"
+    monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(tmp_path / "env-cache"))
+    configure_meaning(cache_dir=custom_dir)
+    assert meaning._cache_dir() == custom_dir
+
+    configure_meaning(embedder=fake_embed)
+    host = Dispatch(skill_search="meaning")
+    host.add("stock", stock)
+    assert [s.name for s in host.best_skills("anything")] == ["keep-stock"]
+    assert len(seen) == 2
+
+    # Changing cache_dir alone clears the custom embedder and restores lazy loading.
+    configure_meaning(cache_dir=tmp_path / "other-cache")
+    assert meaning._cache_dir() == tmp_path / "other-cache"
+    assert meaning._runtime.embed is None
+
+    reset_meaning()
+    assert meaning._cache_dir() == tmp_path / "env-cache"
+    assert meaning._runtime.embed is None
+
+
+def test_dispatch_defaults_to_words_when_fastembed_is_unavailable(stock, monkeypatch):
+    """Dispatch gracefully falls back to word search when fastembed is absent."""
+    import sys
+
+    from mcp_dispatch import Dispatch
+    from mcp_dispatch.skills import configure_meaning, reset_meaning
+
+    monkeypatch.setitem(sys.modules, "fastembed", None)
+    host = Dispatch()
+    assert host.registry.index.by == "words"
+    host.add("stock", stock)
+    assert [s.name for s in host.best_skills("delivery")] == ["keep-stock"]
+
+    # Supplying a custom embedder re-enables semantic skill search without fastembed.
+    configure_meaning(embedder=lambda texts: [[1.0] for _ in texts])
+    try:
+        semantic = Dispatch()
+        assert semantic.registry.index.by == "meaning"
+    finally:
+        reset_meaning()

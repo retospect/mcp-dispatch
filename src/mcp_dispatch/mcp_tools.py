@@ -1,49 +1,71 @@
-"""A registry's tools, as an MCP server shows them.
-
-Each of the host's tools takes one JSON object: ``path`` plus the action's
-arguments as flat keys, or ``calls`` with a list of such objects. The schema
-therefore declares those two and lets every other key through; the dispatcher
-checks the rest against the action's signature. The ``search`` tool declares
-``q`` and ``t`` in place of ``path``. The tools differ in what they may
-change, so a client's per-tool permission is a per-risk switch.
-
-The descriptions are the host's (``Tool.description``): they are read by an
-assistant before it acts.
-"""
+"""A registry's tools, as an MCP server shows them."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+import math
+from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import CancelledError
-from dataclasses import replace
+from contextlib import AsyncExitStack
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from functools import cache
-from inspect import isawaitable
-from typing import TYPE_CHECKING, Any, cast
+from inspect import isawaitable, iscoroutinefunction
+from typing import TYPE_CHECKING, Any, Literal
 
-from mcp_dispatch._execution import Host, Outcome, execute
+from mcp_dispatch import _execution as _ex
+from mcp_dispatch import registry as _reg
+from mcp_dispatch._execution import Host, Outcome
 from mcp_dispatch._render import render
 from mcp_dispatch._scope import scoped
-from mcp_dispatch.errors import DispatchError
-from mcp_dispatch.registry import (
-    CALLS_KEY,
-    KIND_KEY,
-    MAX_CALLS,
-    PATH_KEY,
-    Bound,
-    Registry,
-)
+from mcp_dispatch.errors import BAD_INPUT, DispatchError
 from mcp_dispatch.tags import SEARCH, Tool
 
 if TYPE_CHECKING:
     from mcp import types
     from mcp.server.fastmcp import FastMCP
-    from mcp.types import ToolAnnotations
 
 log = logging.getLogger("mcp_dispatch")
 
+type _Params = types.CallToolRequestParams
+type _Result = types.CallToolResult
+type HostFactory = Callable[[Any], Host | Awaitable[Host]]
+type CallNext = Callable[[], Awaitable[_Result]]
+type CallWrapper = Callable[[str, Mapping[str, Any], Any, CallNext], Awaitable[_Result]]
+type _TimeoutOut = _Result | Outcome | Awaitable[_Result | Outcome]
+type DeadlineHandler = Callable[[str, Mapping[str, Any], Any], _TimeoutOut]
 
-def tool_annotations(tool: Tool, *, open_world: bool = False) -> ToolAnnotations:
+
+@dataclass(frozen=True)
+class MountOptions:
+    """Server, concurrency, deadline and wire-response hooks for mounted tools."""
+
+    example_path: str | None = None
+    open_world: bool = False
+    tool_meta: Mapping[str, Any] | None = None
+    wrap_call: CallWrapper | None = None
+    max_concurrent_batches: int | None = None
+    deadline_s: float | None = None
+    on_deadline: DeadlineHandler | None = None
+    write_batch: Literal["atomic", "independent"] = "atomic"
+    single_text: bool = False
+    direct_call_result: Literal["result", "content"] = "result"
+
+    def __post_init__(self) -> None:
+        if self.write_batch not in ("atomic", "independent"):
+            raise ValueError(f"invalid write_batch: {self.write_batch!r}")
+        if self.direct_call_result not in ("result", "content"):
+            raise ValueError(f"invalid direct_call_result: {self.direct_call_result!r}")
+        if self.max_concurrent_batches is not None and self.max_concurrent_batches < 1:
+            raise ValueError("max_concurrent_batches must be at least 1.")
+        d = self.deadline_s
+        if d is not None and (not math.isfinite(d) or d <= 0):
+            raise ValueError("deadline_s must be a positive finite number.")
+        if self.on_deadline is not None and d is None:
+            raise ValueError("on_deadline requires deadline_s.")
+
+
+def tool_annotations(tool: Tool, *, open_world: bool = False) -> types.ToolAnnotations:
     """What a client may use to decide whether to ask the person first."""
     from mcp.types import ToolAnnotations
 
@@ -59,51 +81,50 @@ def hints(tool: Tool, *, open_world: bool = False) -> dict[str, Any]:
     return tool_annotations(tool, open_world=open_world).model_dump(exclude_none=True)
 
 
-def _calls(what: str, key: str) -> dict[str, Any]:
-    return {
-        "type": "array",
-        "items": {"type": "object"},
-        "description": (
-            f"In place of `{key}`, for several {what} at once: a list of up to"
-            f" {MAX_CALLS} calls, each an object with its own `{key}` and arguments."
-            " Each runs on its own; all are answered together."
-        ),
-    }
+def _calls(what: str, key: str, *, atomic: bool = False) -> dict[str, Any]:
+    tail = (
+        " Every call is checked first; if any fails preflight nothing writes, and a"
+        " write failure stops later writes."
+        if atomic
+        else " Each runs on its own; all are answered together."
+    )
+    desc = (
+        f"In place of `{key}`, for several {what} at once: a list of up to"
+        f" {_reg.MAX_CALLS} calls, each an object with its own `{key}`"
+        f" and arguments.{tail}"
+    )
+    return {"type": "array", "items": {"type": "object"}, "description": desc}
 
 
-def schema(tool: Tool, *, example_path: str | None = None) -> dict[str, Any]:
-    """The input schema of a tool: ``path`` or ``calls`` (the search: ``q``,
-    ``t`` or ``calls``), neither required, every other key let through. The
-    dispatcher says what is missing."""
+def schema(
+    tool: Tool,
+    *,
+    example_path: str | None = None,
+    write_batch: Literal["atomic", "independent"] = "atomic",
+) -> dict[str, Any]:
+    """Input schema of a tool: ``path``/``calls`` (or ``q``/``t``/``calls``)."""
     if tool.name == SEARCH:
-        properties: dict[str, Any] = {
-            "q": {
-                "type": "string",
-                "description": "What to look for, in plain words.",
-            },
-            KIND_KEY: {
-                "type": "string",
-                "description": 'Only this kind, e.g. "skill" for the how-to guides.'
-                " Left out: every kind.",
-            },
-            CALLS_KEY: _calls("searches", "q"),
+        kind = (
+            'Only this kind, e.g. "skill" for the how-to guides. Left out: every kind.'
+        )
+        props: dict[str, Any] = {
+            "q": {"type": "string", "description": "What to look for, in plain words."},
+            _reg.KIND_KEY: {"type": "string", "description": kind},
+            _reg.CALLS_KEY: _calls("searches", "q"),
         }
     else:
-        example = f', e.g. "{example_path}"' if example_path else ""
-        properties = {
-            PATH_KEY: {
-                "type": "string",
-                "description": f'Where the call goes: "<package>/<action>"{example}.'
-                " With a `?` at the end it returns help.",
-            },
-            CALLS_KEY: _calls("calls", PATH_KEY),
+        ex = f', e.g. "{example_path}"' if example_path else ""
+        desc = f'Where the call goes: "<package>/<action>"{ex}. With a `?` at the end it returns help.'
+        atomic = tool.writes and write_batch == "atomic"
+        props = {
+            _reg.PATH_KEY: {"type": "string", "description": desc},
+            _reg.CALLS_KEY: _calls("calls", _reg.PATH_KEY, atomic=atomic),
         }
-    return {"type": "object", "properties": properties, "additionalProperties": True}
+    return {"type": "object", "properties": props, "additionalProperties": True}
 
 
-def listed(registry: Registry) -> list[Tool]:
-    """The tools in the order a client sees them: the host's that only read,
-    the search, then the host's that write."""
+def listed(registry: _reg.Registry) -> list[Tool]:
+    """The tools in client order: readers, search, then writers."""
     host = registry.host_tools
     return [
         *(t for t in host if not t.writes),
@@ -112,204 +133,332 @@ def listed(registry: Registry) -> list[Tool]:
     ]
 
 
-async def _await(value: Awaitable[Any]) -> Any:
-    return await value
+def _is_async(fn: Any) -> bool:
+    return iscoroutinefunction(fn) or iscoroutinefunction(type(fn).__call__)
 
 
-def _complete(value: Any) -> Any:
-    """Finish an async operation on its owning loop before the next item."""
-    if isawaitable(value):
-        from anyio import from_thread
-
-        return from_thread.run(_await, value)
-    return value
-
-
-def _worker_host(host: Host, cancelled: type[BaseException]) -> Host:
-    from anyio import from_thread
-
-    if not isinstance(host, Host):
+async def _resolve_host(factory: HostFactory, ctx: Any) -> Host:
+    actor: Any = factory(ctx)
+    actor = await actor if isawaitable(actor) else actor
+    if not isinstance(actor, Host):
         raise TypeError("The request factory must return a Host.")
+    return actor
 
-    @cache
-    def visible(tool: str, path: str) -> bool:
-        return _complete(host.visible(tool, path)) is True
 
-    def authorize(bound: Bound) -> None:
-        check: Callable[[Bound], object] = host.authorize
-        if _complete(check(bound)) is not None:
-            raise TypeError("authorize must return None or raise DispatchError.")
+async def _authorize(item: _reg.Bound | Outcome, host: Host) -> _reg.Bound | Outcome:
+    if isinstance(item, Outcome):
+        return item
+    try:
+        check: Callable[[_reg.Bound], object] = host.authorize
+        for target in (item, *item.others):
+            out = check(target)
+            if (await out if isawaitable(out) else out) is not None:
+                raise TypeError("authorize must return None or raise DispatchError.")
+    except DispatchError as exc:
+        return _ex._refused(exc)
+    except Exception:
+        log.exception("Cannot authorize the call")
+        return _ex._refused(DispatchError("Unavailable", "cannot authorize this call"))
+    return item
 
-    def run(bound: Bound) -> Outcome:
-        try:
-            from_thread.check_cancelled()
-            return cast(Outcome, _complete(host.run(bound)))
-        except (cancelled, CancelledError):
-            if bound.tool.writes:
-                return Outcome("unknown", error="Cancelled", retry="reconcile")
-            return Outcome("failed", error="Cancelled")
 
-    return Host(visible, authorize, run)
+def _invoke_sync(run: Any, bound: _reg.Bound, foci: list[str]) -> Any:
+    with _reg.get_scope(foci):
+        return run(bound)
+
+
+async def _run_item(
+    host: Host, bound: _reg.Bound, foci: list[str], abandon: bool
+) -> Outcome:
+    import anyio
+
+    write, cancelled = bound.tool.writes, anyio.get_cancelled_exc_class()
+    try:
+        if _is_async(host.run):
+            with _reg.get_scope(foci):
+                res: Any = await host.run(bound)  # type: ignore[misc]
+        else:
+            res = await anyio.to_thread.run_sync(
+                _invoke_sync, host.run, bound, foci, abandon_on_cancel=abandon
+            )
+            if isawaitable(res):
+                with _reg.get_scope(foci):
+                    res = await res
+        ok = ("refused", "failed", "committed" if write else "read")
+        if isinstance(res, Outcome) and (
+            res.status in ok or (write and res.status == "unknown")
+        ):
+            return res
+    except (cancelled, CancelledError):
+        st, retry = ("unknown", "reconcile") if write else ("failed", "none")
+        return Outcome(st, error="Cancelled", retry=retry)
+    except Exception:
+        log.exception("Host did not confirm the operation")
+    return _ex._uncertain(write)
+
+
+async def _run_plan(
+    plan: list[_reg.Bound | Outcome], host: Host, opts: MountOptions, is_read: bool
+) -> list[Outcome]:
+    foci = [
+        str(p.params["id"])
+        for p in plan
+        if is_read and isinstance(p, _reg.Bound) and "id" in p.params
+    ]
+    atomic = opts.write_batch == "atomic"
+    stop = atomic and any(
+        isinstance(p, Outcome) and p.status == "refused" for p in plan
+    )
+    abandon, results = opts.deadline_s is not None, []
+    for item in plan:
+        if isinstance(item, Outcome):
+            res = item
+        elif stop and item.tool.writes:
+            res = Outcome("unstarted")
+        else:
+            res = _ex._note(await _run_item(host, item, foci, abandon), item.repairs)
+            stop = stop or (atomic and item.tool.writes and res.status != "committed")
+        results.append(res)
+        if abandon and res.error == "Cancelled":
+            break
+    return results
 
 
 def _content(result: Outcome, blocks: list[types.ContentBlock]) -> Outcome:
-    """Keep native attachments in the response and label their position in text."""
     from mcp import types
 
-    value = result.payload
-    values = value if isinstance(value, list | tuple) else (value,)
-    if not values or not all(isinstance(v, types.ContentBlock) for v in values):
-        return result
-    parts = []
-    for block in values:
-        if isinstance(block, types.TextContent):
-            parts.append(block.text)
-        else:
-            blocks.append(block)
-            parts.append(f"[{block.type} attachment {len(blocks)}]")
-    return replace(result, payload="\n".join(parts))
+    raw = result.payload
+    vals = raw if isinstance(raw, list | tuple) else (raw,)
+    if vals and all(isinstance(v, types.ContentBlock) for v in vals):
+        parts = []
+        for b in vals:
+            if isinstance(b, types.TextContent):
+                parts.append(b.text)
+            else:
+                blocks.append(b)
+                parts.append(f"[{b.type} attachment {len(blocks)}]")
+        result = replace(result, payload="\n".join(parts))
+    blocks.extend(tuple(getattr(result, "content", ()) or ()))
+    return result
 
 
-def _response(results: list[Outcome]) -> types.CallToolResult:
+def _response(results: list[Outcome], *, single_text: bool = False) -> _Result:
     from mcp import types
 
     blocks: list[types.ContentBlock] = []
-    display = render([_content(result, blocks) for result in results])
+    shown = render([_content(r, blocks) for r in results])
+    text = shown.text
+    if single_text and len(shown.items) == 1 and shown.items[0]["status"] != "unknown":
+        p = shown.items[0]["payload"]
+        text = p if isinstance(p, str) and p else text
+    content = [types.TextContent(type="text", text=text), *blocks]
     return types.CallToolResult(
-        content=[types.TextContent(type="text", text=display.text), *blocks],
-        structuredContent={"items": display.items},
-        isError=not display.success,
+        content=content,
+        structuredContent={"items": shown.items},
+        isError=not shown.success,
     )
 
 
-async def _request(
-    registry: Registry,
-    params: types.CallToolRequestParams,
-    factory: Callable[[Any], Host],
-    context: Any,
-) -> types.CallToolResult:
-    import anyio
-    from mcp import types
-
-    def work() -> list[Outcome] | None:
-        host = _worker_host(_complete(factory(context)), cancelled)
-        results = execute(registry, params.name, params.arguments or {}, host=host)
-        # Reuse the visibility decision made inside execute after its snapshot.
-        return results if host.visible(params.name, "") else None
-
-    cancelled = anyio.get_cancelled_exc_class()
+def _visible_example(
+    view: _reg.Registry, reg: _reg.Registry, path: str | None
+) -> str | None:
+    pkg, sep, act = (path or "").partition("/")
+    if not sep or pkg not in reg.names():
+        return None
     try:
-        results = await anyio.to_thread.run_sync(work)
-    except DispatchError as exc:
-        results = [Outcome("refused", exc.render(), error=exc.code, retry="fix")]
-    except Exception:
-        log.exception("Cannot establish a request host")
-        error = DispatchError("Internal", "cannot establish a request host")
-        results = [Outcome("failed", error.render(), error=error.code)]
-    if results is None:
-        return types.CallToolResult(
-            content=[
-                types.TextContent(type="text", text=f"Unknown tool: {params.name}")
-            ],
-            isError=True,
-        )
-    return _response(results)
+        return path if act in view.package(pkg).actions else None
+    except DispatchError:
+        return None
 
 
-def _discovery(
-    registry: Registry, host: Host, example_path: str | None, open_world: bool
-) -> list[types.Tool]:
-    from mcp import types
+@dataclass(frozen=True)
+class _Mounted:
+    reg: _reg.Registry
+    host: HostFactory
+    opts: MountOptions
+    limiter: Any
 
-    view = scoped(registry, host.visible)
-    if example_path and not any(a.path == example_path for a in view.actions()):
-        example_path = None
-
-    def inputs(tool: Tool) -> dict[str, Any]:
-        fields = schema(tool, example_path=example_path)
-        if tool.name == SEARCH and not view.suggest_skills:
-            fields["properties"][KIND_KEY]["description"] = (
-                "Restrict the search to one listed kind."
+    async def execute(self, params: _Params, actor: Host) -> list[Outcome] | None:
+        args = params.arguments or {}
+        if not isinstance(args, Mapping):
+            return [_ex._refused(DispatchError(BAD_INPUT, "send one JSON object"))]
+        visible = cache(lambda tool, path: actor.visible(tool, path) is True)
+        count = 1
+        try:
+            snap = deepcopy(dict(args))
+            batch = self.reg.batch(snap, params.name)
+            items = batch.calls if batch else [snap]
+            count, view = len(items), scoped(self.reg, visible)
+        except DispatchError as exc:
+            return [_ex._refused(exc)] * count if visible(params.name, "") else None
+        except Exception:
+            log.exception("Cannot prepare the request")
+            fail = _ex._refused(
+                DispatchError("Unavailable", "cannot prepare this request")
             )
-        return fields
+            return [fail] * count if visible(params.name, "") else None
+        if not visible(params.name, ""):
+            return None
+        plan = [
+            await _authorize(_ex._prepare(view, params.name, i), actor) for i in items
+        ]
+        res = await _run_plan(plan, actor, self.opts, params.name == view.read_tool)
+        if batch:
+            res[0] = _ex._note(res[0], batch.repairs)
+        return res
 
-    return [
-        types.Tool(
-            name=tool.name,
-            description=tool.description,
-            inputSchema=inputs(tool),
-            annotations=tool_annotations(tool, open_world=open_world),
+    async def deadline_result(self, params: _Params, ctx: Any) -> _Result:
+        from mcp import types
+
+        if self.opts.on_deadline is not None:
+            fb: Any = self.opts.on_deadline(params.name, params.arguments or {}, ctx)
+            fb = await fb if isawaitable(fb) else fb
+            if isinstance(fb, types.CallToolResult):
+                return fb
+            if isinstance(fb, Outcome):
+                return _response([fb], single_text=self.opts.single_text)
+            raise TypeError("on_deadline must return a CallToolResult or Outcome.")
+        writes = self.reg.tools[params.name].writes
+        hint = "reconcile before retrying" if writes else "retry or narrow the request"
+        err = DispatchError(
+            "DeadlineExceeded",
+            f"call exceeded {self.opts.deadline_s:g}s deadline",
+            hint=hint,
         )
-        for tool in listed(view)
-    ]
+        st, retry = ("unknown", "reconcile") if writes else ("failed", "replay")
+        out = Outcome(st, err.render(), error=err.code, retry=retry)
+        return _response([out], single_text=self.opts.single_text)
+
+    async def request(self, params: _Params, ctx: Any) -> _Result:
+        from mcp import types
+
+        try:
+            res = await self.execute(params, await _resolve_host(self.host, ctx))
+        except DispatchError as exc:
+            res = [_ex._refused(exc)]
+        except Exception:
+            log.exception("Cannot establish a request host")
+            err = DispatchError("Internal", "cannot establish a request host")
+            res = [Outcome("failed", err.render(), error=err.code)]
+        if res is None:
+            txt = types.TextContent(type="text", text=f"Unknown tool: {params.name}")
+            return types.CallToolResult(content=[txt], isError=True)
+        return _response(res, single_text=self.opts.single_text)
+
+    async def call(self, params: _Params, ctx: Any) -> _Result:
+        import anyio
+
+        async def bounded() -> _Result:
+            async with AsyncExitStack() as stack:
+                if self.limiter is not None:
+                    await stack.enter_async_context(self.limiter)
+                if self.opts.deadline_s is None:
+                    return await self.request(params, ctx)
+                out: _Result | None = None
+                with anyio.move_on_after(self.opts.deadline_s) as scope:
+                    out = await self.request(params, ctx)
+                if scope.cancel_called or out is None:
+                    return await self.deadline_result(params, ctx)
+                return out
+
+        wrap = self.opts.wrap_call
+        if wrap is not None:
+            return await wrap(params.name, params.arguments or {}, ctx, bounded)
+        return await bounded()
+
+    async def discover(self, ctx: Any) -> list[types.Tool]:
+        from mcp import types
+        from mcp.shared.exceptions import McpError
+
+        try:
+            view = scoped(self.reg, (await _resolve_host(self.host, ctx)).visible)
+            ex = _visible_example(view, self.reg, self.opts.example_path)
+            opts, out = self.opts, []
+            for t in listed(view):
+                fields = schema(t, example_path=ex, write_batch=opts.write_batch)
+                if t.name == SEARCH and not view.suggest_skills:
+                    desc = "Restrict the search to one listed kind."
+                    fields["properties"][_reg.KIND_KEY]["description"] = desc
+                meta = dict(opts.tool_meta) if opts.tool_meta else None
+                ann = tool_annotations(t, open_world=opts.open_world)
+                out.append(
+                    types.Tool(
+                        name=t.name,
+                        description=t.description,
+                        inputSchema=fields,
+                        annotations=ann,
+                        _meta=meta,
+                    )
+                )
+            return out
+        except DispatchError as exc:
+            err = types.ErrorData(code=types.INTERNAL_ERROR, message=exc.render())
+            raise McpError(err) from None
+        except Exception:
+            log.exception("Cannot establish a discovery host")
+            err = types.ErrorData(
+                code=types.INTERNAL_ERROR, message="Cannot establish a discovery host"
+            )
+            raise McpError(err) from None
 
 
 def register(
     mcp: FastMCP,
-    registry: Registry,
-    host: Callable[[Any], Host],
+    registry: _reg.Registry,
+    host: HostFactory,
     *,
-    example_path: str | None = None,
-    open_world: bool = False,
+    options: MountOptions | None = None,
 ) -> None:
     """Keep request-specific listings out of the SDK's shared tool cache."""
     import anyio
     from mcp import types
 
+    opts = options or MountOptions()
+    cap = opts.max_concurrent_batches
+    lim = anyio.CapacityLimiter(cap) if cap else None
+    mounted = _Mounted(registry, host, opts, lim)
     handlers = mcp._mcp_server.request_handlers
-    previous_list = handlers[types.ListToolsRequest]
-    previous_call = handlers[types.CallToolRequest]
+    prev_list = handlers[types.ListToolsRequest]
+    prev_call = handlers[types.CallToolRequest]
 
-    async def discover(request: types.ListToolsRequest | None) -> types.ServerResult:
-        original = await previous_list(request)
-        page = original.root
-        if request is None or not isinstance(page, types.ListToolsResult):
-            return original
+    async def discover(req: types.ListToolsRequest | None) -> types.ServerResult:
+        orig = await prev_list(req)
+        page = orig.root
+        if req is None or not isinstance(page, types.ListToolsResult):
+            return orig
         tools = [t for t in page.tools if t.name not in registry.tools]
-        context = mcp.get_context()
-        cancelled = anyio.get_cancelled_exc_class()
-
-        def visible() -> list[types.Tool]:
-            actor = _worker_host(_complete(host(context)), cancelled)
-            return _discovery(registry, actor, example_path, open_world)
-
-        try:
-            tools.extend(await anyio.to_thread.run_sync(visible))
-        except Exception:
-            log.exception("Cannot establish a discovery host")
+        tools.extend(await mounted.discover(mcp.get_context()))
         return types.ServerResult(page.model_copy(update={"tools": tools}))
 
-    async def call(request: types.CallToolRequest) -> types.ServerResult:
-        if request.params.name not in registry.tools:
-            return await previous_call(request)
-        result = await _request(registry, request.params, host, mcp.get_context())
-        return types.ServerResult(result)
+    async def call(req: types.CallToolRequest) -> types.ServerResult:
+        if req.params.name not in registry.tools:
+            return await prev_call(req)
+        return types.ServerResult(await mounted.call(req.params, mcp.get_context()))
 
-    handlers[types.ListToolsRequest] = discover
-    handlers[types.CallToolRequest] = call
-    _direct(mcp, registry)
+    handlers[types.ListToolsRequest], handlers[types.CallToolRequest] = discover, call
+    _direct(mcp, registry, opts)
 
 
-def _direct(mcp: FastMCP, registry: Registry) -> None:
-    """Expose the same views to direct SDK callers of a mounted server."""
+def _direct(mcp: FastMCP, registry: _reg.Registry, opts: MountOptions) -> None:
     from mcp import types
 
-    native = mcp.call_tool
-    handlers = mcp._mcp_server.request_handlers
+    native, handlers = mcp.call_tool, mcp._mcp_server.request_handlers
 
     async def list_tools() -> list[types.Tool]:
-        result = await handlers[types.ListToolsRequest](types.ListToolsRequest())
-        assert isinstance(result.root, types.ListToolsResult)
-        return result.root.tools
+        res = await handlers[types.ListToolsRequest](types.ListToolsRequest())
+        assert isinstance(res.root, types.ListToolsResult)
+        return res.root.tools
 
     async def call_tool(name: str, arguments: dict[str, Any]) -> Any:
         if name not in registry.tools:
             return await native(name, arguments)
-        params = types.CallToolRequestParams(name=name, arguments=arguments)
-        result = await handlers[types.CallToolRequest](
-            types.CallToolRequest(params=params)
+        req = types.CallToolRequest(
+            params=types.CallToolRequestParams(name=name, arguments=arguments)
         )
-        return result.root
+        root = (await handlers[types.CallToolRequest](req)).root
+        if opts.direct_call_result == "content":
+            return getattr(root, "content", root)
+        return root
 
     setattr(mcp, "list_tools", list_tools)
     setattr(mcp, "call_tool", call_tool)
