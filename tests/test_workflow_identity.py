@@ -213,9 +213,9 @@ def test_workflow_coverage_tracks_executed_actions_search_and_excludes_unstarted
     plugin = plan(selection, assigned=False)
     plugin.pytest_sessionfinish()
     assert not plugin.problems
-    assert "package-file/search" in plugin.registered["actions"]
+    assert "search:package-file" in plugin.registered["actions"]
     assert "memory/read" in plugin.exercised_actions
-    assert "package-file/search" in plugin.exercised_actions
+    assert "search:package-file" in plugin.exercised_actions
     assert "memory/unknown" not in plugin.exercised_actions
     assert "memory/edit" not in plugin.exercised_actions
 
@@ -265,6 +265,93 @@ def test_workflow_coverage_credits_bare_id_routed_reads(selection, monkeypatch):
     plugin.pytest_sessionfinish()
     assert not plugin.problems
     assert "book/get" in plugin.exercised_actions
+
+
+def test_workflow_coverage_excludes_refused_unknown_and_separates_search_action(
+    selection, monkeypatch
+):
+    """Refused/unknown outcomes are not credited; @action('search') != @searches."""
+    from mcp_dispatch import CREATE, GET, Host, Outcome, Plugin, action, searches
+
+    class Dual(Plugin):
+        """Action named search plus a search provider."""
+
+        @action(GET)
+        def search(self, call, *, q: str) -> str:
+            """Ordinary action named search.
+
+            Args:
+                q: Word, e.g. "x".
+
+            Returns:
+                Match.
+
+            Example:
+                get {"path": "dual/search", "q": "x"}
+            """
+            return q
+
+        @action(CREATE)
+        def write(self, call, *, v: str) -> str:
+            """Write value.
+
+            Args:
+                v: Value, e.g. "a".
+
+            Returns:
+                Written value.
+
+            Example:
+                create {"path": "dual/write", "v": "a"}
+            """
+            return v
+
+        @searches(kinds=["dual"])
+        def find(self, call, *, q: str) -> str:
+            """Find dual items.
+
+            Args:
+                q: Word, e.g. "x".
+
+            Returns:
+                Matches.
+
+            Example:
+                search {"q": "x", "t": "dual"}
+            """
+            return q
+
+    dual_dispatch = Dispatch(skill_search="words", builtin_skills=False)
+    dual_dispatch.add("dual", Dual)
+
+    @contextmanager
+    def make_dual():
+        def run(bound):
+            if bound.action.search:
+                return Outcome("refused", error="Forbidden")
+            if bound.tool.writes:
+                return Outcome("unknown", retry="reconcile")
+            return Outcome("read", bound.invoke(None))
+
+        yield Host(lambda _t, _p: True, lambda _b: None, run), None
+
+    def run_dual(send, _state):
+        (r1,) = send("get", {"path": "dual/search", "q": "x"})
+        (r2,) = send("search", {"q": "x", "t": "dual"})
+        (r3,) = send("create", {"path": "dual/write", "v": "a"})
+        assert r1.status == "read" and r2.status == "refused" and r3.status == "unknown"
+
+    monkeypatch.setattr(fixture, "dispatch", dual_dispatch)
+    monkeypatch.setattr(fixture, "scenarios", ({KEY: run_dual}, make_dual))
+    plugin = plan(selection, assigned=False)
+    plugin.pytest_sessionfinish()
+    assert not plugin.problems
+    assert {"dual/search", "dual/write", "search:dual"} <= set(
+        plugin.registered["actions"]
+    )
+    assert "dual/search" in plugin.exercised_actions
+    assert "search:dual" not in plugin.exercised_actions
+    assert "dual/write" not in plugin.exercised_actions
 
 
 @pytest.mark.parametrize(

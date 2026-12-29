@@ -344,6 +344,11 @@ def test_tool_call_refused_detects_v1_single_and_batch_refusals():
         {},
         output='[1] read retry=none\nok\n\n[2] refused error="Conflict" retry=reread',
     ).refused
+    assert trials.ToolCall(
+        "mcp__s__create",
+        {},
+        output='[1] failed error="Unavailable" retry=replay\nerr\n\n[2] refused error="BadInput" retry=fix',
+    ).refused
     assert not trials.ToolCall(
         "mcp__s__create", {}, output='saved\n[1] committed receipt="r1" retry=none'
     ).refused

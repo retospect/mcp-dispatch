@@ -1399,6 +1399,11 @@ def test_run_examples_reports_refusals_and_invalid_examples_when_strict(tmp_path
         "not JSON" in line
         for line in run_examples(bad_action, make, allow_refusals=False)
     )
+    typo_action = toy(go=action(GET)(look(GOOD.replace("get {", "gte {"))))
+    assert any(
+        "no recognized call" in line
+        for line in run_examples(typo_action, make, allow_refusals=False)
+    )
     bad_resolve = tmp_path / "bad_resolve"
     write_skill(
         bad_resolve,
@@ -1496,6 +1501,19 @@ def test_assert_host_contract_passes_valid_host_and_catches_violations(stock):
     with pytest.raises(AssertionError, match="Host"):
         assert_host_contract(dispatch, lambda: object())  # type: ignore[return-value]
 
+    async def async_auth(_bound: Any) -> None:
+        return None
+
+    with pytest.raises(AssertionError, match="synchronous Host callbacks"):
+        assert_host_contract(
+            dispatch,
+            lambda: Host(
+                lambda _t, _p: True,
+                async_auth,
+                lambda _b: Outcome("read", "ok"),
+            ),
+        )
+
 
 def test_assert_host_contract_reports_leakage_and_raising_run(
     stock, tmp_path, monkeypatch
@@ -1520,6 +1538,9 @@ def test_assert_host_contract_reports_leakage_and_raising_run(
                     "__doc__": "Hidden.",
                     "alpha": action(GET)(look(GOOD.replace("toy/go", "secret/alpha"))),
                     "go": action(GET)(look(GOOD.replace("toy/", "secret/"))),
+                    "find": searches(["secret"])(
+                        find(FOUND.replace('"thing"', '"secret"'))
+                    ),
                 },
             ),
             tmp_path / "skills",
@@ -1550,21 +1571,54 @@ def test_assert_host_contract_reports_leakage_and_raising_run(
 
         return Host(lambda _t, _p: True, lambda _: None, boom)
 
-    with pytest.raises(AssertionError, match=r"did not complete in host\.run"):
+    with pytest.raises(AssertionError, match=r"did not complete as read in host\.run"):
         assert_host_contract(dispatch, make_crashing_host)
 
-    # All actions of hidden packages (not only the first) are checked for refusal
-    checked: list[str] = []
+    # A host that refuses every call (never reaching host.run) must ALSO fail!
+    def make_refusing_host() -> Host:
+        def deny(_bound: Any) -> None:
+            raise DispatchError("Forbidden", "no")
+
+        return Host(
+            lambda _t, _p: True,
+            deny,
+            lambda _b: Outcome("read", "ok"),
+        )
+
+    with pytest.raises(AssertionError, match=r"never reached host\.run"):
+        assert_host_contract(dispatch, make_refusing_host)
+
+    # A host whose run() refuses the harmless read must also fail!
+    def make_run_refusing_host() -> Host:
+        return Host(
+            lambda _t, _p: True,
+            lambda _b: None,
+            lambda _b: Outcome("refused", error="Forbidden"),
+        )
+
+    with pytest.raises(AssertionError, match=r"did not complete as read in host\.run"):
+        assert_host_contract(dispatch, make_run_refusing_host)
+
+    # All actions AND searchers of hidden packages are checked for refusal
+    checked: list[tuple[str, Any]] = []
     real_exec = dispatch.execute
 
     def spy_exec(tool: str, args: Any, *, host: Host) -> list[Outcome]:
-        if isinstance(args, dict) and isinstance(p := args.get("path"), str):
-            checked.append(p)
+        checked.append((tool, args))
         return real_exec(tool, args, host=host)
 
     monkeypatch.setattr(dispatch, "execute", spy_exec)
     assert_host_contract(dispatch, make_scoped_host)
-    assert "secret/alpha" in checked and "secret/go" in checked
+    checked_paths = {
+        args.get("path")
+        for _, args in checked
+        if isinstance(args, dict) and isinstance(args.get("path"), str)
+    }
+    assert "secret/alpha" in checked_paths and "secret/go" in checked_paths
+    assert any(
+        tool == "search" and isinstance(args, dict) and args.get("t") == "secret"
+        for tool, args in checked
+    )
 
     # Host whose execute violates read/write batch invariants fails contract
     broken = Host(

@@ -33,7 +33,7 @@ A project that has no host of its own and lists its plugins under another entry 
 
 - Your own words for a standard tool: `Dispatch(standard_tools({"get": "Read the shelf. ..."}))`. A description is read by the assistant before every first call: say what the tool is for and show one call.
 - Your own words for the search: `Dispatch(search="Search the books. ...")`.
-- Guide search and `best_skills` rank by words by default when `fastembed` is absent, and by meaning when the optional `mcp-dispatch[meaning]` extra (or a custom embedder via `skills.configure_meaning`) is installed. Pass `skill_search="words"` to `Dispatch` or `Registry` to always match by words without loading a model.
+- Guide search and `best_skills` rank by words by default when `fastembed` is absent, and by meaning when the optional `mcp-dispatch[meaning]` extra (or a custom embedder configured via `skills.configure_meaning` before constructing `Dispatch` or `Registry`) is installed. Pass `skill_search="words"` to `Dispatch` or `Registry` to always match by words without loading a model.
 - Your own set: `Dispatch([Tool("read", "...", writes=False), Tool("write", "...")])`. `writes=False` marks a tool that changes nothing; `destructive=True` one whose actions cannot be undone, which a client may ask the person about. One tool must only read. A plugin is written for the names of the tools: with your own set, only plugins tagged for it load.
 
 With `mcp-dispatch[meaning]` installed, the first semantic guide search loads `BAAI/bge-base-en-v1.5` and embeds the installed headers in memory. Set `FASTEMBED_CACHE_PATH` to reuse model files, including in an image with `HF_HUB_OFFLINE=1`. The default cache is `mcp-dispatch/fastembed` under `XDG_CACHE_HOME` or `~/.cache`. If `fastembed` or the model is unavailable, the search matches by words and says so in the answer. A search for guides that none is close to answers "No skill matches"; beside the answers of other packages a guide is named only when it fits well and the search has two words or more.
@@ -118,7 +118,7 @@ When `package-file` is mounted, file access also checks `<read_tool>` on `"packa
 
 `authorize(bound)` checks the normalized `bound.params` and explicitly supplied names in `bound.supplied` before any write starts. Raise `DispatchError` on refusal (with recovery calls written in `hint` so dispatch emits a consistent `next:` follow-up). Recheck mutable permissions in the transaction. The first argument of the action, `call`, is the object passed to `bound.invoke`.
 
-Verify your host implementation in tests with `mcp_dispatch.check.assert_host_contract(dispatch, make_host)` (checks visibility non-leakage across help/errors/skills, read partial failure, write batch preflight and outcome invariants) and `mcp_dispatch.check.check_skill_retrieval(dispatch)` (checks that every skill ranks #1 for its declared `answers:`).
+Verify your host implementation in tests with `mcp_dispatch.check.assert_host_contract(dispatch, make_host)` (checks visibility non-leakage across help/errors/skills, harmless read execution, read partial failure and write batch preflight for synchronous hosts) and `mcp_dispatch.check.check_skill_retrieval(dispatch)` (checks that every skill ranks #1 for its declared `answers:`).
 
 ## Serve or mount the tools
 
@@ -147,7 +147,7 @@ Pass a `MountOptions` instance to `d.mount_with(mcp, host=..., options=...)` or 
 - `write_batch`: `"atomic"` (default: preflight-all, stop on first write failure) or `"independent"` (isolate each write item).
 - `single_text` and `direct_call_result`: wire-response options for single-outcome text formatting and direct FastMCP calls.
 
-**Sync vs async host threading:** When the host factory and all `Host` callbacks (`visible`, `authorize`, `run`) are synchronous, MCP runs the whole batch on a single worker thread — keeping thread affinity for thread-bound database connections without blocking the event loop. When any host factory or callback is `async`, MCP awaits it directly on the event loop (avoiding nested thread-pool hops).
+**Sync vs async host threading:** When the host factory and all `Host` callbacks (`visible`, `authorize`, `run`) are synchronous, MCP runs the whole batch on a single worker thread — keeping thread affinity for thread-bound database connections without blocking the event loop. When all callbacks are `async`, MCP awaits them directly on the event loop without thread-pool hops. When a host mixes sync and `async` callbacks, `async` callbacks run on the event loop while sync callbacks are offloaded to worker threads (without single-thread affinity across callbacks).
 
 ### A local test server
 

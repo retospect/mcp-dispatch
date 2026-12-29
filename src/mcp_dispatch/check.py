@@ -252,20 +252,20 @@ def _take_calls(
     text: str,
     seen: set[str],
     errors: list[str] | None,
-) -> list[tuple[str, str, dict[str, Any]]]:
+) -> tuple[list[tuple[str, str, dict[str, Any]]], bool]:
     try:
         calls = list(registry.example_calls(text))
     except ValueError as exc:
         if errors is not None:
             errors.append(f"{where}: {exc}")
-        return []
+        return [], True
     added: list[tuple[str, str, dict[str, Any]]] = []
     for tool, arguments in calls:
         key = calltext.render(tool, arguments)
         if key not in seen:
             seen.add(key)
             added.append((where, tool, arguments))
-    return added
+    return added, bool(calls)
 
 
 def _collect_shown(
@@ -278,20 +278,18 @@ def _collect_shown(
         if package.search is not None:
             published.append(package.search)
         for action in published:
-            found.extend(
-                _take_calls(
-                    registry,
-                    _action_checks.location(action),
-                    action.doc.example,
-                    seen,
-                    errors,
-                )
+            where = _action_checks.location(action)
+            added, handled = _take_calls(
+                registry, where, action.doc.example, seen, errors
             )
+            found.extend(added)
+            if errors is not None and not handled and action.doc.example.strip():
+                errors.append(f"{where}: `Example:` contains no recognized call")
         if errors is not None and package.skills_dir is not None:
             errors.extend(_scanned(registry, package)[1])
     for skill in registry.skills.values():
         where = f"{skill.package}: skills/{skill.file.name}"
-        found.extend(_take_calls(registry, where, skill.text, seen, errors))
+        found.extend(_take_calls(registry, where, skill.text, seen, errors)[0])
     return found
 
 

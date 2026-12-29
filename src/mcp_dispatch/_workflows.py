@@ -120,7 +120,7 @@ class Workflows:
         for pkg in sorted(check.plugins(self.dispatch.registry), key=lambda p: p.name):
             reg_actions.extend(sorted(a.path for a in pkg.actions.values()))
             if pkg.search is not None:
-                reg_actions.append(f"{pkg.name}/search")
+                reg_actions.append(f"search:{pkg.name}")
         reg_skills = sorted(
             skill.name
             for skill in self.dispatch.registry.skills.values()
@@ -182,6 +182,8 @@ class Workflows:
         return True
 
     def _record_call(self, bound: Bound, outcome: Outcome) -> None:
+        if outcome.status not in ("read", "committed"):
+            return
         builtin_get = (
             f"{self.dispatch.registry.builtin_skills}/get"
             if self.dispatch.registry.builtin_skills
@@ -190,7 +192,7 @@ class Workflows:
         for one in (bound, *bound.others):
             action = one.action
             if action.search:
-                self.exercised_actions.add(f"{action.package}/search")
+                self.exercised_actions.add(f"search:{action.package}")
             else:
                 self.exercised_actions.add(action.path)
                 if (
