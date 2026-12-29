@@ -1130,7 +1130,8 @@ def test_an_async_host_runs_on_the_request_loop_and_stops_writes_on_cancellation
         "commit A",
         "start B",
     ]
-    assert threads == [owner] * 4
+    assert threads[0] != owner
+    assert threads[1:] == [owner] * 3
     assert result.isError
     first, second, last = result.structuredContent["items"]
     assert first["receipt"] == "R1"
@@ -1381,10 +1382,38 @@ def test_single_text_and_direct_call_result_content(dispatch):
     opts = MountOptions(single_text=True, direct_call_result="content")
     server = dispatch.server_with("ergonomics", options=opts)
 
+    # Single committed write WITH receipt preserves receipt in text; retry advice stays visible.
     (committed,) = results(server, ("create", {"path": "shelf/add", "title": "Dune"}))
     assert not committed.isError
-    assert committed.content[0].text == "added Dune"
+    assert "added Dune" in committed.content[0].text
+    assert "receipt=" in committed.content[0].text
     assert committed.structuredContent["items"][0]["receipt"] is not None
+
+    # Non-retryable single outcomes without receipt unwrap cleanly to plain text.
+    plain_fail_host = Host(
+        lambda t, p: True,
+        lambda b: None,
+        lambda b: Outcome("failed", "plain failure", error="Conflict", retry="none"),
+    )
+    plain_fail_server = dispatch.server_with(
+        "plain-fail", host=lambda ctx: plain_fail_host, options=opts
+    )
+    (plain_fail,) = results(
+        plain_fail_server, ("get", {"path": "shelf/show", "book": "b1"})
+    )
+    assert plain_fail.isError and plain_fail.content[0].text == "plain failure"
+
+    # Retryable failures keep their decision/retry line visible even with single_text=True.
+    retry_host = Host(
+        lambda t, p: True,
+        lambda b: None,
+        lambda b: Outcome("failed", "try again", error="Unavailable", retry="replay"),
+    )
+    retry_server = dispatch.server_with(
+        "retry", host=lambda ctx: retry_host, options=opts
+    )
+    (retried,) = results(retry_server, ("get", {"path": "shelf/show", "book": "b1"}))
+    assert "retry=replay" in retried.content[0].text
 
     # Multi-item batch keeps full decision envelope text even with single_text=True.
     (batch,) = results(
@@ -1775,3 +1804,456 @@ def test_mcp_bare_id_routing_respects_host_visibility():
     assert hidden.isError
     assert "secret" not in hidden.content[0].text.lower()
     assert hidden.structuredContent["items"][0]["error"] == "BadInput"
+
+
+def test_falsy_host_factory_does_not_fall_back_to_local_host(dispatch):
+    """A falsy callable host factory is honored rather than replaced by local_host."""
+
+    class FalsyFactory:
+        def __bool__(self) -> bool:
+            return False
+
+        def __call__(self, _ctx: Any) -> Host:
+            return Host(
+                lambda _t, _p: True,
+                lambda _b: (_ for _ in ()).throw(DispatchError("Forbidden", "denied")),
+                lambda _b: Outcome("committed", "unexpected", receipt="BAD"),
+            )
+
+    server = dispatch.server_with("falsy", host=FalsyFactory())
+    (reply,) = results(server, ("create", {"path": "shelf/add", "title": "Dune"}))
+    assert reply.isError
+    assert reply.structuredContent["items"][0]["error"] == "Forbidden"
+    assert reply.structuredContent["items"][0]["receipt"] is None
+
+
+def test_deadline_preserves_committed_receipts_and_batch_arity(dispatch):
+    """Deadline expiry preserves earlier receipts, marks interrupted/unstarted, and passes partial outcomes."""
+    from mcp.types import TextContent
+
+    async def run(bound: Bound) -> Outcome:
+        title = bound.params["title"]
+        if title == "B":
+            await anyio.sleep(0.3)
+        return Outcome("committed", f"saved {title}", receipt=f"R-{title}")
+
+    calls = [{"path": "shelf/add", "title": t} for t in ("A", "B", "C")]
+    factory = lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, run)  # noqa: E731
+
+    server = dispatch.server_with(
+        "dl-preserve", host=factory, options=MountOptions(deadline_s=0.05)
+    )
+    (reply,) = results(server, ("create", {"calls": calls}))
+    assert reply.isError
+    first, second, third = reply.structuredContent["items"]
+    assert (first["status"], first["receipt"]) == ("committed", "R-A")
+    assert (second["status"], second["error"], second["retry"]) == (
+        "unknown",
+        "DeadlineExceeded",
+        "reconcile",
+    )
+    assert third["status"] == "unstarted"
+
+    # 4-arg on_deadline receives partial outcomes with committed receipt intact.
+    seen_partial: list[list[Outcome]] = []
+
+    def on_dl_4(name: str, args: Any, ctx: Any, partial: list[Outcome]) -> Outcome:
+        seen_partial.append(list(partial))
+        return Outcome(
+            "unknown", "handoff-B", error="DeadlineExceeded", retry="reconcile"
+        )
+
+    s4 = dispatch.server_with(
+        "dl-4", host=factory, options=MountOptions(deadline_s=0.05, on_deadline=on_dl_4)
+    )
+    (r4,) = results(s4, ("create", {"calls": calls}))
+    assert len(seen_partial) == 1 and seen_partial[0][0].receipt == "R-A"
+    assert [i["status"] for i in r4.structuredContent["items"]] == [
+        "committed",
+        "unknown",
+        "unstarted",
+    ]
+    assert r4.structuredContent["items"][0]["receipt"] == "R-A"
+    assert r4.structuredContent["items"][1]["payload"] == "handoff-B"
+
+    # Keyword outcomes= handler and failing post-commit on_deadline both preserve R-A.
+    def on_dl_kw(name: str, args: Any, ctx: Any, *, outcomes: list[Outcome]) -> Outcome:
+        assert outcomes[0].receipt == "R-A"
+        raise RuntimeError("handoff boom")
+
+    skw = dispatch.server_with(
+        "dl-kw",
+        host=factory,
+        options=MountOptions(deadline_s=0.05, on_deadline=on_dl_kw),
+    )
+    (rkw,) = results(skw, ("create", {"calls": calls}))
+    assert rkw.structuredContent["items"][0]["receipt"] == "R-A"
+    assert rkw.structuredContent["items"][1]["error"] == "DeadlineExceeded"
+
+    # Legacy 3-arg CallToolResult callback cannot drop committed receipts.
+    s3 = dispatch.server_with(
+        "dl-3",
+        host=factory,
+        options=MountOptions(
+            deadline_s=0.05,
+            on_deadline=lambda n, a, c: CallToolResult(
+                content=[TextContent(type="text", text="dropped")], isError=False
+            ),
+        ),
+    )
+    (r3,) = results(s3, ("create", {"calls": calls}))
+    assert r3.structuredContent["items"][0]["receipt"] == "R-A"
+
+
+def test_max_concurrent_batches_holds_slot_for_abandoned_sync_worker(dispatch):
+    """Abandoning a timed-out sync worker keeps its limiter slot held until it exits."""
+    import time
+
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_run(bound: Bound) -> Outcome:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        started.set()
+        release.wait(timeout=1.0)
+        with lock:
+            active -= 1
+        return Outcome("read", "done")
+
+    opts = MountOptions(max_concurrent_batches=1, deadline_s=0.04)
+    server = dispatch.server_with(
+        "cap-hold",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, slow_run),
+        options=opts,
+    )
+
+    async def run_both() -> list[CallToolResult]:
+        async with create_connected_server_and_client_session(
+            server._mcp_server
+        ) as client:
+            r1 = await client.call_tool("get", {"path": "shelf/show", "book": "b1"})
+            assert started.is_set()
+            # Worker 1 is still running inside slow_run; second call must wait & time out.
+            t0 = time.monotonic()
+            r2 = await client.call_tool("get", {"path": "shelf/show", "book": "b2"})
+            elapsed = time.monotonic() - t0
+            assert elapsed >= 0.03
+            release.set()
+            await anyio.sleep(0.05)
+            # Once worker 1 finishes, slot is released and a third call succeeds cleanly.
+            r3 = await client.call_tool("get", {"path": "shelf/show", "book": "b3"})
+            return [r1, r2, r3]
+
+    r1, r2, r3 = anyio.run(run_both)
+    assert peak == 1
+    assert r1.structuredContent["items"][0]["error"] == "DeadlineExceeded"
+    assert r2.structuredContent["items"][0]["error"] == "DeadlineExceeded"
+    assert not r3.isError and r3.structuredContent["items"][0]["payload"] == "done"
+
+
+def test_deadline_covers_queue_wait_and_blocking_sync_factory(dispatch):
+    """Absolute deadline covers blocking sync factory without stalling the event loop."""
+    import time
+
+    release = threading.Event()
+
+    def slow_factory(_ctx: Any) -> Host:
+        release.wait(timeout=1.0)
+        return Host(
+            lambda _t, _p: True, lambda _b: None, lambda _b: Outcome("read", "ok")
+        )
+
+    server = dispatch.server_with(
+        "slow-fac", host=slow_factory, options=MountOptions(deadline_s=0.05)
+    )
+    t0 = time.monotonic()
+    (reply,) = results(server, ("get", {"path": "shelf/show", "book": "b1"}))
+    elapsed = time.monotonic() - t0
+    release.set()
+    assert elapsed < 0.3
+    assert reply.isError
+    assert reply.structuredContent["items"][0]["error"] == "DeadlineExceeded"
+
+
+def test_async_visible_callback_scopes_discovery_and_calls(dispatch):
+    """Async visible callbacks are awaited cleanly and enforce strict bool True."""
+
+    async def visible(tool: str, path: str) -> Any:
+        await anyio.sleep(0)
+        if tool == "destroy":
+            return "truthy-not-bool"
+        return tool != "create" and path != "shelf/add"
+
+    async def async_factory(_ctx: Any) -> Host:
+        return Host(visible, lambda _b: None, lambda _b: Outcome("read", "ok"))
+
+    server = dispatch.server_with("async-vis", host=async_factory)
+    names = [t.name for t in listed(server)]
+    assert "get" in names and "create" not in names and "destroy" not in names
+    ok, hidden = results(
+        server,
+        ("get", {"path": "shelf/show", "book": "b1"}),
+        ("destroy", {"path": "shelf/remove", "book": "b1"}),
+    )
+    assert not ok.isError and ok.structuredContent["items"][0]["payload"] == "ok"
+    assert hidden.isError and hidden.content[0].text == "Unknown tool: destroy"
+
+
+def test_fully_sync_host_keeps_all_callbacks_on_one_worker_thread(dispatch):
+    """Fully sync hosts execute factory, visible, authorize, and run on one worker thread."""
+    owner = threading.get_ident()
+    seen: list[tuple[str, int]] = []
+
+    def factory(_ctx: Any) -> Host:
+        seen.append(("factory", threading.get_ident()))
+
+        def vis(_t: str, _p: str) -> bool:
+            seen.append(("visible", threading.get_ident()))
+            return True
+
+        def auth(_b: Bound) -> None:
+            seen.append(("authorize", threading.get_ident()))
+
+        def run(_b: Bound) -> Outcome:
+            seen.append(("run", threading.get_ident()))
+            return Outcome("read", "ok")
+
+        return Host(vis, auth, run)
+
+    server = dispatch.server_with("sync-affinity", host=factory)
+    (reply,) = results(server, ("get", {"path": "shelf/show", "book": "b1"}))
+    assert not reply.isError
+    thread_ids = {tid for _, tid in seen}
+    assert len(thread_ids) == 1 and owner not in thread_ids
+    assert {step for step, _ in seen} == {"factory", "visible", "authorize", "run"}
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_mcp_batch_reads_share_one_get_scope_and_skip_none_foci(is_async):
+    """Multi-item MCP read batches share one GetScope.visited and skip None IDs in foci."""
+    from mcp_dispatch.registry import current_get
+
+    foci_seen: list[frozenset[str]] = []
+
+    class Notes(Plugin):
+        """Notes with shared GetScope."""
+
+        @action(GET)
+        def show(self, call: Any, *, id: str | None = None) -> str:
+            """Read a note.
+
+            Args:
+                id: Optional note id, e.g. "n1".
+            """
+            scope = current_get()
+            assert scope is not None
+            foci_seen.append(scope.foci)
+            already = id in scope.visited
+            if id is not None:
+                scope.visited.add(id)
+            return f"{id}:seen={already}"
+
+    d = Dispatch(skill_search="words")
+    d.add("notes", Notes)
+
+    if is_async:
+
+        async def run(b: Bound) -> Outcome:
+            return Outcome("read", b.invoke(None))
+
+        factory: Any = lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, run)  # noqa: E731
+    else:
+        factory = lambda _ctx: Host(  # noqa: E731
+            lambda _t, _p: True,
+            lambda _b: None,
+            lambda b: Outcome("read", b.invoke(None)),
+        )
+
+    server = d.server_with("scope-batch", host=factory)
+    (reply,) = results(
+        server,
+        (
+            "get",
+            {
+                "calls": [
+                    {"path": "notes/show", "id": "n1"},
+                    {"path": "notes/show", "id": "n1"},
+                    {"path": "notes/show"},
+                ]
+            },
+        ),
+    )
+    assert not reply.isError
+    payloads = [i["payload"] for i in reply.structuredContent["items"]]
+    assert payloads == ["n1:seen=False", "n1:seen=True", "None:seen=False"]
+    assert foci_seen == [frozenset({"n1"})] * 3
+
+
+def test_cancellation_stops_independent_writes_without_matching_error_name(dispatch):
+    """Ordinary Cancelled errors do not truncate batches, while real cancellation halts independent writes."""
+
+    # 1. Ordinary Outcome("failed", error="Cancelled") under a generous deadline does not truncate.
+    def ordinary_cancel(bound: Bound) -> Outcome:
+        if bound.params["title"] == "B":
+            return Outcome("failed", "user declined", error="Cancelled", retry="none")
+        return Outcome("committed", f"ok {bound.params['title']}", receipt="R1")
+
+    calls = [{"path": "shelf/add", "title": t} for t in ("A", "B", "C")]
+    s1 = dispatch.server_with(
+        "ord-cancel",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, ordinary_cancel),
+        options=MountOptions(write_batch="independent", deadline_s=2.0),
+    )
+    (r1,) = results(s1, ("create", {"calls": calls}))
+    assert [i["status"] for i in r1.structuredContent["items"]] == [
+        "committed",
+        "failed",
+        "committed",
+    ]
+
+    # 2. Genuine cancellation exception stops remaining writes even under write_batch="independent".
+    async def real_cancel(bound: Bound) -> Outcome:
+        if bound.params["title"] == "B":
+            raise anyio.get_cancelled_exc_class()()
+        return Outcome("committed", f"ok {bound.params['title']}", receipt="R1")
+
+    s2 = dispatch.server_with(
+        "real-cancel",
+        host=lambda _ctx: Host(lambda _t, _p: True, lambda _b: None, real_cancel),
+        options=MountOptions(write_batch="independent"),
+    )
+    (r2,) = results(s2, ("create", {"calls": calls}))
+    assert [i["status"] for i in r2.structuredContent["items"]] == [
+        "committed",
+        "unknown",
+        "unstarted",
+    ]
+
+
+def test_hidden_tool_is_refused_before_resolving_aliases():
+    """Calling a hidden tool returns Unknown tool without running package resolve_alias."""
+    called: list[str] = []
+
+    class Aliased(Plugin):
+        """Plugin tracking resolve_alias calls."""
+
+        def resolve_alias(self, alias: str) -> list[str]:
+            called.append(alias)
+            return ["item1"]
+
+        @action(CREATE)
+        def add(self, call: Any, *, id: str) -> str:
+            """Add an item.
+
+            Args:
+                id: Target id, e.g. "item1".
+            """
+            return f"added:{id}"
+
+    d = Dispatch(skill_search="words")
+    d.add("aliased", Aliased)
+    host = Host(
+        visible=lambda tool, _path: tool != "create",
+        authorize=lambda _b: None,
+        run=lambda b: Outcome("committed", b.invoke(None), receipt="R1"),
+    )
+    server = d.server_with("no-alias", host=lambda _ctx: host)
+    (reply,) = results(server, ("create", {"path": "aliased/add", "id": "@group"}))
+    assert reply.isError and reply.content[0].text == "Unknown tool: create"
+    assert called == []
+
+
+def test_response_sanitizes_surrogates_validates_content_and_preserves_commit_on_wrap_error(
+    dispatch,
+):
+    """Lone surrogates and invalid content blocks are handled safely and wrap_call errors preserve receipts."""
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class BadContentOutcome(Outcome):
+        content: tuple[Any, ...] = ()
+
+    host = Host(
+        lambda _t, _p: True,
+        lambda _b: None,
+        lambda _b: BadContentOutcome(
+            "committed", "bad\ud800text", receipt="R-SURR", content=("not-a-block",)
+        ),
+    )
+
+    async def failing_wrap(name: str, args: Any, ctx: Any, call_next: Any) -> Any:
+        await call_next()
+        raise RuntimeError("post-commit logging crash")
+
+    server = dispatch.server_with(
+        "resilient",
+        host=lambda _ctx: host,
+        options=MountOptions(wrap_call=failing_wrap),
+    )
+    (reply,) = results(server, ("create", {"path": "shelf/add", "title": "Dune"}))
+    assert not reply.isError
+    assert reply.structuredContent["items"][0]["receipt"] == "R-SURR"
+    assert len(reply.content) == 1
+    assert reply.model_dump_json()
+
+
+def test_independent_write_batch_updates_tool_descriptions(dispatch):
+    """Independent write_batch rewrites write tool descriptions to avoid atomic stop wording."""
+    atomic_tools = {t.name: t for t in listed(dispatch.server_with("a"))}
+    indep_tools = {
+        t.name: t
+        for t in listed(
+            dispatch.server_with("i", options=MountOptions(write_batch="independent"))
+        )
+    }
+    assert "stops later writes" in str(atomic_tools["create"].description)
+    assert "stops later writes" not in str(indep_tools["create"].description)
+    assert "each runs on its own" in str(indep_tools["create"].description)
+
+
+def test_register_accepts_legacy_example_path_and_open_world_kwargs(dispatch):
+    """mcp_tools.register preserves backwards-compatible example_path/open_world kwargs."""
+    from mcp_dispatch import mcp_tools
+
+    mcp = FastMCP("legacy")
+    mcp_tools.register(
+        mcp,
+        dispatch.registry,
+        lambda _ctx: local_host(lambda: nullcontext(None)),
+        example_path="shelf/show",
+        open_world=True,
+    )
+    tools = {t.name: t for t in listed(mcp)}
+    assert "shelf/show" in tools["get"].inputSchema["properties"]["path"]["description"]
+    assert tools["get"].annotations.openWorldHint is True
+
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        mcp_tools.register(
+            FastMCP("bad"),
+            dispatch.registry,
+            lambda _ctx: local_host(lambda: nullcontext(None)),
+            bogus=True,  # type: ignore[call-arg]
+        )
+
+
+def test_discovery_degrades_gracefully_with_native_tools_on_host_failure(dispatch):
+    """A failing dispatch host during discovery preserves native FastMCP tools."""
+    server = FastMCP("mixed")
+
+    @server.tool()
+    def ping() -> str:
+        """Native health tool."""
+        return "pong"
+
+    def broken(_ctx: Any) -> Host:
+        raise RuntimeError("auth backend offline")
+
+    dispatch.mount(server, broken)
+    tools = listed(server)
+    assert [t.name for t in tools] == ["ping"]

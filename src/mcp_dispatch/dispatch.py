@@ -42,12 +42,10 @@ class RegistryOptions(PluginOptions, total=False):
     skill_search: Literal["meaning", "words"]
 
 
-def _check_keywords(
-    function: str, keys: Sequence[str], accepted: frozenset[str]
-) -> None:
+def _check_keywords(fn: str, keys: Sequence[str], ok: frozenset[str]) -> None:
     for key in keys:
-        if key not in accepted:
-            raise TypeError(f"{function}() got an unexpected keyword argument {key!r}")
+        if key not in ok:
+            raise TypeError(f"{fn}() got an unexpected keyword argument {key!r}")
 
 
 class Dispatch:
@@ -122,9 +120,10 @@ class Dispatch:
         from mcp_dispatch import mcp_tools
 
         sizes = {"initial message": len("\n\n".join(self._initial))}
-        for tool in mcp_tools.listed(self.registry):
-            schema = json.dumps(mcp_tools.schema(tool), ensure_ascii=False)
-            sizes[tool.name] = len(tool.description) + len(schema)
+        for t in mcp_tools.listed(self.registry):
+            sizes[t.name] = len(t.description) + len(
+                json.dumps(mcp_tools.schema(t), ensure_ascii=False)
+            )
         return sizes
 
     def execute(
@@ -185,8 +184,8 @@ class Dispatch:
         from mcp.server.fastmcp import FastMCP
 
         mcp = FastMCP(name, instructions=self.initial_message or None, **fastmcp)
-        factory = host or (lambda _ctx: local_host(lambda: nullcontext(None)))
-        self.mount_with(mcp, factory, options)
+        default = lambda _c: local_host(lambda: nullcontext(None))  # noqa: E731
+        self.mount_with(mcp, default if host is None else host, options)
         return mcp
 
 
