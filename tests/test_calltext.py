@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import math
+import random
+from typing import Any
+
 import pytest
 
 import mcp_dispatch
-from mcp_dispatch import calltext
+from mcp_dispatch import calltext, lenient
 from mcp_dispatch.calltext import Found, find, parse, render
 
 CALLS = [
@@ -277,3 +282,246 @@ def test_render_writes_a_nan_it_was_given_and_parse_refuses_it() -> None:
     assert shown == 'search {"q": "x", "n": NaN}'
     with pytest.raises(ValueError, match="NaN is not a JSON value"):
         parse(shown)
+
+
+def test_calltext_rejects_deeply_nested_json_without_recursion_error() -> None:
+    """Deeply nested JSON objects raise ValueError and are skipped by skip_broken."""
+    deep = "get " + '{"a":' * 10_000 + "1" + "}" * 10_000
+    with pytest.raises(ValueError, match="nesting is too deep"):
+        parse(deep)
+    assert list(find(deep + ' get {"path": "a/b"}', skip_broken=True)) == [
+        Found("get", {"path": "a/b"}, len(deep) + 1, len(deep) + 20)
+    ]
+
+
+# --- lenient hardening regressions --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"x": NaN}',
+        '{"x": Infinity}',
+        '{"x": -Infinity}',
+        "{x: NaN}",
+        "{x: Infinity}",
+        "[1, -Infinity]",
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "1e500",
+        "[1e500]",
+        "{a: 1e500}",
+    ],
+)
+def test_lenient_rejects_non_finite_constants_and_overflow(text: str) -> None:
+    """NaN, Infinity, -Infinity and float overflow raise ValueError, never non-finite floats."""
+    with pytest.raises(ValueError) as caught:
+        lenient.loads(text)
+    assert type(caught.value) is ValueError
+    assert "at character" in str(caught.value)
+    # Quoted names remain ordinary JSON strings.
+    assert lenient.loads('{"x": "NaN", "y": "-Infinity"}') == (
+        {"x": "NaN", "y": "-Infinity"},
+        (),
+    )
+
+
+@pytest.mark.parametrize("text", ["[01]", "01", "[-00]", "{a: 01}"])
+def test_lenient_leading_zero_numbers_raise_clean_parse_error(text: str) -> None:
+    """Leading-zero numbers raise lenient ValueError, never raw JSONDecodeError."""
+    with pytest.raises(ValueError, match=r"invalid number .* at character") as caught:
+        lenient.loads(text)
+    assert not isinstance(caught.value, json.JSONDecodeError)
+
+
+def test_lenient_decodes_utf16_surrogate_pairs_in_repaired_strings() -> None:
+    """Valid UTF-16 surrogate pairs in repaired strings decode to valid Unicode."""
+    value, repairs = lenient.loads(r"['\uD83D\uDE00', '\uD83D\uDE80']")
+    assert value == ["😀", "🚀"]
+    assert repairs == ("single quotes",)
+    assert value[0].encode("utf-8") == "😀".encode()
+    # High surrogate followed by non-surrogate or end-of-string does not crash.
+    lone, _ = lenient.loads(r"['\uD83D\u0041', '\uD83D']")
+    assert lone == ["\ud83dA", "\ud83d"]
+    # Invalid \u escape fails cleanly.
+    with pytest.raises(ValueError, match=r"\\u escape needs four hex digits"):
+        lenient.loads(r"['\u12']")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[" * 10_000 + "]" * 10_000,
+        "[" * 200,
+        '{"a":' * 10_000 + "1" + "}" * 10_000,
+        '{"a":' * 200,
+    ],
+)
+def test_lenient_rejects_deep_nesting_without_recursion_error(text: str) -> None:
+    """Deep nesting raises a bounded ValueError rather than RecursionError."""
+    with pytest.raises(ValueError, match="nesting is too deep at character") as caught:
+        lenient.loads(text)
+    assert type(caught.value) is ValueError
+
+
+def test_lenient_handles_trailing_comma_at_eof_and_unquoted_date_rejection() -> None:
+    """Trailing commas at EOF report both repairs and digit-prefixed tokens fail cleanly."""
+    assert lenient.loads("[1, ") == (
+        [1],
+        ("a trailing comma", "missing closing `]`"),
+    )
+    assert lenient.loads("{a: 1, ") == (
+        {"a": 1},
+        ("unquoted key `a`", "a trailing comma", "missing closing `}`"),
+    )
+    with pytest.raises(ValueError, match="at character") as caught:
+        lenient.loads("{id: 2026-01-01}")
+    assert type(caught.value) is ValueError
+
+
+# --- deterministic seeded property & fuzz suites ------------------------------
+
+
+def _rand_json(rng: random.Random, depth: int = 0) -> Any:
+    if depth >= 3:
+        kind = rng.randint(0, 4)
+    else:
+        kind = rng.randint(0, 6)
+    if kind == 0:
+        return None
+    if kind == 1:
+        return rng.choice((True, False))
+    if kind == 2:
+        return rng.randint(-10_000, 10_000)
+    if kind == 3:
+        return round(rng.uniform(-1000.0, 1000.0), 4)
+    if kind == 4:
+        chars = "ab12 \"'\\/\n\t{}[]é界😀"
+        return "".join(rng.choice(chars) for _ in range(rng.randint(0, 10)))
+    if kind == 5:
+        return [_rand_json(rng, depth + 1) for _ in range(rng.randint(0, 4))]
+    return {f"k{i}": _rand_json(rng, depth + 1) for i in range(rng.randint(0, 4))}
+
+
+def _all_finite(value: Any) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, list):
+        return all(_all_finite(item) for item in value)
+    if isinstance(value, dict):
+        return all(_all_finite(v) for v in value.values())
+    return True
+
+
+def test_seeded_valid_json_parses_without_repairs_in_lenient() -> None:
+    """Deterministic property test: every valid JSON value parses cleanly with no repairs."""
+    rng = random.Random(20261231)
+    for _ in range(250):
+        value = _rand_json(rng)
+        for ensure_ascii in (False, True):
+            raw = json.dumps(value, ensure_ascii=ensure_ascii)
+            parsed, repairs = lenient.loads(raw)
+            assert parsed == value
+            assert repairs == ()
+
+
+def test_seeded_malformed_inputs_never_crash_lenient() -> None:
+    """Deterministic fuzz test: mutated inputs never leak JSONDecodeError or RecursionError."""
+    rng = random.Random(20270101)
+    tokens = [
+        "{",
+        "}",
+        "[",
+        "]",
+        ":",
+        "=",
+        ",",
+        '"',
+        "'",
+        " ",
+        "\n",
+        "\r",
+        "\t",
+        "\x00",
+        "a",
+        "key",
+        "0",
+        "01",
+        "-00",
+        "1e500",
+        "True",
+        "False",
+        "None",
+        "true",
+        "null",
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        r"\n",
+        r"\x",
+        r"\uD83D\uDE00",
+        r"\u12",
+        "\\",
+    ]
+    for _ in range(400):
+        sample = "".join(rng.choice(tokens) for _ in range(rng.randint(0, 30)))
+        try:
+            value, repairs = lenient.loads(sample)
+        except ValueError as exc:
+            assert type(exc) is ValueError, type(exc)
+            assert "at character" in str(exc)
+        else:
+            assert isinstance(repairs, tuple)
+            assert _all_finite(value)
+
+
+def test_seeded_calltext_roundtrip_and_fuzz() -> None:
+    """Deterministic property & fuzz test for calltext.render, parse and find."""
+    rng = random.Random(20270102)
+    tools = ("get", "create", "destroy", "share", "search")
+    for _ in range(150):
+        count = rng.randint(1, 3)
+        expected: list[tuple[str, dict[str, Any]]] = []
+        chunks: list[str] = []
+        for _ in range(count):
+            tool = rng.choice(tools)
+            args = {f"p{i}": _rand_json(rng, depth=1) for i in range(rng.randint(0, 4))}
+            rendered = render(tool, args)
+            assert parse(rendered, tools) == (tool, args)
+            expected.append((tool, args))
+            chunks.append(rng.choice(("See ", "Zürich ☕ ", "\n```\n", "(")))
+            chunks.append(rendered)
+            chunks.append(rng.choice((".", "\n```\n", ") ", "\n")))
+        text = "".join(chunks)
+        found = list(find(text, tools))
+        assert [(f.tool, f.arguments) for f in found] == expected
+        assert [text[f.start : f.end] for f in found] == [
+            render(t, a) for t, a in expected
+        ]
+    # Fuzz find(skip_broken=True) and parse on noisy strings.
+    noise = [
+        "get ",
+        "search ",
+        "forget ",
+        "{",
+        "}",
+        '"a":',
+        "NaN",
+        "Infinity",
+        "1,",
+        "\\n",
+        "\n",
+        "x ",
+        "[]",
+    ]
+    for _ in range(200):
+        raw = "".join(rng.choice(noise) for _ in range(rng.randint(0, 35)))
+        for hit in find(raw, tools, skip_broken=True):
+            assert parse(raw[hit.start : hit.end], tools) == (hit.tool, hit.arguments)
+        try:
+            tool, args = parse(raw, tools)
+        except ValueError as exc:
+            assert type(exc) is ValueError
+        else:
+            assert tool in tools and isinstance(args, dict)
