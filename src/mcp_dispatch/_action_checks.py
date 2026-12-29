@@ -5,8 +5,8 @@ from __future__ import annotations
 import inspect
 import json
 import re
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from mcp_dispatch._execution import Host, Outcome
@@ -228,14 +228,11 @@ def check_skill_retrieval(
 type HostFactory = Callable[[], Host | AbstractContextManager[Host]]
 
 
-@contextmanager
-def _enter_host(make_host: HostFactory) -> Iterator[Host]:
+def _enter_host(make_host: HostFactory) -> AbstractContextManager[Host]:
     made = make_host()
     if hasattr(made, "__enter__") and hasattr(made, "__exit__"):
-        with made as entered:
-            yield entered
-    else:
-        yield made
+        return made
+    return nullcontext(made)
 
 
 def _check_deny_all(dispatch: Dispatch) -> list[str]:
@@ -254,12 +251,11 @@ def _check_deny_all(dispatch: Dispatch) -> list[str]:
     if len(res) != 1 or res[0].status != "refused":
         return [*out, "deny-all host did not refuse root help call"]
     payload = str(res[0].payload or "")
-    out.extend(
-        f"deny-all refusal leaked package {name!r}"
-        for name in sorted(dispatch.registry.packages)
-        if name != dispatch.registry.builtin_skills
-        and re.search(rf"\b{re.escape(name)}/", payload)
-    )
+    for name in sorted(dispatch.registry.packages):
+        if name != dispatch.registry.builtin_skills and re.search(
+            rf"\b{re.escape(name)}/", payload
+        ):
+            out.append(f"deny-all refusal leaked package {name!r}")
     return out
 
 
@@ -268,11 +264,7 @@ def _check_hidden_searchers(
 ) -> list[str]:
     visible = view.searchers()
     visible_pkgs = {a.package for a in visible}
-    hidden = [
-        pkg.search
-        for pkg in sorted_by_name(dispatch.registry.packages)
-        if pkg.search is not None and pkg.name not in visible_pkgs
-    ]
+    hidden = [a for a in dispatch.registry.searchers() if a.package not in visible_pkgs]
     if not hidden:
         return []
     out: list[str] = []
@@ -339,17 +331,21 @@ def _sample_call(view: Registry, *, writes: bool) -> tuple[str, dict[str, Any]] 
         for safe in ("skill/list", "package-file/get"):
             if safe in visible:
                 return view.read_tool, {PATH_KEY: safe}
-    for pkg in sorted_by_name(view.packages):
-        for action in sorted_by_name(pkg.actions):
-            tool = view.tools.get(action.tool)
-            if not tool or tool.writes != writes:
-                continue
-            try:
-                found = list(view.example_calls(action.doc.example))
-            except ValueError:
-                continue
-            if len(found) == 1 and found[0][0] == action.tool:
-                return found[0]
+    candidates = [
+        a
+        for pkg in sorted_by_name(view.packages)
+        for a in sorted_by_name(pkg.actions)
+        if (t := view.tools.get(a.tool)) is not None and t.writes == writes
+    ]
+    if not writes:
+        candidates.extend(view.searchers())
+    for action in candidates:
+        try:
+            found = list(view.example_calls(action.doc.example))
+        except ValueError:
+            continue
+        if len(found) == 1 and found[0][0] == action.tool:
+            return found[0]
     return None
 
 
@@ -368,14 +364,13 @@ def _check_harmless_read(
         res = dispatch.execute(
             rtool, rargs, host=Host(host.visible, host.authorize, spy_run)
         )
-    path = rargs.get(PATH_KEY)
+    label = rargs.get(PATH_KEY) or rtool
     if not entered:
-        return [f"harmless read {path!r} never reached host.run"]
+        return [f"harmless read {label!r} never reached host.run"]
     if len(res) != 1 or res[0].status != "read":
-        status = res[0].status if res else "empty"
-        err = res[0].error if res else None
+        s, e = (res[0].status, res[0].error) if res else ("empty", None)
         return [
-            f"harmless read {path!r} did not complete as read in host.run ({status}/{err})"
+            f"harmless read {label!r} did not complete as read in host.run ({s}/{e})"
         ]
     return []
 
@@ -399,8 +394,10 @@ def _check_execution(dispatch: Dispatch, make_host: HostFactory) -> list[str]:
                 out.append(
                     "read batch partial-failure violated: expected [read, refused]"
                 )
-        read_sample = _sample_call(view, writes=False)
-        write_sample = _sample_call(view, writes=True)
+        read_sample, write_sample = (
+            _sample_call(view, writes=False),
+            _sample_call(view, writes=True),
+        )
     if read_sample is not None:
         out.extend(_check_harmless_read(dispatch, make_host, read_sample))
     if write_sample is not None:
@@ -412,28 +409,26 @@ def _check_execution(dispatch: Dispatch, make_host: HostFactory) -> list[str]:
                 or batch[0].status not in ("unstarted", "refused")
                 or batch[1].status != "refused"
             ):
-                out.append(
-                    f"write batch preflight on {wtool} did not hold writes on invalid batch item"
-                )
+                out.append(f"write batch preflight on {wtool} did not hold writes")
     return out
 
 
-def assert_host_contract(dispatch: Dispatch, make_host: HostFactory) -> None:
-    """Assert host visibility, read execution, and batch preflight invariants.
+def _is_async(fn: object) -> bool:
+    return inspect.iscoroutinefunction(fn) or (
+        not isinstance(fn, type) and inspect.iscoroutinefunction(type(fn).__call__)
+    )
 
-    ``make_host`` is a zero-argument callable returning a fresh :class:`Host`
-    or a context manager yielding one. Raises :class:`AssertionError` listing
-    every contract violation found.
-    """
+
+def assert_host_contract(dispatch: Dispatch, make_host: HostFactory) -> None:
+    """Assert host visibility, read execution, and batch preflight invariants."""
     _ = dispatch.registry.packages
     problems: list[str] = _check_deny_all(dispatch)
     with _enter_host(make_host) as host:
-        if not isinstance(host, Host):
+        if not isinstance(host, Host) or not all(
+            callable(fn) for fn in (host.visible, host.authorize, host.run)
+        ):
             raise AssertionError("make_host must supply a Host with callable hooks")
-        hooks = (host.visible, host.authorize, host.run)
-        if not all(callable(fn) for fn in hooks):
-            raise AssertionError("make_host must supply a Host with callable hooks")
-        if any(inspect.iscoroutinefunction(fn) for fn in hooks):
+        if any(_is_async(fn) for fn in (host.visible, host.authorize, host.run)):
             raise AssertionError(
                 "assert_host_contract requires synchronous Host callbacks"
             )

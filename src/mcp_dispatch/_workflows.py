@@ -194,7 +194,7 @@ class Workflows:
         self.started.update(planned)
         return True
 
-    def _record_call(self, bound: Bound, outcome: Outcome) -> None:
+    def _record_call(self, executed: tuple[Bound, ...], outcome: Outcome) -> None:
         if outcome.status not in ("read", "committed"):
             return
         builtin_get = (
@@ -202,7 +202,7 @@ class Workflows:
             if self.dispatch.registry.builtin_skills
             else None
         )
-        for one in (bound, *bound.others):
+        for one in executed:
             action = one.action
             if action.search:
                 self.exercised_actions.add(f"search:{action.package}")

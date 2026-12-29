@@ -354,6 +354,92 @@ def test_workflow_coverage_excludes_refused_unknown_and_separates_search_action(
     assert "dual/write" not in plugin.exercised_actions
 
 
+def test_workflow_coverage_uses_post_normalization_and_per_provider_search_results(
+    selection, monkeypatch
+):
+    """Mismatched write outcomes and failing combined-search providers are not credited."""
+    from mcp_dispatch import CREATE, Host, Outcome, Plugin, action, searches
+
+    class BadSearch(Plugin):
+        """Failing search provider."""
+
+        @searches(kinds=["bad"])
+        def find(self, call, *, q: str) -> str:
+            """Fail on search.
+
+            Args:
+                q: Word, e.g. "x".
+
+            Returns:
+                Never returns.
+
+            Example:
+                search {"q": "x", "t": "bad"}
+            """
+            raise RuntimeError("provider down")
+
+    class GoodSearch(Plugin):
+        """Working search provider and write action."""
+
+        @searches(kinds=["good"])
+        def find(self, call, *, q: str) -> str:
+            """Find good items.
+
+            Args:
+                q: Word, e.g. "x".
+
+            Returns:
+                Matches.
+
+            Example:
+                search {"q": "x", "t": "good"}
+            """
+            return f"hit:{q}"
+
+        @action(CREATE)
+        def put(self, call, *, v: str) -> str:
+            """Write a value.
+
+            Args:
+                v: Value, e.g. "a".
+
+            Returns:
+                Written value.
+
+            Example:
+                create {"path": "good/put", "v": "a"}
+            """
+            return v
+
+    combo = Dispatch(skill_search="words", builtin_skills=False)
+    combo.add("bad", BadSearch)
+    combo.add("good", GoodSearch)
+
+    @contextmanager
+    def make_combo():
+        def run(bound):
+            if bound.tool.writes:
+                # Invalid status for a write; _execution normalizes to unknown/reconcile
+                return Outcome("read", "wrong-status")
+            return Outcome("read", bound.invoke(None))
+
+        yield Host(lambda _t, _p: True, lambda _b: None, run), None
+
+    def run_combo(send, _state):
+        (searched,) = send("search", {"q": "x"})
+        (written,) = send("create", {"path": "good/put", "v": "a"})
+        assert searched.status == "read" and written.status == "unknown"
+
+    monkeypatch.setattr(fixture, "dispatch", combo)
+    monkeypatch.setattr(fixture, "scenarios", ({KEY: run_combo}, make_combo))
+    plugin = plan(selection, assigned=False)
+    plugin.pytest_sessionfinish()
+    assert not plugin.problems
+    assert "search:good" in plugin.exercised_actions
+    assert "search:bad" not in plugin.exercised_actions
+    assert "good/put" not in plugin.exercised_actions
+
+
 @pytest.mark.parametrize(
     "change", ["none", "missing", "extra", "renamed", "wrong-target", "wrong-class"]
 )
