@@ -4,11 +4,14 @@ import os
 import re
 import stat
 import subprocess
+import tomllib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from types import MappingProxyType
+
+from packaging.utils import canonicalize_name
 
 from ._records import Breach
 
@@ -238,10 +241,83 @@ def snapshot(root: Path, revision: str | None = None) -> Snapshot:
     return Snapshot(MappingProxyType(files), tracked, None, tuple(issues))
 
 
-def release(root: Path) -> tuple[str, str] | None:
-    """Choose the highest ancestral release strictly before this candidate."""
-    if not _worktree(root) or not (head := _revision(root, "HEAD")):
+def _identity(data: bytes) -> tuple[str, str] | None:
+    """Only unambiguous static metadata can establish a release owner."""
+    try:
+        project = tomllib.loads(data.decode())["project"]
+        name, version = project["name"], project["version"]
+        dynamic = project.get("dynamic", [])
+        if not isinstance(dynamic, list) or {"name", "version"}.intersection(dynamic):
+            return None
+        if (
+            isinstance(name, str)
+            and isinstance(version, str)
+            and _RELEASE.fullmatch("v" + version)
+        ):
+            return canonicalize_name(name, validate=True), version
+    except (ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _projects(root: Path, commit: str) -> dict[str, tuple[str, str]]:
+    """Inspect project metadata throughout the tagged tree, including moved packages."""
+    entries = git(root, "ls-tree", "-rz", "--full-tree", commit)
+    blobs = {}
+    for entry in entries.split(b"\0")[:-1]:
+        meta, raw = entry.split(b"\t", 1)
+        if raw.split(b"/")[-1] != b"pyproject.toml":
+            continue
+        mode, _, oid = meta.split()
+        if mode not in (b"100644", b"100755"):
+            return {}
+        blobs[os.fsdecode(raw)] = oid
+    if not blobs:
+        return {}
+    projects = {}
+    for path, data in _blob_batch(root, blobs).items():
+        project = _identity(data)
+        if project is None:
+            return {}
+        projects[path] = project
+    return projects
+
+
+@dataclass(frozen=True)
+class ReleaseHistory:
+    """Record the selected ancestor and any higher tags excluded from that choice."""
+
+    previous: tuple[str, str] | None = None
+    excluded: tuple[tuple[str, str, str], ...] = ()
+    uncertain: tuple[str, str] | None = None
+
+
+def _candidate(root: Path, head: str, current: Snapshot) -> tuple[str, str] | None:
+    prefix = os.fsdecode(git(root, "rev-parse", "--show-prefix")).removesuffix("\n")
+    path = prefix + "pyproject.toml"
+    project = _identity(current.files.get("pyproject.toml", b""))
+    committed = _projects(root, head).get(path)
+    if project and committed and project[0] == committed[0]:
+        return path, project[0]
+    return None
+
+
+def _owner(
+    projects: Mapping[str, tuple[str, str]], candidate: tuple[str, str], version: str
+) -> str | None:
+    """Require one owner and a stable location before setting aside another tag."""
+    path, name = candidate
+    if "pyproject.toml" not in projects:
         return None
+    if path in projects and projects[path][0] != name:
+        return None
+    if any(p != path and pkg == name for p, (pkg, _) in projects.items()):
+        return None
+    owners = [pkg for pkg, number in projects.values() if number == version]
+    return owners[0] if len(owners) == 1 else None
+
+
+def _tags(root: Path, head: str) -> list[str]:
     refs = git(
         root,
         "for-each-ref",
@@ -250,12 +326,31 @@ def release(root: Path) -> tuple[str, str] | None:
         "refs/tags/v*",
     )
     tags = [s for s in os.fsdecode(refs).split("\n") if _RELEASE.fullmatch(s)]
-    for tag in sorted(
-        tags, key=lambda s: tuple(map(int, s[1:].split("."))), reverse=True
-    ):
+    return sorted(tags, key=lambda s: tuple(map(int, s[1:].split("."))), reverse=True)
+
+
+def release(root: Path, current: Snapshot | None = None) -> ReleaseHistory:
+    """Keep ambiguous tags for the usual checks, including unreadable history."""
+    if not _worktree(root) or not (head := _revision(root, "HEAD")):
+        return ReleaseHistory()
+    tags = _tags(root, head)
+    if not tags:
+        return ReleaseHistory()
+    current = current or snapshot(root)
+    candidate = _candidate(root, head, current)
+    excluded = []
+    for tag in tags:
         commit = _revision(root, "refs/tags/" + tag)
         if not commit:
             raise RuntimeError(f"Git release tag {tag} disappeared during inspection")
-        if commit != head or snapshot(root).files != _historical(root, head).files:
-            return tag[1:], commit
-    return None
+        if commit == head and current.files == _historical(root, head).files:
+            continue
+        owner = (
+            _owner(_projects(root, commit), candidate, tag[1:]) if candidate else None
+        )
+        if candidate and owner and owner != candidate[1]:
+            excluded.append((tag, commit, owner))
+            continue
+        uncertain = None if owner else (tag, commit)
+        return ReleaseHistory((tag[1:], commit), tuple(excluded), uncertain)
+    return ReleaseHistory(excluded=tuple(excluded))

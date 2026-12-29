@@ -160,7 +160,11 @@ def test_only_the_tagged_metadata_root_can_have_implicit_empty_exports(
         return snapshot() if revision is None else replace(old, revision=revision)
 
     monkeypatch.setattr(_inputs, "snapshot", load)
-    monkeypatch.setattr(_inputs, "release", lambda root: ("1.0.0", "tagged"))
+    monkeypatch.setattr(
+        _inputs,
+        "release",
+        lambda root, **kwargs: _inputs.ReleaseHistory(("1.0.0", "tagged")),
+    )
     data = _static.compare(tmp_path, base)
     previous = data.previous[1]
     assert previous.roots == frozenset({"src/demo"})

@@ -3,7 +3,7 @@
 import ast
 from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
@@ -43,6 +43,7 @@ class Comparison:
     base: Tree | None
     delta: _diff.Delta | None
     previous: tuple[str, Tree] | None
+    history: _inputs.ReleaseHistory = field(default_factory=_inputs.ReleaseHistory)
 
 
 @dataclass(frozen=True)
@@ -59,7 +60,8 @@ def shipped(tree: Tree) -> frozenset[str]:
 
 def compare(root: Path, base: str | None) -> Comparison:
     head = read(_inputs.snapshot(root))
-    tag = _inputs.release(root)
+    history = _inputs.release(root, current=head.snapshot)
+    tag = history.previous
     older = None
     if base is not None:
         snapshot = _inputs.snapshot(root, base)
@@ -83,7 +85,7 @@ def compare(root: Path, base: str | None) -> Comparison:
             else read(_inputs.snapshot(root, revision), prior_release=True)
         )
         previous = version, prior
-    return Comparison(head, older, delta, previous)
+    return Comparison(head, older, delta, previous, history)
 
 
 def _code(source: ast.Module) -> str:
@@ -306,6 +308,8 @@ def release_inputs(data: Comparison) -> Mapping[str, object]:
             "version": head.form.project.get("version"),
             "tag": "v" + previous[0] if previous else None,
             "revision": previous[1].snapshot.revision if previous else None,
+            "excluded_distribution_tags": data.history.excluded,
+            "uncertain_tag": data.history.uncertain,
             "changed_resources": resources,
         }
     )
