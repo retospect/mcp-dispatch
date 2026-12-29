@@ -1,28 +1,15 @@
-"""A host in a few lines: the tools, the plugins, what an assistant is told
-first, and the server.
-
-    from mcp_dispatch import SKILL_SEARCH, Dispatch
-
-    dispatch = Dispatch()                  # the standard tools and the search
-    dispatch.find_plugins()                # every plugin that is installed
-    dispatch.add_initial_message("You keep the lab's notes for its people.")
-    dispatch.add_initial_message(SKILL_SEARCH)
-    dispatch.server("lab-notes").run()
-
-What an assistant reads before its first call is the initial message, the
-tools' descriptions and their schemas, in every conversation. It is kept
-small: the initial message has a limit, and what is not needed at once goes
-into a skill, which is found through the search when it is needed.
-"""
+"""A host in a few lines: the tools, the plugins, initial message and server."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack
 
 from mcp_dispatch._execution import Host, Outcome, execute, local_host
+from mcp_dispatch._skill_meaning import available as meaning_available
+from mcp_dispatch.mcp_tools import MountOptions
 from mcp_dispatch.registry import GROUP, Registry
 from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import Plugin, Tool
@@ -64,19 +51,7 @@ def _check_keywords(
 
 
 class Dispatch:
-    """One host: its tools, its plugins and what it tells an assistant first.
-
-    ``tools`` is the list of :class:`Tool` an action can be tagged with, in
-    the order a client sees them; left out, the standard set. ``search``
-    replaces what a client is told about the search tool. ``group`` is the
-    entry point group :meth:`find_plugins` looks in. ``initial_limit`` is how
-    many characters the initial message may have; ``None`` for no limit.
-    Set ``skill_search="words"`` to match guides by shared words without loading the model.
-    ``builtin_skills=False`` leaves out the library's own guide package, so a
-    plugin of yours can be called ``skill``. ``doc_limit`` is how many
-    characters the check lets an action's docstring have; left out,
-    ``check.MAX_DOC``.
-    """
+    """One host: its tools, its plugins and what it tells an assistant first."""
 
     def __init__(
         self,
@@ -89,6 +64,8 @@ class Dispatch:
         _check_keywords(
             "Dispatch.__init__", tuple(registry), RegistryOptions.__optional_keys__
         )
+        if "skill_search" not in registry and not meaning_available():
+            registry["skill_search"] = "words"
         self.registry = Registry(tools, **registry)
         self.group = group
         self.initial_limit = initial_limit
@@ -97,25 +74,19 @@ class Dispatch:
     # ------------------------------------------------------------- the plugins
 
     def find_plugins(self) -> list[str]:
-        """Take note of every plugin installed under the entry point group
-        and return their names. None is loaded yet: a package is loaded when
-        it is first used, and one that cannot be loaded then answers
-        ``Unavailable`` (``mcp-dispatch check`` finds it when the host is
-        deployed)."""
+        """Discover plugins in ``self.group`` lazily and return new names."""
         before = set(self.registry.names())
         self.registry.load_entry_points(self.group)
         return sorted(set(self.registry.names()) - before)
 
     def add(self, name: str, plugin: type[Plugin]) -> None:
-        """Add one plugin class by hand, under ``name``, the first part of
-        its paths."""
+        """Add one plugin class under ``name``."""
         self.registry.register(name, plugin)
 
     # ----------------------------------------------------- the initial message
 
     def add_initial_message(self, text: str) -> None:
-        """Add a part to what an assistant is told when it connects. The
-        parts are joined in the order they were added."""
+        """Append a part to the assistant's initial message."""
         text = text.strip()
         if not text:
             raise ValueError("a part of the initial message has no text")
@@ -125,10 +96,8 @@ class Dispatch:
         """The text of one skill, e.g. as a part of the initial message."""
         found = self.registry.skills.get(name.strip().lower())
         if found is None:
-            raise ValueError(
-                f"no skill is called {name!r}; installed: "
-                + (", ".join(sorted(self.registry.skills)) or "none")
-            )
+            have = ", ".join(sorted(self.registry.skills)) or "none"
+            raise ValueError(f"no skill is called {name!r}; installed: {have}")
         return found.text
 
     def best_skills(self, q: str, limit: int = 2) -> list[Skill]:
@@ -149,8 +118,7 @@ class Dispatch:
         return text
 
     def first_read(self) -> dict[str, int]:
-        """How many characters an assistant reads before its first call: the
-        initial message, then each tool's description and schema."""
+        """Character sizes of the initial message and each listed tool."""
         from mcp_dispatch import mcp_tools
 
         sizes = {"initial message": len("\n\n".join(self._initial))}
@@ -176,12 +144,20 @@ class Dispatch:
         open_world: bool = False,
     ) -> None:
         """Mount the tools with a scoped host factory for requests and discovery."""
+        opts = MountOptions(example_path=example_path, open_world=open_world)
+        self.mount_with(mcp, host, opts)
+
+    def mount_with(
+        self,
+        mcp: FastMCP,
+        host: Callable[[Any], Host | Awaitable[Host]],
+        options: MountOptions | None = None,
+    ) -> None:
+        """Mount the tools with a host factory and :class:`MountOptions` hooks."""
         _need_mcp()
         from mcp_dispatch import mcp_tools
 
-        mcp_tools.register(
-            mcp, self.registry, host, example_path=example_path, open_world=open_world
-        )
+        mcp_tools.register(mcp, self.registry, host, options=options)
 
     def server(
         self,
@@ -192,28 +168,29 @@ class Dispatch:
         open_world: bool = False,
         **fastmcp: Any,
     ) -> FastMCP:
-        """Create a server with a host factory receiving each MCP context.
+        """Create a server with a host factory receiving each MCP context."""
+        opts = MountOptions(example_path=example_path, open_world=open_world)
+        return self.server_with(name, host=host, options=opts, **fastmcp)
 
-        With no factory, use the local adapter with None as the action context.
-        """
+    def server_with(
+        self,
+        name: str,
+        *,
+        host: Callable[[Any], Host | Awaitable[Host]] | None = None,
+        options: MountOptions | None = None,
+        **fastmcp: Any,
+    ) -> FastMCP:
+        """Create a server with a host factory and :class:`MountOptions` hooks."""
         _need_mcp()
         from mcp.server.fastmcp import FastMCP
 
-        def local(ctx: Any) -> Host:
-            return local_host(lambda: nullcontext(None))
-
         mcp = FastMCP(name, instructions=self.initial_message or None, **fastmcp)
-        self.mount(
-            mcp,
-            host if host is not None else local,
-            example_path=example_path,
-            open_world=open_world,
-        )
+        factory = host or (lambda _ctx: local_host(lambda: nullcontext(None)))
+        self.mount_with(mcp, factory, options)
         return mcp
 
 
 def _need_mcp() -> None:
-    """Serving needs the MCP SDK, which a plugin does not: it is an extra."""
     try:
         import mcp  # noqa: F401
     except ImportError as exc:

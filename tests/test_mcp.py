@@ -28,20 +28,27 @@ from mcp_dispatch import (
     Dispatch,
     DispatchError,
     Host,
+    MountOptions,
     Outcome,
     Plugin,
     Tool,
     action,
+    local_host,
     mcp_tools,
+    render,
     searches,
 )
-from mcp_dispatch._execution import local_host
 from mcp_dispatch.tags import SEARCH_DESCRIPTION, STANDARD_DESCRIPTIONS
 
 CALLS: list[tuple[str, Any]] = []
 SEVERAL = (
     "for several {what} at once: a list of up to 20 calls, each an object with its"
     " own {keys}. Each runs on its own; all are answered together."
+)
+SEVERAL_WRITES = (
+    "for several {what} at once: a list of up to 20 calls, each an object with its"
+    " own {keys}. Every call is checked first; if any fails preflight nothing writes,"
+    " and a write failure stops later writes."
 )
 
 
@@ -264,8 +271,10 @@ def test_each_tool_says_what_it_may_change(dispatch):
 
 
 def test_a_tool_takes_a_path_or_calls_and_lets_every_other_key_through(dispatch):
+    """Read tools describe independent batches and write tools describe atomic batches."""
     schemas = {tool.name: tool.inputSchema for tool in listed(dispatch.server("b"))}
     for name in ("get", "create", "destroy", "share"):
+        template = SEVERAL if name == "get" else SEVERAL_WRITES
         assert schemas[name] == {
             "type": "object",
             "properties": {
@@ -278,7 +287,7 @@ def test_a_tool_takes_a_path_or_calls_and_lets_every_other_key_through(dispatch)
                     "type": "array",
                     "items": {"type": "object"},
                     "description": "In place of `path`, "
-                    + SEVERAL.format(what="calls", keys="`path` and arguments"),
+                    + template.format(what="calls", keys="`path` and arguments"),
                 },
             },
             "additionalProperties": True,
@@ -1086,7 +1095,7 @@ def test_native_attachments_survive_an_error_looking_success(dispatch):
 def test_an_async_host_runs_on_the_request_loop_and_stops_writes_on_cancellation(
     dispatch,
 ):
-    """Only one worker prepares the whole batch and waits for each async operation."""
+    """Async hosts run directly on the request loop without blocking a worker thread."""
     threads = []
     trace = []
     owner = threading.get_ident()
@@ -1121,7 +1130,7 @@ def test_an_async_host_runs_on_the_request_loop_and_stops_writes_on_cancellation
         "commit A",
         "start B",
     ]
-    assert owner not in threads and len(threads) == 4 and len(set(threads)) == 1
+    assert threads == [owner] * 4
     assert result.isError
     first, second, last = result.structuredContent["items"]
     assert first["receipt"] == "R1"
@@ -1195,10 +1204,33 @@ def test_discovery_and_tool_calls_share_no_visibility_between_principals():
     assert dispatch.registry.tools["get"].description == "See shelf/add"
 
 
-def test_discovery_fails_closed_for_an_invalid_host(dispatch):
-    """An invalid factory reveals neither the example nor any tool."""
-    server = dispatch.server("broken", host=lambda ctx: None, example_path="shelf/show")
-    assert listed(server) == []
+def test_discovery_fails_closed_for_an_invalid_host(dispatch, caplog):
+    """A failing discovery host surfaces an MCP error without leaking secrets or tools."""
+    from mcp.shared.exceptions import McpError
+
+    def broken(ctx: Any) -> Any:
+        raise RuntimeError("token=s3cr3t-value")
+
+    def refused(ctx: Any) -> Any:
+        raise DispatchError("Forbidden", "sign in first")
+
+    for factory, expected in (
+        (lambda ctx: None, "Cannot establish a discovery host"),
+        (broken, "Cannot establish a discovery host"),
+        (refused, "[error:Forbidden] sign in first"),
+    ):
+        server = dispatch.server("broken", host=factory, example_path="shelf/show")
+        with pytest.raises(ExceptionGroup) as caught:
+            listed(server)
+        # Unwrap nested anyio task-group exceptions to the leaf McpError.
+        leaf: BaseException = caught.value
+        while isinstance(leaf, BaseExceptionGroup):
+            leaf = leaf.exceptions[0]
+        assert isinstance(leaf, McpError)
+        assert expected in str(leaf)
+        assert "shelf/show" not in str(leaf)
+        assert "s3cr3t-value" not in str(leaf)
+    assert "s3cr3t-value" in caplog.text
 
 
 def test_direct_fastmcp_calls_expose_only_the_mounted_request_scope(dispatch):
@@ -1252,3 +1284,445 @@ def test_scoped_tool_discovery_omits_disabled_guide_examples(dispatch, denied):
     search = next(tool for tool in listed(server) if tool.name == "search")
     assert "skill" not in str(search.description)
     assert "skill" not in search.inputSchema["properties"]["t"]["description"]
+
+
+# --- mount options, async concurrency, deadlines, and wire transport ------------
+
+
+def test_top_level_exports_include_local_host_render_and_mount_options():
+    """Public package root exports local_host, render, and MountOptions."""
+    import mcp_dispatch
+
+    for name in ("local_host", "render", "MountOptions"):
+        assert name in mcp_dispatch.__all__
+    shown = render([Outcome("read", "ok")])
+    assert shown.text == "ok" and shown.success
+    assert isinstance(local_host(lambda: nullcontext(None)), Host)
+    assert MountOptions().write_batch == "atomic"
+
+
+def test_mount_options_rejects_invalid_values():
+    """MountOptions validates policy literals, concurrency, and deadline arguments."""
+    with pytest.raises(ValueError, match="write_batch"):
+        MountOptions(write_batch="other")
+    with pytest.raises(ValueError, match="direct_call_result"):
+        MountOptions(direct_call_result="raw")
+    with pytest.raises(ValueError, match="max_concurrent_batches"):
+        MountOptions(max_concurrent_batches=0)
+    for bad in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="deadline_s"):
+            MountOptions(deadline_s=bad)
+    with pytest.raises(ValueError, match="on_deadline"):
+        MountOptions(on_deadline=lambda n, a, c: Outcome("read", "ok"))
+
+
+def test_tool_meta_and_wrap_call_hooks_on_mount_with(dispatch):
+    """MountOptions attaches per-tool _meta and wraps dispatch calls cleanly."""
+    seen: list[tuple[str, dict[str, Any]]] = []
+
+    async def wrap(name: str, arguments: Any, ctx: Any, call_next: Any) -> Any:
+        assert isinstance(ctx, Context)
+        seen.append((name, dict(arguments)))
+        return await call_next()
+
+    opts = MountOptions(
+        tool_meta={"anthropic/alwaysLoad": True},
+        wrap_call=wrap,
+        example_path="shelf/show",
+    )
+    server = dispatch.server_with("meta-host", options=opts)
+    tools = listed(server)
+    assert tools and all(t.meta == {"anthropic/alwaysLoad": True} for t in tools)
+    assert all(
+        t.model_dump(by_alias=True, exclude_none=True)["_meta"]
+        == {"anthropic/alwaysLoad": True}
+        for t in tools
+    )
+    assert call(server, "get", path="shelf/show", book="b1") == "b1: Dune"
+    assert seen == [("get", {"path": "shelf/show", "book": "b1"})]
+
+
+def test_write_batch_independent_runs_every_valid_write_item(dispatch):
+    """Independent write_batch executes later writes even after an earlier refusal."""
+    opts = MountOptions(write_batch="independent")
+    server = dispatch.server_with("indep", options=opts)
+    tools = {t.name: t for t in listed(server)}
+    assert (
+        "Each runs on its own"
+        in tools["create"].inputSchema["properties"]["calls"]["description"]
+    )
+    (reply,) = results(
+        server,
+        (
+            "create",
+            {
+                "calls": [
+                    {"path": "shelf/add", "title": "First"},
+                    {"path": "shelf/add"},  # missing required title -> refused
+                    {"path": "shelf/add", "title": "Third"},
+                ]
+            },
+        ),
+    )
+    assert reply.isError
+    first, second, third = reply.structuredContent["items"]
+    assert first["status"] == "committed" and first["payload"] == "added First"
+    assert second["status"] == "refused" and second["error"] == "BadInput"
+    assert third["status"] == "committed" and third["payload"] == "added Third"
+
+
+def test_single_text_and_direct_call_result_content(dispatch):
+    """single_text unwraps single non-unknown text while direct_call_result returns content."""
+    unknown_host = Host(
+        lambda t, p: True,
+        lambda b: None,
+        lambda b: Outcome("unknown", "maybe saved", error="Unknown", retry="reconcile"),
+    )
+    opts = MountOptions(single_text=True, direct_call_result="content")
+    server = dispatch.server_with("ergonomics", options=opts)
+
+    (committed,) = results(server, ("create", {"path": "shelf/add", "title": "Dune"}))
+    assert not committed.isError
+    assert committed.content[0].text == "added Dune"
+    assert committed.structuredContent["items"][0]["receipt"] is not None
+
+    # Multi-item batch keeps full decision envelope text even with single_text=True.
+    (batch,) = results(
+        server,
+        (
+            "create",
+            {
+                "calls": [
+                    {"path": "shelf/add", "title": "A"},
+                    {"path": "shelf/add", "title": "B"},
+                ]
+            },
+        ),
+    )
+    assert "[1] committed" in batch.content[0].text
+
+    # Unknown writes never drop their decision status line.
+    unk_server = dispatch.server_with(
+        "unk", host=lambda ctx: unknown_host, options=opts
+    )
+    (unk,) = results(unk_server, ("create", {"path": "shelf/add", "title": "X"}))
+    assert "[1] unknown" in unk.content[0].text
+
+    # Direct mcp.call_tool returns content blocks when direct_call_result="content".
+    async def check_direct() -> None:
+        blocks = await server.call_tool("get", {"path": "shelf/show", "book": "b1"})
+        assert isinstance(blocks, list) and blocks[0].text == "b1: Dune"
+
+    anyio.run(check_direct)
+
+
+def test_outcome_extra_content_blocks_are_appended_to_wire_response(dispatch):
+    """Extra blocks carried on outcome.content are appended alongside TextContent."""
+    from dataclasses import dataclass
+
+    from mcp.types import ImageContent
+
+    @dataclass(frozen=True)
+    class RichOutcome(Outcome):
+        content: tuple[Any, ...] = ()
+
+    image = ImageContent(type="image", mimeType="image/png", data="YWJj")
+    host = Host(
+        lambda t, p: True,
+        lambda b: None,
+        lambda b: RichOutcome("read", "rendered preview", content=(image,)),
+    )
+    server = dispatch.server("rich", host=lambda ctx: host)
+    (reply,) = results(server, ("get", {"path": "shelf/show", "book": "b1"}))
+    assert not reply.isError
+    assert reply.content[0].text == "rendered preview"
+    assert reply.content[1] == image
+
+
+def test_example_path_discovery_does_not_load_unrelated_entry_points(monkeypatch):
+    """Listing tools validates only example_path's package without loading other plugins."""
+    from mcp_dispatch import registry as registry_module
+    from tests.helpers import Point
+
+    loaded: list[str] = []
+
+    class LazyOther(Plugin):
+        """Should stay unloaded during list_tools."""
+
+    def load_other() -> type[Plugin]:
+        loaded.append("other")
+        return LazyOther
+
+    class LazyPoint(Point):
+        def load(self) -> Any:
+            return load_other()
+
+    monkeypatch.setattr(
+        registry_module,
+        "entry_points",
+        lambda group: [LazyPoint("other", LazyOther)],
+    )
+    d = Dispatch()
+    d.add("shelf", Shelf)
+    d.find_plugins()
+
+    server = d.server("lazy", example_path="shelf/show")
+    tools = listed(server)
+    assert loaded == []
+    get_tool = next(t for t in tools if t.name == "get")
+    assert '"shelf/show"' in get_tool.inputSchema["properties"]["path"]["description"]
+
+    # Missing or malformed example_path also leaves unrelated entry points unloaded.
+    for bad_example in ("no-slash", "missing/action", "shelf/nope"):
+        bad_server = d.server("lazy-bad", example_path=bad_example)
+        bad_tools = listed(bad_server)
+        bad_get = next(t for t in bad_tools if t.name == "get")
+        assert (
+            bad_example not in bad_get.inputSchema["properties"]["path"]["description"]
+        )
+    assert loaded == []
+
+
+def test_async_host_concurrency_stress_avoids_deadlock_and_honors_limiter(dispatch):
+    """Many concurrent async-host calls with inner to_thread work never deadlock and obey max_concurrent_batches."""
+    in_flight = 0
+    peak = 0
+
+    async def factory(ctx: Any) -> Host:
+        async def authorize(bound: Bound) -> None:
+            await anyio.sleep(0)
+
+        async def run(bound: Bound) -> Outcome:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            try:
+                # Inner to_thread work under a tiny 2-worker pool used to deadlock
+                # when outer execute also held a worker thread.
+                value = await anyio.to_thread.run_sync(bound.invoke, None)
+                await anyio.sleep(0.01)
+                return Outcome("read", value)
+            finally:
+                in_flight -= 1
+
+        return Host(lambda t, p: True, authorize, run)
+
+    opts = MountOptions(max_concurrent_batches=3)
+    server = dispatch.server_with("stress", host=factory, options=opts)
+
+    async def run_stress() -> list[str]:
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        original_tokens = limiter.total_tokens
+        limiter.total_tokens = 2
+        answers: list[str] = [""] * 12
+        try:
+            async with create_connected_server_and_client_session(
+                server._mcp_server
+            ) as client:
+
+                async def one(i: int) -> None:
+                    res = await client.call_tool(
+                        "get", {"path": "shelf/show", "book": f"b{i}"}
+                    )
+                    assert not res.isError
+                    answers[i] = res.structuredContent["items"][0]["payload"]
+
+                async with anyio.create_task_group() as tg:
+                    for i in range(12):
+                        tg.start_soon(one, i)
+        finally:
+            limiter.total_tokens = original_tokens
+        return answers
+
+    got = anyio.run(run_stress)
+    assert got == [f"b{i}: Dune" for i in range(12)]
+    assert 1 <= peak <= 3
+
+
+def test_deadline_fast_call_answers_directly_and_slow_calls_return_promptly(dispatch):
+    """Fast calls complete directly under deadline_s while slow async/sync calls return promptly."""
+    import time
+
+    from mcp.types import TextContent
+
+    async def slow_or_fast(bound: Bound) -> Outcome:
+        if bound.params.get("book") == "slow" or bound.params.get("title") == "slow":
+            await anyio.sleep(2.0)
+        if bound.tool.writes:
+            return Outcome("committed", "saved", receipt="r1")
+        return Outcome("read", bound.invoke(None))
+
+    host = Host(lambda t, p: True, lambda b: None, slow_or_fast)
+    server = dispatch.server_with(
+        "timed", host=lambda ctx: host, options=MountOptions(deadline_s=0.06)
+    )
+
+    # Fast call answers directly.
+    assert call(server, "get", path="shelf/show", book="b1") == "b1: Dune"
+
+    # Slow read returns DeadlineExceeded promptly.
+    t0 = time.monotonic()
+    (slow_read,) = results(server, ("get", {"path": "shelf/show", "book": "slow"}))
+    assert time.monotonic() - t0 < 0.5
+    assert slow_read.isError
+    item = slow_read.structuredContent["items"][0]
+    assert (item["status"], item["error"], item["retry"]) == (
+        "failed",
+        "DeadlineExceeded",
+        "replay",
+    )
+
+    # Slow write returns unknown/reconcile promptly.
+    t0 = time.monotonic()
+    (slow_write,) = results(server, ("create", {"path": "shelf/add", "title": "slow"}))
+    assert time.monotonic() - t0 < 0.5
+    assert slow_write.isError
+    witem = slow_write.structuredContent["items"][0]
+    assert (witem["status"], witem["error"], witem["retry"]) == (
+        "unknown",
+        "DeadlineExceeded",
+        "reconcile",
+    )
+
+    # Slow sync host also returns promptly via abandon_on_cancel.
+    def sync_slow(bound: Bound) -> Outcome:
+        time.sleep(0.4)
+        return Outcome("read", "late")
+
+    sync_host = Host(lambda t, p: True, lambda b: None, sync_slow)
+    sync_server = dispatch.server_with(
+        "sync-timed", host=lambda ctx: sync_host, options=MountOptions(deadline_s=0.05)
+    )
+    t0 = time.monotonic()
+    (sync_reply,) = results(sync_server, ("get", {"path": "shelf/show", "book": "b1"}))
+    assert time.monotonic() - t0 < 0.35
+    assert sync_reply.structuredContent["items"][0]["error"] == "DeadlineExceeded"
+
+    # Custom on_deadline returning Outcome (background handoff).
+    handoff_server = dispatch.server_with(
+        "handoff",
+        host=lambda ctx: host,
+        options=MountOptions(
+            deadline_s=0.05,
+            on_deadline=lambda name, args, ctx: Outcome("read", f"queued:{name}"),
+        ),
+    )
+    assert call(handoff_server, "get", path="shelf/show", book="slow") == "queued:get"
+
+    # Async on_deadline returning CallToolResult directly.
+    async def custom_result(name: str, args: Any, ctx: Any) -> CallToolResult:
+        return CallToolResult(
+            content=[TextContent(type="text", text=f"custom:{name}")], isError=False
+        )
+
+    custom_server = dispatch.server_with(
+        "custom-deadline",
+        host=lambda ctx: host,
+        options=MountOptions(deadline_s=0.05, on_deadline=custom_result),
+    )
+    (custom_reply,) = results(
+        custom_server, ("get", {"path": "shelf/show", "book": "slow"})
+    )
+    assert not custom_reply.isError and custom_reply.content[0].text == "custom:get"
+
+
+def test_async_host_authorize_and_run_error_handling(dispatch):
+    """Async authorize refusals, invalid returns, and run errors produce safe outcomes."""
+
+    async def bad_auth_refuse(bound: Bound) -> None:
+        raise DispatchError("Forbidden", "no access")
+
+    async def bad_auth_return(bound: Bound) -> Any:
+        return "not-none"
+
+    async def bad_run_crash(bound: Bound) -> Outcome:
+        raise RuntimeError("db exploded")
+
+    async def noop_run(bound: Bound) -> Outcome:
+        return Outcome("read", "ok")
+
+    s1 = dispatch.server_with(
+        "a1", host=lambda ctx: Host(lambda t, p: True, bad_auth_refuse, noop_run)
+    )
+    (r1,) = results(s1, ("get", {"path": "shelf/show", "book": "b1"}))
+    assert r1.isError and r1.structuredContent["items"][0]["error"] == "Forbidden"
+
+    s2 = dispatch.server_with(
+        "a2", host=lambda ctx: Host(lambda t, p: True, bad_auth_return, noop_run)
+    )
+    (r2,) = results(s2, ("get", {"path": "shelf/show", "book": "b1"}))
+    assert r2.isError and r2.structuredContent["items"][0]["error"] == "Unavailable"
+
+    s3 = dispatch.server_with(
+        "a3", host=lambda ctx: Host(lambda t, p: True, lambda b: None, bad_run_crash)
+    )
+    (r3,) = results(s3, ("get", {"path": "shelf/show", "book": "b1"}))
+    assert r3.isError and r3.structuredContent["items"][0]["error"] == "Internal"
+
+
+@pytest.mark.contract
+def test_real_mcp_stdio_subprocess_round_trip():
+    """A real MCP server over stdio pipes answers initialize, list_tools, and call_tool."""
+    import sys
+
+    from mcp.client.stdio import StdioServerParameters, stdio_client
+
+    script = """
+from typing import Any
+from mcp_dispatch import CREATE, GET, Dispatch, MountOptions, Plugin, action
+
+class Mini(Plugin):
+    '''Mini plugin.'''
+
+    @action(GET)
+    def echo(self, call: Any, *, msg: str) -> str:
+        '''Echo a message.
+
+        Args:
+            msg: Text to echo, e.g. "hi".
+        '''
+        return f"echo:{msg}"
+
+    @action(CREATE)
+    def save(self, call: Any, *, name: str) -> str:
+        '''Save an item.
+
+        Args:
+            name: Item name, e.g. "a".
+        '''
+        return f"saved:{name}"
+
+d = Dispatch(skill_search="words")
+d.add("mini", Mini)
+d.add_initial_message("Mini stdio server.")
+opts = MountOptions(tool_meta={"anthropic/alwaysLoad": True}, example_path="mini/echo")
+d.server_with("mini-stdio", options=opts).run(transport="stdio")
+"""
+
+    async def session() -> None:
+        params = StdioServerParameters(command=sys.executable, args=["-c", script])
+        async with stdio_client(params) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as client:
+                init = await client.initialize()
+                assert init.serverInfo.name == "mini-stdio"
+                assert init.instructions == "Mini stdio server."
+                tools = (await client.list_tools()).tools
+                assert [t.name for t in tools] == [
+                    "get",
+                    "search",
+                    "create",
+                    "destroy",
+                    "share",
+                ]
+                assert all(t.meta == {"anthropic/alwaysLoad": True} for t in tools)
+                got = await client.call_tool("get", {"path": "mini/echo", "msg": "ok"})
+                assert not got.isError
+                assert got.structuredContent["items"][0]["payload"] == "echo:ok"
+                saved = await client.call_tool(
+                    "create", {"path": "mini/save", "name": "item1"}
+                )
+                assert not saved.isError
+                item = saved.structuredContent["items"][0]
+                assert item["status"] == "committed" and item["receipt"] is not None
+
+    anyio.run(session)

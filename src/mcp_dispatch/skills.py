@@ -1,29 +1,4 @@
-"""Skills: how-to guides a plugin ships beside its code, and the package that
-reads them.
-
-A skill is a markdown file in ``skills/`` beside the plugin's module. It says
-which paths to call, in which order and why. It holds no parameter lists:
-those come from the actions' signatures and docstrings (registry.py). Every
-example call in a skill has one shape, the tool followed by its JSON, so they
-can be found and checked against the signatures.
-
-The file starts with a header, which is what the search matches::
-
-    ---
-    title: Share a hub
-    summary: give another person access to a group of notes
-    answers:
-      - how do I let a colleague read my notes?
-      - how do I stop sharing a hub?
-    ---
-
-``answers`` are the questions the skill answers, in the words of whoever
-would ask. Other keys are allowed and ignored.
-
-A host reads the headers from the files themselves when a package is
-registered, and a skill's text only when it is asked for. Nothing is
-generated from them: ``mcp-dispatch check`` reads the same files.
-"""
+"""Skills: how-to guides shipped in ``skills/`` beside a plugin module."""
 
 from __future__ import annotations
 
@@ -47,6 +22,9 @@ from mcp_dispatch._skill_files import scan as scan
 from mcp_dispatch._skill_meaning import UNASKED_SIMILARITY as UNASKED_SIMILARITY
 from mcp_dispatch._skill_meaning import UNASKED_WITHIN as UNASKED_WITHIN
 from mcp_dispatch._skill_meaning import UNASKED_WORDS as UNASKED_WORDS
+from mcp_dispatch._skill_meaning import Embedder as Embedder
+from mcp_dispatch._skill_meaning import configure_meaning as configure_meaning
+from mcp_dispatch._skill_meaning import reset_meaning as reset_meaning
 from mcp_dispatch._tags import SEARCH as SEARCH
 from mcp_dispatch._tags import action as action
 from mcp_dispatch._tags import searches as searches

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Callable
+from importlib.util import find_spec
 from pathlib import Path
 from threading import Lock
 from time import monotonic
@@ -34,10 +36,13 @@ UNASKED_SIMILARITY = 0.62
 UNASKED_WITHIN = 0.10
 UNASKED_WORDS = 2
 _RETRY_SECONDS = 60
-type _Embed = Callable[[list[str]], list[list[float]]]
+type Embedder = Callable[[list[str]], list[list[float]]]
+type _Embed = Embedder
 
 
 def _cache_dir() -> Path:
+    if _runtime.cache_dir is not None:
+        return _runtime.cache_dir
     if configured := os.environ.get("FASTEMBED_CACHE_PATH"):
         return Path(configured)
     base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
@@ -48,28 +53,55 @@ def _load() -> _Embed:
     from fastembed import TextEmbedding
 
     model = TextEmbedding(model_name=_MODEL, cache_dir=str(_cache_dir()), threads=2)
-
-    def embed(texts: list[str]) -> list[list[float]]:
-        # BGE's FastEmbed output is already L2-normalised.
-        return [vector.tolist() for vector in model.embed(texts)]
-
-    return embed
+    return lambda texts: [vector.tolist() for vector in model.embed(texts)]
 
 
 class _Runtime:
     def __init__(self) -> None:
         self.lock = Lock()
         self.embed: _Embed | None = None
+        self.cache_dir: Path | None = None
         self.retry_at = 0.0
 
 
 _runtime = _Runtime()
 
 
+def available() -> bool:
+    """Return whether semantic skill search has an embedder or FastEmbed."""
+    with _runtime.lock:
+        if _runtime.embed is not None:
+            return True
+    if "fastembed" in sys.modules:
+        return sys.modules["fastembed"] is not None
+    try:
+        return find_spec("fastembed") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def configure_meaning(
+    *, embedder: Embedder | None = None, cache_dir: str | Path | None = None
+) -> None:
+    """Set a custom skill embedder or FastEmbed cache directory."""
+    with _runtime.lock:
+        if cache_dir is not None:
+            _runtime.cache_dir = Path(cache_dir)
+            if embedder is None:
+                _runtime.embed = None
+        if embedder is not None:
+            _runtime.embed = embedder
+        _runtime.retry_at = 0.0
+
+
+def reset_meaning() -> None:
+    """Restore default skill-meaning embedder, cache directory and retry state."""
+    with _runtime.lock:
+        _runtime.embed, _runtime.cache_dir, _runtime.retry_at = None, None, 0.0
+
+
 def embedded(texts: list[str], q: str) -> tuple[list[list[float]], list[float]] | None:
-    """The vectors of ``texts`` and of the question ``q``, one caller at a
-    time. None while the model cannot be used: it is tried again after
-    ``_RETRY_SECONDS``, by every store of the process."""
+    """Vectors of ``texts`` and ``q``, or None while the model is unavailable."""
     with _runtime.lock:
         if monotonic() < _runtime.retry_at:
             return None

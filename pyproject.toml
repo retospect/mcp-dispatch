@@ -20,13 +20,14 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
-    "fastembed>=0.9.1",
     "pydantic>=2.7",
 ]
 
 [project.optional-dependencies]
 # What a host needs to serve the tools over MCP (Dispatch.server, Dispatch.mount).
 mcp = ["mcp>=1.30,<2"]
+# Semantic skill retrieval via FastEmbed (optional; defaults to word search without it).
+meaning = ["fastembed>=0.9.1"]
 dev = ["packaging>=26.4,<27", "ruff==0.17.6", "pytest>=9,<10", "coverage>=7,<8"]
 
 [project.scripts]
@@ -42,6 +43,7 @@ dev = [
     "pytest-timeout>=2.3",
     "mypy>=1.13",
     "mcp>=1.30,<2",
+    "fastembed>=0.9.1",
 ]
 
 [project.urls]

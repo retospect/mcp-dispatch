@@ -1,18 +1,13 @@
-"""A few tools, paths behind them, plugins that publish actions and skills.
-
-A plugin author needs :class:`Plugin`, :func:`action`, :func:`searches`, the
-names of the tools and :class:`DispatchError`. A host needs :class:`Dispatch`,
-:mod:`calltext` to write a call into a text or to read one out of it, and
-:mod:`toon` to serialise flat tabular records for an assistant.
-An assistant that builds on this starts with the guide: ``mcp-dispatch guide``.
-"""
+"""A few tools, paths behind them, plugins that publish actions and skills."""
 
 from mcp_dispatch import calltext, toon
-from mcp_dispatch._execution import Host, Outcome
+from mcp_dispatch._execution import Host, Outcome, local_host
 from mcp_dispatch._file_plugin import PackageFileHit, package_file_plugin
 from mcp_dispatch._package_files import FileDirectory, PackageFiles
+from mcp_dispatch._render import render
 from mcp_dispatch.dispatch import INITIAL_LIMIT, SKILL_SEARCH, Dispatch, RegistryOptions
 from mcp_dispatch.errors import BAD_INPUT, NOT_FOUND, DispatchError, PluginError
+from mcp_dispatch.mcp_tools import MountOptions
 from mcp_dispatch.registry import (
     GROUP,
     Action,
@@ -55,6 +50,7 @@ __all__ = [
     "FileDirectory",
     "Help",
     "Host",
+    "MountOptions",
     "Outcome",
     "PackageFileHit",
     "PackageFiles",
@@ -67,7 +63,9 @@ __all__ = [
     "action",
     "build_registry",
     "calltext",
+    "local_host",
     "package_file_plugin",
+    "render",
     "searches",
     "standard_tools",
     "toon",
