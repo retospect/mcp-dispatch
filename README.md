@@ -95,15 +95,15 @@ Invalid inputs fail before the call. A bad receipt can arrive after the host
 has accepted work, so check the job before retrying. The host owns
 authorization, scheduling and storage. The library never retries a call.
 
-## Package defaults in 1.1
+## Package defaults
 
 Plugins can ship templates and reference text in a read-only directory. An opted-in host exposes `get {"path":"package-file/get"}` to list them. Give `id` a package to narrow the list or a full name such as `almanac/templates/calendar.json` to open a file.
 
 An author can select UTF-8 files for a host's shared index. With a search provider installed, `search {"q":"solstice"}` finds published text alongside other results. The [Postgres host example](examples/pg_host) shows how to publish, update and withdraw files while preserving incoming links.
 
-## Batches and scoped hosts in 1.0
+## Batches and scoped hosts
 
-Use `Dispatch.execute(tool, arguments, host=host)` to submit a call or a list under `calls`. The host checks the entire batch before work starts. A later write can still fail after an earlier one committed. Read each `Outcome.status` and keep any receipts. See [Upgrading](https://github.com/retospect/mcp-dispatch/blob/v1.0.0/docs/upgrading.md) for request factories and retry handling.
+Use `Dispatch.execute(tool, arguments, host=host)` to submit a call or a list under `calls`. The host checks the entire batch before work starts. A later write can still fail after an earlier one committed. Read each `Outcome.status` and keep any receipts. See [Upgrading](docs/upgrading.md) for request factories and retry handling.
 
 ## Developing a package
 

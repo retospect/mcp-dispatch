@@ -29,6 +29,12 @@ from typing import Any, Unpack
 
 from mcp_dispatch import _action_checks, calltext
 from mcp_dispatch import skills as skill_files
+from mcp_dispatch._action_checks import (
+    assert_host_contract as assert_host_contract,
+)
+from mcp_dispatch._action_checks import (
+    check_skill_retrieval as check_skill_retrieval,
+)
 from mcp_dispatch._scenarios import check_scenarios as check_scenarios
 from mcp_dispatch.dispatch import Dispatch, PluginOptions, _check_keywords
 from mcp_dispatch.errors import UNAVAILABLE, DispatchError
@@ -47,7 +53,15 @@ from mcp_dispatch.registry import Param as Param
 from mcp_dispatch.skills import Skill
 from mcp_dispatch.tags import Plugin, Tool
 
-__all__ = ["check_scenarios", "integrity", "problems", "run_problems"]
+__all__ = [
+    "assert_host_contract",
+    "check_scenarios",
+    "check_skill_retrieval",
+    "integrity",
+    "problems",
+    "run_examples",
+    "run_problems",
+]
 
 MAX_SUMMARY = 100  # characters of a docstring's first line (its first paragraph)
 MAX_DOC = 2000  # characters of one action's docstring
@@ -119,8 +133,10 @@ def help_paths(registry: Registry) -> list[str]:
     from the top down: everything installed, the search, each package, each
     of its actions, each of their arguments."""
     paths = [""]
-    if registry.searchers():
+    if searchers := registry.searchers():
         paths.append(SEARCH_PATH)
+        params = sorted({KIND_KEY, *(p.name for a in searchers for p in a.params)})
+        paths += [f"{SEARCH_PATH}/{name}" for name in params]
     for package in sorted_by_name(registry.packages):
         paths.append(f"{package.name}/")
         for action in sorted_by_name(package.actions):
@@ -184,6 +200,7 @@ def problems(
     # a plugin that cannot be loaded: nothing of it can be checked
     out = [registry.unavailable[name] for name in sorted(registry.unavailable)]
     out.extend(registry.files._errors)
+    reported: set[str] = set()
     for package in packages.values():
         if not package.doc.summary:
             out.append(
@@ -194,8 +211,15 @@ def problems(
         if package.search is not None:
             published.append(package.search)
         for action in sorted(published, key=lambda a: a.name):
-            out += action_problems(registry, action)
-        out += skill_problems(registry, package)
+            found_action = action_problems(registry, action)
+            if found_action:
+                reported.add(_action_checks.location(action))
+            out += found_action
+        found_skills = skill_problems(registry, package)
+        for line in found_skills:
+            reported.add(line.split(": ", 2)[0] + ": " + line.split(": ", 2)[1])
+        out += found_skills
+    out += _action_checks.scoped_problems(registry, reported)
     out += walk(registry)
     try:
         dispatch.initial_message  # noqa: B018  (raises when it is too long)
@@ -252,6 +276,42 @@ def shown_calls(registry: Registry) -> list[tuple[str, str, dict[str, Any]]]:
     return found
 
 
+def _run_shown(
+    dispatch: Dispatch,
+    make: Make,
+    *,
+    refusals: tuple[type[BaseException], ...],
+    allow_refusals: bool,
+) -> list[str]:
+    registry = dispatch.registry
+    builtin_get = f"{registry.builtin_skills}/get" if registry.builtin_skills else None
+    out = []
+    for where, tool, arguments in shown_calls(registry):
+        shown = calltext.render(tool, arguments)
+        try:
+            found = registry.resolve(tool, arguments)
+        except DispatchError:
+            continue  # not a call that is accepted: the check says so
+        if not isinstance(found, Bound):
+            continue
+        try:
+            with _made(make) as call:
+                found.run(call)
+        except DispatchError as exc:
+            if exc.code == UNAVAILABLE:
+                out.append(f"{where}: {shown} cannot be run: {exc.message}")
+            elif not allow_refusals and where != builtin_get:
+                out.append(f"{where}: {shown} was refused ({exc.code}): {exc.message}")
+        except refusals as exc:
+            if not allow_refusals:
+                out.append(
+                    f"{where}: {shown} was refused ({type(exc).__name__}): {exc}"
+                )
+        except Exception as exc:
+            out.append(f"{where}: {shown} raised {type(exc).__name__}: {exc}")
+    return out
+
+
 def run_problems(
     dispatch: Dispatch,
     make: Make,
@@ -268,27 +328,23 @@ def run_problems(
     that the function was reached, which is what is asked here. ``refusals``
     are the host's own exceptions that are refusals, beside ``DispatchError``.
     """
-    registry = dispatch.registry
-    out = []
-    for where, tool, arguments in shown_calls(registry):
-        shown = calltext.render(tool, arguments)
-        try:
-            found = registry.resolve(tool, arguments)
-        except DispatchError:
-            continue  # not a call that is accepted: the check says so
-        if not isinstance(found, Bound):
-            continue
-        try:
-            with _made(make) as call:
-                found.run(call)
-        except DispatchError as exc:
-            if exc.code == UNAVAILABLE:
-                out.append(f"{where}: {shown} cannot be run: {exc.message}")
-        except refusals:
-            pass
-        except Exception as exc:
-            out.append(f"{where}: {shown} raised {type(exc).__name__}: {exc}")
-    return out
+    return _run_shown(dispatch, make, refusals=refusals, allow_refusals=True)
+
+
+def run_examples(
+    dispatch: Dispatch,
+    make: Make,
+    *,
+    refusals: tuple[type[BaseException], ...] = (),
+    allow_refusals: bool = False,
+) -> list[str]:
+    """Run every shown call with configurable refusal checking.
+
+    When ``allow_refusals`` is ``False`` (the default), any non-built-in
+    refusal (``DispatchError`` or ``refusals``) is reported as a problem so
+    broken docstring or skill examples cannot pass silently.
+    """
+    return _run_shown(dispatch, make, refusals=refusals, allow_refusals=allow_refusals)
 
 
 def integrity(

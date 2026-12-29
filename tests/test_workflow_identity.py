@@ -135,6 +135,36 @@ def test_an_assertion_can_live_in_a_called_helper():
     assert row["outcome"] == "passed"
 
 
+def test_assertions_accept_raises_and_helpers_and_reject_vacuous_constants():
+    """Accept pytest.raises and check/assert helpers while rejecting constant asserts."""
+
+    def with_raises(send, state):
+        with pytest.raises(KeyError):
+            _ = state.notes["missing"]
+
+    def with_attr_check(send, state):
+        state.check_ok()
+
+    def with_attr_assert(send, state):
+        state.assert_valid()
+
+    def vacuous_true(send, state):
+        assert True
+
+    def vacuous_compare(send, state):
+        assert 1 == 1
+
+    def vacuous_compound(send, state):
+        assert not False and (1 + 1 == 2)
+
+    assert _scenarios._assertions(with_raises, set()) is True
+    assert _scenarios._assertions(with_attr_check, set()) is True
+    assert _scenarios._assertions(with_attr_assert, set()) is True
+    assert _scenarios._assertions(vacuous_true, set()) is False
+    assert _scenarios._assertions(vacuous_compare, set()) is False
+    assert _scenarios._assertions(vacuous_compound, set()) is False
+
+
 @pytest.mark.parametrize(
     "change", ["none", "missing", "extra", "renamed", "wrong-target", "wrong-class"]
 )

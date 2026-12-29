@@ -81,6 +81,9 @@ class Workflows:
         self.plan: list[Key] = []
         self.started: set[Key] = set()
         self.assigned: str | None = None
+        self.registered: dict[str, list[str]] = {"actions": [], "skills": []}
+        self.exercised_actions: set[str] = set()
+        self.exercised_skills: set[str] = set()
 
     def _host(self, module: Any, entries: list[EntryPoint]) -> Dispatch:
         if host := self.selection.get("host"):
@@ -111,6 +114,15 @@ class Workflows:
             self.problems.append(
                 "Run the bare host check and repair installed examples and help."
             )
+        reg_actions: list[str] = []
+        for pkg in sorted(check.plugins(self.dispatch.registry), key=lambda p: p.name):
+            reg_actions.extend(sorted(a.path for a in pkg.actions.values()))
+        reg_skills = sorted(
+            skill.name
+            for skill in self.dispatch.registry.skills.values()
+            if skill.package != self.dispatch.registry.builtin_skills
+        )
+        self.registered = {"actions": sorted(reg_actions), "skills": reg_skills}
         owner = Path(module.__file__).resolve().relative_to(Path.cwd()).as_posix()
         candidate = owner + "::test_installed_scenarios"
         if any(item.nodeid == candidate for item in session.items):
@@ -132,6 +144,11 @@ class Workflows:
             "assigned": self.assigned,
             "problems": self.problems,
             "rows": self.rows,
+            "registered": self.registered,
+            "exercised": {
+                "actions": sorted(self.exercised_actions),
+                "skills": sorted(self.exercised_skills),
+            },
         }
         with (self.output / name).open("x", encoding="utf-8") as handle:
             json.dump(record, handle, allow_nan=False)
@@ -160,6 +177,20 @@ class Workflows:
         self.started.update(planned)
         return True
 
+    def _record_call(self, tool: str, arguments: Mapping[str, Any]) -> None:
+        raw = arguments.get("calls")
+        items = raw if isinstance(raw, list) else [arguments]
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            path = item.get("path")
+            if isinstance(path, str) and "/" in path and not path.endswith("?"):
+                self.exercised_actions.add(path)
+                if path == "skill/get" and isinstance(item.get("name"), str):
+                    self.exercised_skills.add(item["name"])
+            elif tool == "search":
+                self.exercised_actions.add("search")
+
     def record(self, row: dict[str, object], test: str | None) -> None:
         key = (row["capability"], row["case"])
         if key in self.plan:
@@ -174,13 +205,16 @@ class Workflows:
         with observe(
             lambda row: self.record(row, item.nodeid),
             select=partial(self._select, item.nodeid),
+            on_call=self._record_call,
         ):
             return (yield)
 
     def pytest_sessionfinish(self) -> None:
         if not self.problems and not self.assigned and not self.rows:
             with observe(
-                lambda row: self.record(row, None), select=partial(self._select, None)
+                lambda row: self.record(row, None),
+                select=partial(self._select, None),
+                on_call=self._record_call,
             ):
                 try:
                     check.check_scenarios(self.dispatch, self.cases, self.make)

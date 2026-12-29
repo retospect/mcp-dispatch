@@ -1,7 +1,9 @@
 """Build disposable test installations from a snapshot and its locked tools."""
 
 import hashlib
+import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -147,6 +149,61 @@ def _prepare(
     )
 
 
+def _entry_points_text(project_table: Mapping[str, object]) -> str:
+    sections: dict[str, dict[str, str]] = {}
+    for key, group in (("scripts", "console_scripts"), ("gui-scripts", "gui_scripts")):
+        table = project_table.get(key)
+        if isinstance(table, Mapping) and table:
+            sections[group] = {
+                str(k): str(v) for k, v in table.items() if isinstance(v, str)
+            }
+    groups = project_table.get("entry-points")
+    if isinstance(groups, Mapping):
+        for group, entries in groups.items():
+            if isinstance(entries, Mapping) and entries:
+                sections[str(group)] = {
+                    str(k): str(v) for k, v in entries.items() if isinstance(v, str)
+                }
+    blocks = []
+    for group in sorted(sections):
+        lines = [f"[{group}]"]
+        lines.extend(f"{k} = {v}" for k, v in sorted(sections[group].items()))
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+def _write_dist_info(
+    project_table: Mapping[str, object], project: Path, site: Path
+) -> None:
+    """Install editable-style .dist-info so importlib.metadata works in source mode."""
+    name = project_table.get("name")
+    version = project_table.get("version")
+    if (
+        not isinstance(name, str)
+        or not name
+        or not isinstance(version, str)
+        or not version
+    ):
+        return
+    normalized = re.sub(r"[-_.]+", "_", name).lower()
+    dist_info = site / f"{normalized}-{version}.dist-info"
+    dist_info.mkdir(parents=True, exist_ok=True)
+    meta = ["Metadata-Version: 2.1", f"Name: {name}", f"Version: {version}"]
+    if isinstance(desc := project_table.get("description"), str) and desc:
+        meta.append(f"Summary: {desc}")
+    if isinstance(req_py := project_table.get("requires-python"), str) and req_py:
+        meta.append(f"Requires-Python: {req_py}")
+    if isinstance(deps := project_table.get("dependencies"), list):
+        meta.extend(f"Requires-Dist: {dep}" for dep in deps if isinstance(dep, str))
+    (dist_info / "METADATA").write_text("\n".join(meta) + "\n", encoding="utf-8")
+    (dist_info / "direct_url.json").write_text(
+        json.dumps({"url": project.as_uri(), "dir_info": {"editable": True}}),
+        encoding="utf-8",
+    )
+    if ep_text := _entry_points_text(project_table):
+        (dist_info / "entry_points.txt").write_text(ep_text, encoding="utf-8")
+
+
 def stage(tree: Tree, scratch: Path, wheel: Path | None) -> Stage | tuple[Breach, ...]:
     """Reserve separate import paths for the source and installed modes."""
     candidate, artifact = _prepare(tree, scratch, wheel)
@@ -168,6 +225,7 @@ def stage(tree: Tree, scratch: Path, wheel: Path | None) -> Stage | tuple[Breach
         (site / "_dispatch_sources.pth").write_text(
             "".join(f"{p}\n" for p in paths[1:]), encoding="utf-8"
         )
+        _write_dist_info(tree.form.project, project, site)
     job: dict[str, object] = {
         "owners": dict(tree.layout.tests),
         "sources": list(map(str, roots)),

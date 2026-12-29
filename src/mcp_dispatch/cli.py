@@ -143,11 +143,13 @@ def _named(spec: str, what: str) -> Any:
         ) from exc
 
 
-def _request(found: dict[str, Any], override: str | None) -> Host:
-    if "request_host" in found:
+def _request(
+    found: dict[str, Any], override: str | None, request_host: str | None = None
+) -> Host:
+    if request_host is not None or "request_host" in found:
         if "call" in found or override is not None:
             raise HostError("Use request_host alone. Remove call and --call.")
-        spec = found["request_host"]
+        spec = request_host if request_host is not None else found["request_host"]
         if not isinstance(spec, str):
             raise HostError('Set request_host to "<module>:<factory>".')
         try:
@@ -250,6 +252,10 @@ def _parser() -> argparse.ArgumentParser:
         if name == "check":
             tooling.check_options(one, default_group=GROUP)
         if name == "help":
+            one.add_argument(
+                "--request-host",
+                help='"<module>:<factory>" returning a scoped Host',
+            )
             one.add_argument("path", nargs="?", default="")
             one.add_argument(
                 "--exact",
@@ -269,6 +275,10 @@ def _call_options(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> N
     one.add_argument("--group", help=f"the entry point group (default {GROUP})")
     one.add_argument(
         "--call", help='"<module>:<name>" of a function: what actions get as `call`'
+    )
+    one.add_argument(
+        "--request-host",
+        help='"<module>:<factory>" returning a scoped Host',
     )
     one.add_argument("tool", help="the tool the call goes through, e.g. get")
     one.add_argument(
@@ -325,6 +335,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "check":
         if args.mode:
+            try:
+                stale = gone(settings(args.root))
+            except (OSError, tomllib.TOMLDecodeError):
+                stale = []
+            if stale:
+                print("\n".join(stale), file=sys.stderr)
+                return 1
             return tooling.check(args)
         if any((args.base, args.root, args.wheel, args.initial_release)):
             _parser().error("Choose check package or check release.")
@@ -337,10 +354,15 @@ def _configured(args: argparse.Namespace) -> int:
     if stale:
         print("\n".join(stale), file=sys.stderr)
         return 1
-    try:
-        dispatch = load(
-            args.host or found.get("host"), args.group or found.get("group") or GROUP
+    host_spec = args.host or found.get("host")
+    if args.group and host_spec:
+        print(
+            "--group cannot be used with a host: the host chooses its own plugins.",
+            file=sys.stderr,
         )
+        return 1
+    try:
+        dispatch = load(host_spec, args.group or found.get("group") or GROUP)
     except (PluginError, HostError) as exc:
         # each says what cannot be loaded and why
         print(exc, file=sys.stderr)
@@ -348,7 +370,11 @@ def _configured(args: argparse.Namespace) -> int:
     if args.command == "check":
         return _check(dispatch)
     try:
-        host = _request(found, getattr(args, "call", None))
+        host = _request(
+            found,
+            getattr(args, "call", None),
+            getattr(args, "request_host", None),
+        )
         if args.command == "help":
             return _help(dispatch, args, host)
         return call(dispatch, args.tool, args.words, host)

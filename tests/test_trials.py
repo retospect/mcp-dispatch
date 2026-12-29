@@ -329,3 +329,67 @@ def test_rows_are_added_to_a_file_and_texts_have_one_hash(tmp_path):
     )
     assert trials.texts_hash("a guide") != trials.texts_hash("another")
     assert len(trials.texts_hash("a guide")) == 12
+
+
+def test_tool_call_refused_detects_v1_single_and_batch_refusals():
+    """ToolCall.refused recognizes legacy [error:] and v1.0 [N] refused lines."""
+    assert trials.ToolCall("mcp__s__get", {}, output="[error:NotFound] nope").refused
+    assert trials.ToolCall(
+        "mcp__s__create",
+        {},
+        output='custom body\n[1] refused error="BadInput" retry=fix',
+    ).refused
+    assert trials.ToolCall(
+        "mcp__s__get",
+        {},
+        output='[1] read retry=none\nok\n\n[2] refused error="Conflict" retry=reread',
+    ).refused
+    assert not trials.ToolCall(
+        "mcp__s__create", {}, output='saved\n[1] committed receipt="r1" retry=none'
+    ).refused
+    assert not trials.ToolCall(
+        "mcp__s__get", {}, output="The book says the offer was refused."
+    ).refused
+
+
+def test_custom_runner_adapter_executes_non_claude_sessions(tmp_path: Path):
+    """Client.runner delegates run_session cleanly to a custom client adapter."""
+    seen: dict[str, object] = {}
+
+    class StubRunner:
+        def run(
+            self,
+            prompt: str,
+            cwd: Path,
+            transcript: Path,
+            *,
+            client: trials.Client,
+            mcp: dict[str, dict[str, object]] | None = None,
+        ) -> trials.Session:
+            seen.update(
+                prompt=prompt,
+                cwd=cwd,
+                transcript=transcript,
+                model=client.model,
+                mcp=mcp,
+            )
+            transcript.parent.mkdir(parents=True, exist_ok=True)
+            transcript.write_text('{"runner":"stub"}\n', encoding="utf-8")
+            return trials.Session(model=client.model, client="stub-1", ended="success")
+
+    kept = tmp_path / "runs" / "stub.jsonl"
+    client = trials.Client(model="codex-test", runner=StubRunner())
+    session = trials.run_session(
+        "hello",
+        tmp_path,
+        kept,
+        client=client,
+        mcp={"demo": {"url": "http://127.0.0.1"}},
+    )
+    assert (session.model, session.client, session.ended) == (
+        "codex-test",
+        "stub-1",
+        "success",
+    )
+    assert seen["prompt"] == "hello" and seen["cwd"] == tmp_path
+    assert kept.read_text(encoding="utf-8") == '{"runner":"stub"}\n'

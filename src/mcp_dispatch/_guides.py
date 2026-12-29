@@ -4,6 +4,8 @@ import base64
 import csv
 import hashlib
 import json
+import runpy
+import tomllib
 from importlib import metadata, resources
 from pathlib import Path
 from typing import Any
@@ -25,11 +27,55 @@ def _canonical(value: object) -> bytes:
     ).encode()
 
 
+def _editable_catalogue(package: Path) -> tuple[str, bytes] | None:
+    """Build the rule catalogue from live source in an editable checkout."""
+    standard = package / "standard"
+    if (
+        package.parent.name != "src"
+        or not (standard / "_catalogue.py").is_file()
+        or not (standard / "_rules.py").is_file()
+    ):
+        return None
+    root = package.parent.parent
+    pyproject = root / "pyproject.toml"
+    if not pyproject.is_file():
+        return None
+    project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project", {})
+    version = project.get("version")
+    if project.get("name") != _OWNER or not isinstance(version, str) or not version:
+        return None
+    generator = runpy.run_path(str(standard / "_catalogue.py"))
+    files = {
+        p.relative_to(root).as_posix(): p.read_bytes() for p in standard.glob("*.py")
+    }
+    return version, generator["build"](files, version)
+
+
+def _is_editable(distribution: metadata.Distribution) -> bool:
+    raw = distribution.read_text("direct_url.json")
+    if not raw:
+        return False
+    try:
+        info = json.loads(raw)
+    except ValueError:
+        return False
+    return bool(isinstance(info, dict) and (info.get("dir_info") or {}).get("editable"))
+
+
 def _installed() -> tuple[str, bytes]:
     """Resolve metadata beside this module so another distribution cannot shadow it."""
     package = Path(__file__).resolve().parent
-    (distribution,) = metadata.distributions(name=_OWNER, path=[str(package.parent)])
+    found = list(metadata.distributions(name=_OWNER, path=[str(package.parent)]))
+    if not found:
+        if editable := _editable_catalogue(package):
+            return editable
+        raise ValueError("Missing distribution metadata.")
+    if len(found) != 1:
+        raise ValueError("Ambiguous distribution metadata.")
+    distribution = found[0]
     if not distribution.read_text("RECORD"):
+        if _is_editable(distribution) and (editable := _editable_catalogue(package)):
+            return editable
         raise ValueError("Missing RECORD.")
     (entry,) = (item for item in distribution.files or () if str(item) == _CATALOGUE)
     path = package / "rules.json"

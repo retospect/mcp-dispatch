@@ -22,6 +22,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 import tempfile
@@ -30,7 +31,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 #: commands a session with a shell may run without a person there to approve them
 SHELL = (
@@ -42,6 +43,23 @@ FILE_TOOLS = ("Read", "Write", "Edit", "Glob", "Grep")
 #: the tools of a session that writes code
 CODING = ("Bash", *FILE_TOOLS)
 _MCP = "mcp__"
+_REFUSED_LINE = re.compile(r"^\[\d+\]\s+refused(?:\s|$)", re.MULTILINE)
+
+
+class Runner(Protocol):
+    """Client adapter that executes a trial session for :func:`run_session`."""
+
+    def run(
+        self,
+        prompt: str,
+        cwd: Path,
+        transcript: Path,
+        *,
+        client: Client,
+        mcp: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> Session:
+        """Execute one session and return the parsed :class:`Session`."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -70,6 +88,7 @@ class Client:
     resume: str | None = None
     max_usd: float = 2.0
     limits: Limits = Limits()
+    runner: Runner | None = None
 
     def __post_init__(self) -> None:
         # A caller may reuse and edit a list between trials.
@@ -99,8 +118,10 @@ class ToolCall:
 
     @property
     def refused(self) -> bool:
-        """The host answered with a refusal (``[error:Code] ...``)."""
-        return self.output.lstrip().startswith("[error:")
+        """The host answered with a refusal (``[error:Code]`` or ``[N] refused``)."""
+        return self.output.lstrip().startswith("[error:") or bool(
+            _REFUSED_LINE.search(self.output)
+        )
 
 
 @dataclass
@@ -339,6 +360,8 @@ def run_session(
     configuration, e.g. ``{"notes": {"type": "http", "url":
     "http://127.0.0.1:8787/mcp"}}``. Every tool of those servers may be called.
     """
+    if client.runner is not None:
+        return client.runner.run(prompt, cwd, transcript, client=client, mcp=mcp)
     config = None
     if mcp:
         handle, name = tempfile.mkstemp(prefix="mcp-", suffix=".json")
