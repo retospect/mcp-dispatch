@@ -10,6 +10,30 @@ from math import sumprod
 from typing import Literal
 
 from mcp_dispatch import _skill_meaning as meaning
+from mcp_dispatch._skill_meaning import (
+    UNASKED_SIMILARITY as UNASKED_SIMILARITY,
+)
+from mcp_dispatch._skill_meaning import UNASKED_WITHIN as UNASKED_WITHIN
+from mcp_dispatch._skill_meaning import UNASKED_WORDS as UNASKED_WORDS
+from mcp_dispatch._skill_meaning import Embedder as Embedder
+from mcp_dispatch._skill_meaning import available as meaning_available
+from mcp_dispatch._skill_meaning import configure_meaning as configure_meaning
+from mcp_dispatch._skill_meaning import reset_meaning as reset_meaning
+
+__all__ = [
+    "UNASKED_SIMILARITY",
+    "UNASKED_WITHIN",
+    "UNASKED_WORDS",
+    "Embedder",
+    "Hit",
+    "Hits",
+    "Key",
+    "MemoryIndex",
+    "configure_meaning",
+    "meaning_available",
+    "reset_meaning",
+    "words",
+]
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 # words that say nothing about which thing is meant
@@ -30,6 +54,8 @@ def words(text: str) -> set[str]:
 
 @dataclass(frozen=True)
 class Hit:
+    """One ranked search match returned by :meth:`MemoryIndex.search`."""
+
     package: str
     kind: str
     ref: str

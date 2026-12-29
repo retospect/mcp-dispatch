@@ -8,7 +8,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, Unpack
 
 from mcp_dispatch._execution import Host, Outcome, execute, local_host
-from mcp_dispatch._skill_meaning import available as meaning_available
+from mcp_dispatch.index import meaning_available
 from mcp_dispatch.mcp_tools import MountOptions
 from mcp_dispatch.registry import GROUP, Registry
 from mcp_dispatch.skills import Skill

@@ -9,12 +9,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from mcp_dispatch._resources import guide_text
-from mcp_dispatch._skill_meaning import (
+from mcp_dispatch.index import (
     UNASKED_SIMILARITY,
     UNASKED_WITHIN,
     UNASKED_WORDS,
+    MemoryIndex,
+    words,
 )
-from mcp_dispatch.index import MemoryIndex, words
 
 _KEY_RE = re.compile(r"^([A-Za-z][\w-]*):(.*)$")
 PATH = re.compile(r"(?<![\w/])([a-z][a-z0-9_-]*)/([\w-]+)")

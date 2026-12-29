@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from mcp_dispatch import _execution as _ex
 from mcp_dispatch import registry as _reg
+from mcp_dispatch._batch import expand_batch
 from mcp_dispatch._execution import Host, Outcome
 from mcp_dispatch._render import render
 from mcp_dispatch._scope import scoped
@@ -142,11 +143,13 @@ def _worker_host(host: Host, cancelled: type[BaseException], halt: list[bool]) -
     return Host(cache(lambda t, p: _complete(host.visible(t, p)) is True), auth, run)
 
 
-def _prep(reg: _reg.Registry, params: _Params, actor: Host, prog: _Progress) -> Any:
+def _prep(
+    reg: _reg.Registry, params: _Params, actor: Host, wb: WriteBatch, prog: _Progress
+) -> Any:
     args = params.arguments or {}
     if not isinstance(args, Mapping):
         return [_ex._refused(DispatchError(BAD_INPUT, "send one JSON object"))]
-    view = scoped(reg, cache(lambda t, p: actor.visible(t, p) is True))
+    view = scoped(reg, cache(lambda t, p: actor.visible(t, p) is True), write_batch=wb)
     if params.name not in view.tools:
         return None
     count = 1
@@ -154,9 +157,10 @@ def _prep(reg: _reg.Registry, params: _Params, actor: Host, prog: _Progress) -> 
         snap = deepcopy(dict(args))
         if _reg.CALLS_KEY in snap:
             count = len(_reg.parse_batch(snap, params.name).calls)
-        batch = view.batch(snap, params.name)
-        items = batch.calls if batch else [snap]
-        count, prog.repairs = len(items), (batch.repairs if batch else ())
+        items, repairs = expand_batch(
+            view._route_each, snap, params.name, read_tool=view.read_tool
+        )
+        count, prog.repairs = len(items), repairs
     except DispatchError as exc:
         return [_ex._refused(exc)] * count
     except Exception:
@@ -193,7 +197,7 @@ def _finish(pr: _Progress) -> list[Outcome]:
 def _run_sync(reg: Any, p: _Params, h: Host, wb: WriteBatch, pr: _Progress) -> Any:
     halt = [False]
     w = _worker_host(h, pr.cancelled_cls, halt)
-    prep = _prep(reg, p, w, pr)
+    prep = _prep(reg, p, w, wb, pr)
     if not isinstance(prep, tuple):
         return prep
     view, items = prep
@@ -255,7 +259,9 @@ async def _run_async(reg: Any, p: _Params, h: Host, pol: Any, pr: _Progress) -> 
 
     wb, ab = pol
     w = _worker_host(h, pr.cancelled_cls, [False])
-    prep = await anyio.to_thread.run_sync(_prep, reg, p, w, pr, abandon_on_cancel=ab)
+    prep = await anyio.to_thread.run_sync(
+        _prep, reg, p, w, wb, pr, abandon_on_cancel=ab
+    )
     if not isinstance(prep, tuple):
         return prep
     view, items = prep

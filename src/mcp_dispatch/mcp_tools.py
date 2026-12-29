@@ -138,7 +138,11 @@ def _build_tools(
 ) -> list[types.Tool]:
     from mcp import types
 
-    view = scoped(reg, cache(lambda t, p: _mx._complete(host.visible(t, p)) is True))
+    view = scoped(
+        reg,
+        cache(lambda t, p: _mx._complete(host.visible(t, p)) is True),
+        write_batch=opts.write_batch,
+    )
     pkg, sep, act = (opts.example_path or "").partition("/")
     ex: str | None = None
     if sep and pkg in reg.names():

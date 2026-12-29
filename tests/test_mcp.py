@@ -2257,3 +2257,38 @@ def test_discovery_degrades_gracefully_with_native_tools_on_host_failure(dispatc
     dispatch.mount(server, broken)
     tools = listed(server)
     assert [t.name for t in tools] == ["ping"]
+
+
+def test_mcp_mixed_bare_id_batch_keeps_valid_reads_and_independent_help():
+    """MCP expands bare-id read batches per position and reflects write_batch in root help."""
+
+    class Public(Plugin):
+        """Public items."""
+
+        get_codes = ("pb",)
+
+        @action(GET)
+        def get(self, call: Any, *, id: str) -> str:
+            """Read a public item by id.
+
+            Args:
+                id: Public handle, e.g. "pb1".
+            """
+            return f"pub:{id}"
+
+    d = Dispatch(skill_search="words")
+    d.add("public", Public)
+    server = d.server_with("mixed-get", options=MountOptions(write_batch="independent"))
+
+    batch_res, help_res = results(
+        server,
+        ("get", {"id": ["pb1", "unknown99", "pb2"]}),
+        ("get", {"path": "?"}),
+    )
+    items = batch_res.structuredContent["items"]
+    assert [i["status"] for i in items] == ["read", "refused", "read"]
+    assert items[0]["payload"] == "pub:pb1"
+    assert items[2]["payload"] == "pub:pb2"
+    help_text = help_res.content[0].text
+    assert "stop at the first failure" not in help_text
+    assert "Each runs on its own and all are answered together." in help_text

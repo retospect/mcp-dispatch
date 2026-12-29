@@ -50,7 +50,6 @@ from mcp_dispatch._reflection import Action as Action
 from mcp_dispatch._reflection import Param as Param
 from mcp_dispatch._reflection import sorted_by_name as sorted_by_name
 from mcp_dispatch._registration import log as log
-from mcp_dispatch._skill_meaning import available as _meaning_available
 from mcp_dispatch._tags import SEARCH, Tool
 from mcp_dispatch._tags import SEARCH_DESCRIPTION as SEARCH_DESCRIPTION
 from mcp_dispatch._tags import TAG_ATTR as TAG_ATTR
@@ -62,6 +61,7 @@ from mcp_dispatch.errors import BAD_INPUT as BAD_INPUT
 from mcp_dispatch.errors import NOT_FOUND, UNAVAILABLE, DispatchError
 from mcp_dispatch.errors import PluginError as PluginError
 from mcp_dispatch.index import MemoryIndex
+from mcp_dispatch.index import meaning_available as _meaning_available
 
 _active: ContextVar[Registry | None] = ContextVar("active_registry", default=None)
 

@@ -10,6 +10,8 @@ import inspect
 import re
 from dataclasses import dataclass, field
 
+__all__ = ["Doc", "parse"]
+
 _SECTIONS = {
     "Args": "args",
     "Arguments": "args",
@@ -33,6 +35,8 @@ _ARG_RE = re.compile(r"^(\*{0,2}\w+)\s*(?:\([^)]*\))?:\s*(.*)$")
 
 @dataclass(frozen=True)
 class Doc:
+    """Parsed sections of a Google-style docstring."""
+
     summary: str = ""
     body: str = ""
     args: dict[str, str] = field(default_factory=dict)
@@ -65,6 +69,7 @@ def _args(lines: list[str]) -> dict[str, str]:
 
 
 def parse(text: str | None) -> Doc:
+    """Parse a Google-style docstring into summary, body, args, returns and example."""
     lines = inspect.cleandoc(text or "").splitlines()
     parts: dict[str, list[str]] = {"head": []}
     current = "head"

@@ -19,18 +19,18 @@ from mcp_dispatch._skill_files import files as files
 from mcp_dispatch._skill_files import line as line
 from mcp_dispatch._skill_files import read as read
 from mcp_dispatch._skill_files import scan as scan
-from mcp_dispatch._skill_meaning import UNASKED_SIMILARITY as UNASKED_SIMILARITY
-from mcp_dispatch._skill_meaning import UNASKED_WITHIN as UNASKED_WITHIN
-from mcp_dispatch._skill_meaning import UNASKED_WORDS as UNASKED_WORDS
-from mcp_dispatch._skill_meaning import Embedder as Embedder
-from mcp_dispatch._skill_meaning import configure_meaning as configure_meaning
-from mcp_dispatch._skill_meaning import reset_meaning as reset_meaning
 from mcp_dispatch._tags import SEARCH as SEARCH
 from mcp_dispatch._tags import action as action
 from mcp_dispatch._tags import searches as searches
 from mcp_dispatch.errors import NOT_FOUND as NOT_FOUND
 from mcp_dispatch.errors import DispatchError as DispatchError
+from mcp_dispatch.index import UNASKED_SIMILARITY as UNASKED_SIMILARITY
+from mcp_dispatch.index import UNASKED_WITHIN as UNASKED_WITHIN
+from mcp_dispatch.index import UNASKED_WORDS as UNASKED_WORDS
+from mcp_dispatch.index import Embedder as Embedder
 from mcp_dispatch.index import MemoryIndex
+from mcp_dispatch.index import configure_meaning as configure_meaning
+from mcp_dispatch.index import reset_meaning as reset_meaning
 from mcp_dispatch.index import words as words
 from mcp_dispatch.registry import Plugin as Plugin
 from mcp_dispatch.registry import skills_plugin as skills_plugin
