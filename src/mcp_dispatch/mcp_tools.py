@@ -7,6 +7,7 @@ import math
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from functools import cache
 from inspect import isawaitable
@@ -185,6 +186,8 @@ class _Lease:
         from anyio import from_thread
 
         with self._lock:
+            if self._done:
+                raise CancelledError()
             self._n += 1
         try:
             return fn(*args)
@@ -210,6 +213,47 @@ class _Lease:
             self.lim.release_on_behalf_of(tok)
 
 
+def _as_host(val: Any) -> Host:
+    if isinstance(val, Host):
+        return val
+    raise TypeError("The request factory must return a Host.")
+
+
+def _is_async_host(h: Host) -> bool:
+    return _mx._is_async(h.run) or _mx._is_async(h.authorize)
+
+
+def _item_slots(item: Any, is_read: bool) -> int:
+    if is_read and isinstance(item, Mapping) and _reg.PATH_KEY not in item:
+        ids = item.get("id")
+        if isinstance(ids, list) and 1 <= len(ids) <= _reg.MAX_CALLS:
+            return len(ids)
+    return 1
+
+
+def _expected_count(reg: _reg.Registry, p: _Params) -> int:
+    args = p.arguments
+    if not isinstance(args, Mapping):
+        return 1
+    is_read = p.name == reg.read_tool
+    if _reg.CALLS_KEY in args:
+        raw = args[_reg.CALLS_KEY]
+        if isinstance(raw, str):
+            try:
+                raw = _reg.parse_batch(dict(args), p.name).calls
+            except DispatchError:
+                return 1
+        if isinstance(raw, list) and 1 <= len(raw) <= _reg.MAX_CALLS:
+            return sum(_item_slots(c, is_read) for c in raw)
+        return 1
+    return _item_slots(args, is_read)
+
+
+def _has_commit(res: _Result) -> bool:
+    items = (res.structuredContent or {}).get("items", [])
+    return any(isinstance(i, Mapping) and i.get("status") == "committed" for i in items)
+
+
 @dataclass(frozen=True)
 class _Mounted:
     reg: _reg.Registry
@@ -222,8 +266,8 @@ class _Mounted:
         raw: Any = self.host(ctx) if actor is None else actor
         if isawaitable(raw):
             return "await", raw
-        host = _mx._as_host(raw)
-        if actor is None and _mx._is_async_host(host):
+        host = _as_host(raw)
+        if actor is None and _is_async_host(host):
             return "async", host
         return "done", _mx._run_sync(self.reg, p, host, self.opts.write_batch, pr)
 
@@ -232,33 +276,38 @@ class _Mounted:
     ) -> Any:
         import anyio
 
-        ab = self.opts.deadline_s is not None
-        pol, actor = (self.opts.write_batch, ab, lease), None
+        pol, actor = (self.opts.write_batch, True, lease), None
         if _mx._is_async(self.host):
-            actor = _mx._as_host(await cast(Awaitable[Any], self.host(ctx)))
-            if _mx._is_async_host(actor):
+            actor = _as_host(await cast(Awaitable[Any], self.host(ctx)))
+            if _is_async_host(actor):
                 return await _mx._run_async(self.reg, p, actor, pol, pr)
+        rw = lease.run_worker
         kind, val = await anyio.to_thread.run_sync(
-            lease.run_worker, self._sync_work, p, (ctx, actor), pr, abandon_on_cancel=ab
+            rw, self._sync_work, p, (ctx, actor), pr, abandon_on_cancel=True
         )
         if kind == "done":
             return val
-        found = _mx._as_host(await val if kind == "await" else val)
+        found = _as_host(await val if kind == "await" else val)
         return await _mx._run_async(self.reg, p, found, pol, pr)
 
     async def _exec(self, p: _Params, ctx: Any, pr: _mx._Progress) -> _Result:
         from mcp import types
 
+        pr.reset()
         lease = _Lease(self.lim)
         try:
             await lease.acquire()
             res = await self._run_host(p, ctx, pr, lease)
-        except DispatchError as exc:
-            res = [_ex._refused(exc)]
-        except Exception:
-            log.exception("Cannot establish a request host")
-            err = DispatchError("Internal", "cannot establish a request host")
-            res = [Outcome("failed", err.render(), error=err.code)]
+        except BaseException as exc:
+            if isinstance(exc, DispatchError):
+                res = [_ex._refused(exc)]
+            elif isinstance(exc, Exception):
+                log.exception("Cannot establish a request host")
+                err = DispatchError("Internal", "cannot establish a request host")
+                res = [Outcome("failed", err.render(), error=err.code)]
+            else:
+                pr.cancel.set()
+                raise
         finally:
             lease.close()
         if res is None:
@@ -270,39 +319,38 @@ class _Mounted:
         import anyio
 
         lim_s = self.opts.deadline_s
+        due = time.monotonic() + lim_s if lim_s is not None else None
         pr = _mx._Progress(
             anyio.get_cancelled_exc_class(),
-            deadline_at=time.monotonic() + lim_s if lim_s is not None else None,
-            expected_count=_mx._expected_count(self.reg, params),
+            deadline_at=due,
+            expected_count=_expected_count(self.reg, params),
         )
         saved: list[_Result] = []
+        w, args = self.opts.wrap_call, params.arguments or {}
 
         async def run() -> _Result:
             res = await self._exec(params, ctx, pr)
-            if _mx._has_commit(res):
-                saved.append(res)
+            if _has_commit(res):
+                saved.append(res.model_copy(deep=True))
             return res
 
-        async def invoke() -> _Result:
-            w, args = self.opts.wrap_call, params.arguments or {}
-            return await (w(params.name, args, ctx, run) if w is not None else run())
-
         try:
-            if lim_s is None:
-                res = await invoke()
+            out: _Result | None = None
+            with anyio.move_on_after(lim_s) as sc:
+                pr.scope = sc
+                out = await (w(params.name, args, ctx, run) if w is not None else run())
+            if _mx._task_cancelling():
+                raise pr.cancelled_cls()
+            late = sc.cancel_called or out is None or (not pr.finished and pr.expired())
+            if lim_s is not None and late:
+                res = (
+                    saved[-1]
+                    if saved and pr.finished
+                    else await _mx._deadline_reply(params, ctx, pr, self.opts)
+                )
             else:
-                out: _Result | None = None
-                with anyio.move_on_after(lim_s) as sc:
-                    pr.scope = sc
-                    out = await invoke()
-                if sc.cancel_called or out is None:
-                    res = (
-                        saved[-1]
-                        if saved and pr.finished
-                        else await _mx._deadline_reply(params, ctx, pr, self.opts)
-                    )
-                else:
-                    res = out
+                assert out is not None
+                res = out
         except Exception:
             if saved:
                 log.exception("wrap_call failed after commit; preserving receipts")
@@ -320,17 +368,17 @@ class _Mounted:
             raw: Any = self.host(ctx)
             if isawaitable(raw):
                 return "await", raw
-            return "done", _build_tools(self.reg, _mx._as_host(raw), self.opts)
+            return "done", _build_tools(self.reg, _as_host(raw), self.opts)
 
         try:
             if _mx._is_async(self.host):
-                actor = _mx._as_host(await cast(Awaitable[Any], self.host(ctx)))
+                actor = _as_host(await cast(Awaitable[Any], self.host(ctx)))
             else:
                 kind, val = await anyio.to_thread.run_sync(sync_disc)
                 if kind == "done":
                     tools.extend(val)
                     return
-                actor = _mx._as_host(await val)
+                actor = _as_host(await val)
             found = await anyio.to_thread.run_sync(
                 _build_tools, self.reg, actor, self.opts
             )
