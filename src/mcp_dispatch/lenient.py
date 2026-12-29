@@ -18,6 +18,8 @@ import math
 import re
 from typing import Any
 
+__all__ = ["loads"]
+
 _NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _WORD_RE = re.compile(r"[A-Za-z_][\w.\-]*")
 _HEX4_RE = re.compile(r"[0-9a-fA-F]{4}")

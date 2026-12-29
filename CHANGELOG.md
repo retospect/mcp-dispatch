@@ -1,11 +1,14 @@
 # Changelog
 
-## 1.3.0 (27 Dec 2026)
+## 1.3.0 (29 Dec 2026)
 
-- Route bare handle and URI reads through registered get actions, including mixed lists. Resolve canonical paths before policy checks. Share visited neighbors within the authorized request.
-- Share the batch display budget across batch replies and identify truncated reads.
-- Distinguish package release histories in shared Git repositories during standard version checks.
-- Declare one-off functions with `mcp_dispatch.capabilities.capability` and discover them by name in a module. Run a function locally or send its payload to a host with the same JSON checks.
+- Route bare handle and URI reads through registered get actions, including mixed lists, with visibility scoping before routing and custom read-tool support. Resolve canonical paths before policy checks and share visited neighbors within the authorized request.
+- Share the batch display budget across batch replies, report `truncated` per rendered item, and flag incomplete single or batch reads.
+- Add `MountOptions`, `Dispatch.mount_with`, and `Dispatch.server_with` with per-tool metadata (`tool_meta`), event-loop async `Host` support, call middleware (`wrap_call`), concurrency caps (`max_concurrent_batches`), fast-reply deadlines (`deadline_s`, `on_deadline`), `write_batch` policy (`atomic` / `independent`), `single_text`, `direct_call_result`, and extra `Outcome.content` blocks.
+- Move `fastembed` to the optional `meaning` extra, add `skills.configure_meaning` / `skills.reset_meaning`, and export `local_host`, `render`, and `MountOptions` at the package root alongside `Registry.availability`, `Registry.help_limit`, and non-searchable package refusals.
+- Align write-batch tool descriptions and help with preflight/stop-on-failure semantics, unify error and help follow-up prefixes on `next:`, fix `Scope` false-positive redaction on non-action slash paths, and close typed-request coercion/schema parity gaps.
+- Harden `toon` (sequence inputs, leading quotes, 1-column empty rows, custom separators, public `encode_cell`), `lenient` (reject `NaN`/`Infinity`/leading zeros, surrogate pairs, depth bounds), and `calltext` (depth bounds).
+- Expand `mcp_dispatch.check` with scoped checks, `TypedAction` example enforcement, `run_examples`, `assert_host_contract`, and `check_skill_retrieval`; add editable `.dist-info` staging in `standard`, shared-repo release history checks, editable `guide` support, `--request-host` in CLI, non-Claude `trials.Runner`, and `mcp_dispatch.capabilities`.
 
 ## 1.2.0 (19 Dec 2026)
 

@@ -19,7 +19,6 @@ from mcp_dispatch._guide import (
 )
 from mcp_dispatch._resources import Root, guide_text
 from mcp_dispatch._tags import SEARCH, action, searches
-from mcp_dispatch.calltext import _scan
 from mcp_dispatch.errors import NOT_FOUND, DispatchError
 
 #: the tools whose calls are looked for in a text unless a registry says
@@ -127,7 +126,7 @@ def example_calls(
     of such objects, which gives one example per call. Anything else raises
     ``ValueError``, so a broken example fails the build and is not skipped.
     """
-    for found in _scan(text, tuple(tools), "example", False):
+    for found in calltext.scan(text, tuple(tools), "example", False):
         tool, value = found.tool, found.arguments
         # several calls in one: each is an example of its own
         if "calls" in value and len(value) > 1:

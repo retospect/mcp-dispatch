@@ -183,8 +183,6 @@ sources = [
     "src/mcp_dispatch/_skill_meaning.py",
     "src/mcp_dispatch/_tags.py",
     "src/mcp_dispatch/_workflows.py",
-    "src/mcp_dispatch/calltext.py",
-    "src/mcp_dispatch/capabilities.py",
     "src/mcp_dispatch/check.py",
     "src/mcp_dispatch/cli.py",
     "src/mcp_dispatch/command.py",
@@ -192,21 +190,16 @@ sources = [
     "src/mcp_dispatch/docs.py",
     "src/mcp_dispatch/errors.py",
     "src/mcp_dispatch/index.py",
-    "src/mcp_dispatch/lenient.py",
     "src/mcp_dispatch/mcp_tools.py",
     "src/mcp_dispatch/registry.py",
     "src/mcp_dispatch/skills.py",
-    "src/mcp_dispatch/tables.py",
     "src/mcp_dispatch/tags.py",
-    "src/mcp_dispatch/toon.py",
 ]
 tests = [
     "tests/__init__.py",
     "tests/conftest.py",
     "tests/helpers.py",
     "tests/shelf_functions.py",
-    "tests/test_calltext.py",
-    "tests/test_capabilities.py",
     "tests/test_check.py",
     "tests/test_cli.py",
     "tests/test_command.py",
@@ -229,14 +222,38 @@ tests = [
     "tests/test_skill_relevance.py",
     "tests/test_skills.py",
     "tests/test_standard.py",
-    "tests/test_tables.py",
-    "tests/test_toon.py",
     "tests/test_transports.py",
     "tests/test_typed_requests.py",
     "tests/test_workflow_identity.py",
 ]
-exports = ["mcp_dispatch", "mcp_dispatch.capabilities", "mcp_dispatch.check"]
-requires = ["tooling"]
+exports = ["mcp_dispatch", "mcp_dispatch.check"]
+requires = ["formats", "tooling"]
+
+[tool.mcp-dispatch.standard.units.formats]
+sources = [
+    "src/mcp_dispatch/calltext.py",
+    "src/mcp_dispatch/lenient.py",
+    "src/mcp_dispatch/tables.py",
+    "src/mcp_dispatch/toon.py",
+]
+tests = [
+    "tests/test_calltext.py",
+    "tests/test_tables.py",
+    "tests/test_toon.py",
+]
+exports = [
+    "mcp_dispatch.calltext",
+    "mcp_dispatch.lenient",
+    "mcp_dispatch.tables",
+    "mcp_dispatch.toon",
+]
+requires = []
+
+[tool.mcp-dispatch.standard.units.capabilities]
+sources = ["src/mcp_dispatch/capabilities.py"]
+tests = ["tests/test_capabilities.py"]
+exports = ["mcp_dispatch.capabilities"]
+requires = []
 
 [tool.mcp-dispatch.standard.units.tooling]
 sources = [

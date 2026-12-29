@@ -415,7 +415,7 @@ def test_a_plugin_that_cannot_be_loaded_fails_the_check_and_no_other_command(
     assert cli.main(["call", "get", "gone/look"]) == 1
     assert capsys.readouterr().out == (
         "[error:Unavailable] gone cannot be loaded on this server\n"
-        "hint: no call repairs it, and you cannot: tell the person that the operator"
+        "next: no call repairs it, and you cannot: tell the person that the operator"
         " of this server has to look at its log\n"
         '[1] refused error="Unavailable" retry=fix\n'
     )
@@ -663,12 +663,12 @@ def test_help_for_a_path_that_is_not_there_returns_1_with_the_error(
     assert out == ""
     assert err == (
         "[error:NotFound] stock has no action 'count'\n"
-        'hint: the path "stock/?" lists its actions\n'
+        'next: the path "stock/?" lists its actions\n'
     )
     assert cli.main(["help", *flags, "shelf/"]) == 1
     assert capsys.readouterr().err == (
         "[error:NotFound] no package 'shelf' is installed here\n"
-        "hint: installed: skill, stock\n"
+        "next: installed: skill, stock\n"
     )
 
 

@@ -20,10 +20,10 @@ from collections.abc import Iterable, Iterator
 from functools import lru_cache
 from typing import Any, NamedTuple
 
-from mcp_dispatch._tags import CREATE, DESTROY, GET, SEARCH, SHARE
-
 #: the tools whose calls are looked for in a text unless it is told which
-STANDARD_NAMES = (GET, CREATE, DESTROY, SHARE, SEARCH)
+STANDARD_NAMES = ("get", "create", "destroy", "share", "search")
+
+__all__ = ["STANDARD_NAMES", "Found", "find", "parse", "render", "scan"]
 
 _NAME = r"[a-z][a-z0-9_-]*"
 
@@ -105,14 +105,13 @@ def find(
     place, so that a broken example is not skipped. With ``skip_broken`` it is
     left out, as is a ``NaN`` or ``Infinity``, which are not JSON.
     """
-    yield from _scan(text, None if tools is None else tuple(tools), "call", skip_broken)
+    yield from scan(text, None if tools is None else tuple(tools), "call", skip_broken)
 
 
-def _scan(
+def scan(
     text: str, tools: tuple[str, ...] | None, noun: str, skip_broken: bool
 ) -> Iterator[Found]:
-    """``find``; ``noun`` is what a message calls a call that is found
-    (``skills.example_calls`` says "example")."""
+    """Scan ``text`` for tool calls, naming broken entries with ``noun``."""
     pattern = _start_re(tools)
     pos = 0
     while (found := pattern.search(text, pos)) is not None:

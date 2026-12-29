@@ -364,7 +364,7 @@ def test_a_search_takes_no_path_and_asks_every_package_or_the_one_of_a_kind(disp
     assert call(server, "search", q="dune", t="film") == "films for dune"
     assert call(server, "search", q="dune", n=3) == (
         "[error:BadInput] search: unknown argument `n`\n"
-        'hint: search(q); the path "search?" explains them'
+        'next: search(q); the path "search?" explains them'
     )
 
 
@@ -392,11 +392,11 @@ def test_a_path_on_the_search_tool_is_refused_unless_it_asks_for_help(dispatch):
     server = dispatch.server("bookshelf")
     assert call(server, "search", path="search", q="dune", t="book") == (
         "[error:BadInput] the `search` tool takes no path\n"
-        'hint: nothing was done; send search {"q": "dune", "t": "book"}'
+        'next: nothing was done; send search {"q": "dune", "t": "book"}'
     )
     assert call(server, "search", path="shelf") == (
         "[error:BadInput] the `search` tool takes no path\n"
-        'hint: nothing was done; send search {"q": "<words>"}'
+        'next: nothing was done; send search {"q": "<words>"}'
     )
     assert call(server, "search", path="shelf/?") == dispatch.registry.help("shelf")
     assert CALLS == []
@@ -452,13 +452,13 @@ def test_several_calls_in_one_are_answered_in_their_original_positions(dispatch)
     assert answer == (
         "[1] read retry=none\nb1: Dune\n\n"
         "[2] refused error=\"NotFound\" retry=fix\n[error:NotFound] no book has the id 'b99'\n"
-        'hint: get {"path": "shelf/list"} lists the books\n\n'
+        'next: get {"path": "shelf/list"} lists the books\n\n'
         '[3] refused error="BadInput" retry=fix\n[error:BadInput] shelf/add goes through the `create` tool,'
-        " not `get`\nhint: nothing was done; send the same call with `create`\n\n"
+        " not `get`\nnext: nothing was done; send the same call with `create`\n\n"
         "[4] read retry=none\nshelf/show/book (string; required): The book's id,"
         ' e.g. "b1".\n\n'
         '[5] refused error="BadInput" retry=fix\n[error:BadInput] a call needs a "path":'
-        ' "<package>/<action>"\nhint: the path "?" lists what is installed\n\n'
+        ' "<package>/<action>"\nnext: the path "?" lists what is installed\n\n'
         "[6] read retry=none\nb2: Dune"
     )
     # each one that was run got its own call context, in the order sent
@@ -490,7 +490,7 @@ def test_several_searches_in_one_are_answered_together_as_searches(dispatch):
         "[1] read retry=none\nbooks for dune\n\n"
         "[2] read retry=none\nbooks for herbert\n\n"
         "[3] refused error=\"NotFound\" retry=fix\n[error:NotFound] nothing installed here finds the kind 'film'\n"
-        "hint: kinds: book\n\n"
+        "next: kinds: book\n\n"
         "[4] read retry=none\nsearch/q for shelf (string; required): A word of the title,"
         ' e.g. "dune".'
     )
@@ -500,7 +500,7 @@ def test_a_list_of_calls_that_is_not_one_is_refused_whole_and_runs_nothing(dispa
     """A malformed envelope yields one refusal without invocation."""
     server = dispatch.server("bookshelf")
     one = {"path": "shelf/show", "book": "b1"}
-    form = 'hint: {"calls": [{"path": "<package>/<action>", ...}, ...]}'
+    form = 'next: {"calls": [{"path": "<package>/<action>", ...}, ...]}'
     assert call(server, "get", calls=[one], path="shelf/show") == (
         '[error:BadInput] "calls" stands alone: each call inside it has its own'
         f' "path" and arguments\n{form}'
@@ -510,7 +510,7 @@ def test_a_list_of_calls_that_is_not_one_is_refused_whole_and_runs_nothing(dispa
     )
     assert call(server, "get", calls=[one] * 21) == (
         "[error:BadInput] 21 calls in one; the limit is 20\n"
-        "hint: nothing was done; send them in smaller lists"
+        "next: nothing was done; send them in smaller lists"
     )
     assert call(server, "get", calls=[{"calls": [one]}]).endswith(
         '[error:BadInput] a call inside "calls" is one call: it'
@@ -523,7 +523,7 @@ def test_a_list_of_searches_that_is_not_one_is_refused_in_the_form_of_a_search(
     dispatch,
 ):
     server = dispatch.server("bookshelf")
-    form = 'hint: {"calls": [{"q": "<words>", ...}, ...]}'
+    form = 'next: {"calls": [{"q": "<words>", ...}, ...]}'
     assert call(server, "search", calls=[{"q": "dune"}], q="herbert") == (
         '[error:BadInput] "calls" stands alone: each call inside it has its own'
         f' "q" and arguments\n{form}'
@@ -544,15 +544,15 @@ def test_a_call_through_the_wrong_tool_is_refused_and_names_the_right_one(dispat
     server = dispatch.server("bookshelf")
     assert call(server, "get", path="shelf/add", title="Emma") == (
         "[error:BadInput] shelf/add goes through the `create` tool, not `get`\n"
-        "hint: nothing was done; send the same call with `create`"
+        "next: nothing was done; send the same call with `create`"
     )
     assert call(server, "create", path="shelf/remove", book="b1") == (
         "[error:BadInput] shelf/remove goes through the `destroy` tool, not"
-        " `create`\nhint: nothing was done; send the same call with `destroy`"
+        " `create`\nnext: nothing was done; send the same call with `destroy`"
     )
     assert call(server, "search", path="shelf/show", book="b1") == (
         "[error:BadInput] shelf/show goes through the `get` tool, not `search`\n"
-        "hint: nothing was done; send the same call with `get`"
+        "next: nothing was done; send the same call with `get`"
     )
     assert CALLS == []
 
@@ -561,11 +561,11 @@ def test_the_search_as_a_path_of_another_tool_is_refused_and_names_the_call(disp
     server = dispatch.server("bookshelf")
     assert call(server, "get", path="search", q="dune", t="book") == (
         "[error:BadInput] the search is a tool of its own, `search`, not a path of"
-        ' `get`\nhint: nothing was done; send search {"q": "dune", "t": "book"}'
+        ' `get`\nnext: nothing was done; send search {"q": "dune", "t": "book"}'
     )
     assert call(server, "get", path="search") == (
         "[error:BadInput] the search is a tool of its own, `search`, not a path of"
-        " `get`\nhint: nothing was done; send search {}"
+        " `get`\nnext: nothing was done; send search {}"
     )
     assert CALLS == []
 
@@ -574,14 +574,14 @@ def test_what_a_call_gets_wrong_is_said_from_the_signature(dispatch):
     server = dispatch.server("bookshelf")
     assert call(server, "get", path="shelf/show", colour="red") == (
         "[error:BadInput] shelf/show: unknown argument `colour`; `book` is missing\n"
-        'hint: shelf/show(book); the path "shelf/show?" explains them'
+        'next: shelf/show(book); the path "shelf/show?" explains them'
     )
     assert call(server, "get", path="shelf/lend", book="b1") == (
         "[error:NotFound] shelf has no action 'lend'\n"
-        'hint: the path "shelf/?" lists its actions'
+        'next: the path "shelf/?" lists its actions'
     )
     assert call(server, "get", path="attic/show") == (
-        "[error:NotFound] no package 'attic' is installed here\nhint: installed: shelf"
+        "[error:NotFound] no package 'attic' is installed here\nnext: installed: shelf"
     )
     for arguments in ({}, {"book": "b1"}, {"path": 5}, {"path": "shelf"}):
         assert call(server, "get", **arguments).startswith("[error:BadInput] a ")
@@ -593,7 +593,7 @@ def test_an_action_that_refuses_a_call_is_answered_with_its_code_and_its_hint(
 ):
     assert call(dispatch.server("bookshelf"), "get", path="shelf/show", book="b99") == (
         "[error:NotFound] no book has the id 'b99'\n"
-        'hint: get {"path": "shelf/list"} lists the books'
+        'next: get {"path": "shelf/list"} lists the books'
     )
 
 
@@ -603,7 +603,7 @@ def test_an_action_that_fails_is_answered_without_its_details_and_logged(
     """Only the host log contains the internal failure."""
     answer = call(dispatch.server("bookshelf"), "get", path="shelf/show", book="b13")
     assert answer == (
-        "[error:Internal] something went wrong on the server\nhint: try again later"
+        "[error:Internal] something went wrong on the server\nnext: try again later"
     )
     assert "fell over" not in answer and "books.db" not in answer
     (record,) = [one for one in caplog.records if one.name == "mcp_dispatch"]
@@ -648,7 +648,7 @@ def test_json_sent_as_text_is_repaired_and_the_answer_says_so(dispatch):
         server, "create", path="shelf/add", title="Dune", tags="[sf classic]"
     ) == (
         "[error:BadInput] shelf/add: `tags`: Input should be a valid list (list of"
-        ' string)\nhint: shelf/add(title, tags=null); the path "shelf/add?" explains'
+        ' string)\nnext: shelf/add(title, tags=null); the path "shelf/add?" explains'
         " them"
     )
 
@@ -682,7 +682,7 @@ def test_a_list_of_calls_sent_as_text_is_repaired_and_the_answer_says_so(dispatc
             assert "repaired" not in answer
     assert call(server, "create", calls='[{"path": "shelf/add" "title": "Dune"}]') == (
         '[error:BadInput] "calls" is not JSON: `,` or `}` is expected at character 23'
-        '\nhint: {"calls": [{"path": "<package>/<action>", ...}, ...]}'
+        '\nnext: {"calls": [{"path": "<package>/<action>", ...}, ...]}'
     )
 
 
@@ -701,7 +701,7 @@ def test_a_call_sent_as_text_that_is_repaired_and_then_refused_counts_as_failed(
         " quotes, unquoted key `title`, unquoted text `Dune`, unquoted key `colour`,"
         " unquoted text `red`). Check that the call below did what you meant.\n"
         "[error:BadInput] shelf/add: unknown argument `colour`\n"
-        'hint: shelf/add(title, tags=null); the path "shelf/add?" explains them'
+        'next: shelf/add(title, tags=null); the path "shelf/add?" explains them'
     )
     assert CALLS == []
 
@@ -864,7 +864,7 @@ def test_the_reference_plugin_serves_its_host_over_mcp(stock, store):
         "- nitrile gloves M: 12 boxes",
         "nitrile gloves M: 12 boxes",
         "[error:NotFound] nothing called 'pipette tips' is in stock\n"
-        'hint: search {"q": "gloves", "t": "item"} finds items by a word',
+        'next: search {"q": "gloves", "t": "item"} finds items by a word',
         "[error:BadInput] a count cannot be below zero",
     ]
     assert json.loads(store.file.read_text(encoding="utf-8")) == {
@@ -939,7 +939,7 @@ def test_a_host_with_its_own_tools_is_called_through_them():
     assert call(server, "search", q="milk", t="note") == "notes for milk"
     assert call(server, "read", path="notes/add", text="buy milk") == (
         "[error:BadInput] notes/add goes through the `write` tool, not `read`\n"
-        "hint: nothing was done; send the same call with `write`"
+        "next: nothing was done; send the same call with `write`"
     )
     assert "Tools: `write` (writes), `read` (reads)." in call(server, "read", path="?")
     assert call(server, "read", path="skill/list") == "No skills are installed here."
@@ -1029,7 +1029,7 @@ def test_a_mounted_host_answers_its_actions_errors_as_it_sees_fit(dispatch):
         server, async_factory(run), example_path="shelf/show", open_world=True
     )
     assert call(server, "get", path="shelf/show", book="b99").startswith(
-        "[error:NotFound] no book has the id 'b99'\nhint: "
+        "[error:NotFound] no book has the id 'b99'\nnext: "
     )
     (get, *_) = listed(server)
     assert '"shelf/show"' in get.inputSchema["properties"]["path"]["description"]
@@ -1057,7 +1057,7 @@ def test_a_mounted_host_can_confirm_a_rollback_and_report_the_refusal(
     (result,) = results(server, ("get", {"path": "shelf/show", "book": "b99"}))
     assert result.isError
     assert result.content[0].text.startswith(
-        "[error:NotFound] no book has the id 'b99'\nhint: "
+        "[error:NotFound] no book has the id 'b99'\nnext: "
     )
     assert rolled_back == ["shelf/show"]
     # in a list of calls it is one that failed, and the others still run
@@ -1726,3 +1726,52 @@ d.server_with("mini-stdio", options=opts).run(transport="stdio")
                 assert item["status"] == "committed" and item["receipt"] is not None
 
     anyio.run(session)
+
+
+def test_mcp_bare_id_routing_respects_host_visibility():
+    """MCP bare-id routing scopes visibility before resolving handle prefixes."""
+
+    class Public(Plugin):
+        """Public items."""
+
+        get_codes = ("pb",)
+
+        @action(GET)
+        def get(self, call: Any, *, id: str) -> str:
+            """Read a public item by id.
+
+            Args:
+                id: Public handle, e.g. "pb1".
+            """
+            return f"pub:{id}"
+
+    class Secret(Plugin):
+        """Secret items."""
+
+        get_codes = ("sc",)
+
+        @action(GET)
+        def get(self, call: Any, *, id: str) -> str:
+            """Read a secret item by id.
+
+            Args:
+                id: Secret handle, e.g. "sc1".
+            """
+            return f"sec:{id}"
+
+    d = Dispatch(skill_search="words")
+    d.add("public", Public)
+    d.add("secret", Secret)
+    host = Host(
+        visible=lambda tool, path: not path.startswith("secret/"),
+        authorize=lambda bound: None,
+        run=lambda bound: Outcome("read", bound.invoke(None)),
+    )
+    server = d.server_with("scoped-get", host=lambda _ctx: host)
+
+    ok, hidden = results(server, ("get", {"id": "pb1"}), ("get", {"id": "sc1"}))
+    assert not ok.isError
+    assert ok.structuredContent["items"][0]["payload"] == "pub:pb1"
+    assert hidden.isError
+    assert "secret" not in hidden.content[0].text.lower()
+    assert hidden.structuredContent["items"][0]["error"] == "BadInput"

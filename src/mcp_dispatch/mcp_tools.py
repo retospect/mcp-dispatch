@@ -238,7 +238,7 @@ def _content(result: Outcome, blocks: list[types.ContentBlock]) -> Outcome:
                 blocks.append(b)
                 parts.append(f"[{b.type} attachment {len(blocks)}]")
         result = replace(result, payload="\n".join(parts))
-    blocks.extend(tuple(getattr(result, "content", ()) or ()))
+    blocks.extend(result.content)
     return result
 
 
@@ -285,10 +285,12 @@ class _Mounted:
         visible = cache(lambda tool, path: actor.visible(tool, path) is True)
         count = 1
         try:
-            snap = deepcopy(dict(args))
-            batch = self.reg.batch(snap, params.name)
+            snap, view = deepcopy(dict(args)), scoped(self.reg, visible)
+            if _reg.CALLS_KEY in snap:
+                count = len(_reg.parse_batch(snap, params.name).calls)
+            batch = view.batch(snap, params.name)
             items = batch.calls if batch else [snap]
-            count, view = len(items), scoped(self.reg, visible)
+            count = len(items)
         except DispatchError as exc:
             return [_ex._refused(exc)] * count if visible(params.name, "") else None
         except Exception:

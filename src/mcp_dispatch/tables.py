@@ -5,6 +5,8 @@ import unicodedata
 from collections.abc import Iterator, Sequence
 from itertools import accumulate, zip_longest
 
+__all__ = ["render", "wrap_line"]
+
 _SEPARATOR = " | "
 
 
